@@ -198,6 +198,7 @@ async def extract_invoice(
         "}\n"
         "Rules: unit_price_minor, subtotal_minor, tax_minor, total_minor MUST be integer paise (INR * 100, e.g. INR 4,387.50 -> 438750, INR 2,48,508.00 -> 24850800). "
         "CRITICAL: unit_price_minor is strictly the PER-BASE-UNIT price (e.g. 438750 for INR 4,387.50/case), NEVER the line subtotal (21060000). "
+        "billed_qty MUST be strictly numeric (e.g. '2' or '48') with zero unit words or parentheses. "
         "billed_unit must be singular lowercase like 'pallet', 'case', 'box', or 'unit'. "
         "Every quote in evidence_spans MUST appear verbatim in the tokenized invoice text, including tokens like [ACCT_TOKEN_1]."
     )
@@ -284,7 +285,18 @@ async def extract_invoice(
                     tmp_body = resp.json()
                     tmp_content = (tmp_body.get("choices") or [{}])[0].get("message", {}).get("content", "{}")
                     tmp_clean = re.sub(r"<think>.*?</think>", "", tmp_content, flags=re.S).strip()
-                    if '"total_minor"' not in tmp_clean and idx_m < len(fallback_models) - 1:
+                    schema_ok = False
+                    try:
+                        m_obj = json.loads(tmp_clean) if tmp_clean.startswith("{") else json.loads(re.search(r"\{.*\}", tmp_clean, re.S).group(0))
+                        lines_chk = m_obj.get("lines") or []
+                        schema_ok = (
+                            m_obj.get("total_minor") is not None
+                            and len(lines_chk) > 0
+                            and all(re.fullmatch(r"\s*\d+(?:\.\d+)?\s*", str(li.get("billed_qty", ""))) for li in lines_chk)
+                        )
+                    except Exception:
+                        schema_ok = False
+                    if not schema_ok and idx_m < len(fallback_models) - 1:
                         continue
                 break
             if resp is None or resp.status_code >= 400:
