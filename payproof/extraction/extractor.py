@@ -196,7 +196,8 @@ async def extract_invoice(
         '  "remittance_ifsc_ref": string or null,\n'
         '  "evidence_spans": [{"field": string, "quote": string}]\n'
         "}\n"
-        "Rules: unit_price_minor, subtotal_minor, tax_minor, total_minor MUST be integer paise (INR * 100, e.g. Rs 2,48,508.00 -> 24850800). "
+        "Rules: unit_price_minor, subtotal_minor, tax_minor, total_minor MUST be integer paise (INR * 100, e.g. INR 4,387.50 -> 438750, INR 2,48,508.00 -> 24850800). "
+        "CRITICAL: unit_price_minor is strictly the PER-BASE-UNIT price (e.g. 438750 for INR 4,387.50/case), NEVER the line subtotal (21060000). "
         "billed_unit must be singular lowercase like 'pallet', 'case', 'box', or 'unit'. "
         "Every quote in evidence_spans MUST appear verbatim in the tokenized invoice text, including tokens like [ACCT_TOKEN_1]."
     )
