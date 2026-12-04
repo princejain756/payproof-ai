@@ -18,14 +18,14 @@ services:
   api-web:
     build:
       context: .
-      dockerfile: Dockerfile.api
+      dockerfile: Dockerfile
     ports:
       - "8000:8000"
     environment:
       DATABASE_URL: ${DATABASE_URL:-postgresql://payproof:payproof@postgres:5432/payproof}
-      INFRIQA_AUTOROUTE_BASE_URL: ${INFRIQA_AUTOROUTE_BASE_URL:-https://infriqa.ai/api/ai-gateway/v1}
-      INFRIQA_AUTOROUTE_API_KEY: ${INFRIQA_AUTOROUTE_API_KEY:-}
-      INFRIQA_AUTOROUTE_MODEL: ${INFRIQA_AUTOROUTE_MODEL:-gpt-4o-mini}
+      OPENAI_BASE_URL: ${OPENAI_BASE_URL:-https://api.groq.com/openai/v1}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      OPENAI_MODEL: ${OPENAI_MODEL:-llama-3.3-70b-versatile}
       INFRIQA_OTLP_ENDPOINT: ${INFRIQA_OTLP_ENDPOINT:-https://infriqa.ai/api/agent-ops/traces/ingest/otel-json}
       WORKER_MODE: ${WORKER_MODE:-split}
     depends_on:
@@ -40,9 +40,9 @@ services:
       - "8001:8001"
     environment:
       DATABASE_URL: ${DATABASE_URL:-postgresql://payproof:payproof@postgres:5432/payproof}
-      INFRIQA_AUTOROUTE_BASE_URL: ${INFRIQA_AUTOROUTE_BASE_URL:-https://infriqa.ai/api/ai-gateway/v1}
-      INFRIQA_AUTOROUTE_API_KEY: ${INFRIQA_AUTOROUTE_API_KEY:-}
-      INFRIQA_AUTOROUTE_MODEL: ${INFRIQA_AUTOROUTE_MODEL:-gpt-4o-mini}
+      OPENAI_BASE_URL: ${OPENAI_BASE_URL:-https://api.groq.com/openai/v1}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      OPENAI_MODEL: ${OPENAI_MODEL:-llama-3.3-70b-versatile}
       INFRIQA_OTLP_ENDPOINT: ${INFRIQA_OTLP_ENDPOINT:-https://infriqa.ai/api/agent-ops/traces/ingest/otel-json}
       WORKER_HEALTH_PORT: "8001"
     depends_on:
