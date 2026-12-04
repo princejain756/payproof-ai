@@ -21,47 +21,49 @@
 
 :root {
   color-scheme: light;
-  --bg-canvas: #F7F7F5;
+  --bg-canvas: #F5F7FA;
   --bg-surface: #FFFFFF;
-  --bg-subtle: #F1F1EF;
+  --bg-subtle: #EDF1F6;
   --bg-raised: #FFFFFF;
 
-  --text-ink: #111827;
-  --text-muted: #374151;
-  --text-faint: #4B5563;
+  --text-ink: #0F172A;
+  --text-muted: #475569;
+  --text-faint: #64748B;
 
-  --border-line: rgba(17, 24, 39, 0.12);
-  --border-strong: rgba(17, 24, 39, 0.24);
-  --border-field: #4B5563;
+  --border-line: rgba(15, 23, 42, 0.10);
+  --border-strong: rgba(15, 23, 42, 0.22);
+  --border-field: #475569;
 
-  --accent-main: #18181B;
+  --accent-main: #0F172A;
   --accent-ink: #FFFFFF;
 
-  --elevation-card: 0 1px 2px rgba(17, 17, 19, 0.045), 0 4px 12px rgba(17, 17, 19, 0.03);
+  --elevation-card:
+    0 1px 2px rgba(15, 23, 42, 0.045),
+    0 6px 18px rgba(15, 23, 42, 0.035);
 }
 
 .dark {
   color-scheme: dark;
-  --bg-canvas: #0A0A0C;
-  --bg-surface: #121215;
-  --bg-subtle: #1B1B20;
-  --bg-raised: #1E1E23;
+  --bg-canvas: #080B10;
+  --bg-surface: #0F141D;
+  --bg-subtle: #161D2A;
+  --bg-raised: #1A2232;
 
-  --text-ink: #F4F4F5;
-  --text-muted: #B4B4BD;
-  --text-faint: #9898A3;
+  --text-ink: #F8FAFC;
+  --text-muted: #94A3B8;
+  --text-faint: #64748B;
 
   --border-line: rgba(255, 255, 255, 0.085);
   --border-strong: rgba(255, 255, 255, 0.16);
-  --border-field: #696973;
+  --border-field: #64748B;
 
-  --accent-main: #F4F4F5;
-  --accent-ink: #0A0A0C;
+  --accent-main: #F8FAFC;
+  --accent-ink: #080B10;
 
   --elevation-card:
-    inset 0 1px 0 rgba(255, 255, 255, 0.035),
-    0 1px 2px rgba(0, 0, 0, 0.30),
-    0 4px 14px rgba(0, 0, 0, 0.18);
+    inset 0 1px 0 rgba(255, 255, 255, 0.05),
+    0 2px 4px rgba(0, 0, 0, 0.35),
+    0 8px 22px rgba(0, 0, 0, 0.24);
 }
 
 .theme-switching,
@@ -91,6 +93,29 @@
 .app-card {
   background-color: var(--bg-surface);
   border: 1px solid var(--border-line);
-  border-radius: 0.75rem;
+  border-radius: 0.875rem;
   box-shadow: var(--elevation-card);
+}
+
+.vault-hero {
+  background:
+    radial-gradient(1100px 260px at 85% -20%, rgba(16, 185, 129, 0.085), transparent 60%),
+    linear-gradient(180deg, #131926 0%, #0B0F17 100%);
+  border: 1px solid rgba(255, 255, 255, 0.11);
+  border-radius: 0.95rem;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.12),
+    0 6px 18px -6px rgba(8, 11, 16, 0.28);
+}
+
+.vault-hero-blocked {
+  background:
+    radial-gradient(1100px 260px at 85% -20%, rgba(244, 63, 94, 0.11), transparent 60%),
+    linear-gradient(180deg, #141722 0%, #0B0E15 100%);
+}
+
+.vault-hero-degraded {
+  background:
+    radial-gradient(1100px 260px at 85% -20%, rgba(245, 158, 11, 0.10), transparent 60%),
+    linear-gradient(180deg, #151821 0%, #0C0F16 100%);
 }

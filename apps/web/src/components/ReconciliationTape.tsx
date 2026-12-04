@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { CheckCircle2, Lock, ShieldAlert, XCircle } from "lucide-react";
 import type { InvariantItem, KernelVerdict } from "../lib/api";
 import { formatINRFromMinor } from "../lib/displayLabels";
 
@@ -8,7 +9,21 @@ interface ReconciliationTapeProps {
   onSelectQuote?: (quote: string | null) => void;
 }
 
-export function ReconciliationTape({ verdict, loading, onSelectQuote }: ReconciliationTapeProps) {
+const GATE_SHORT_NAMES: Readonly<Record<string, string>> = {
+  S: "Supplier",
+  P: "PO Contract",
+  R: "Goods Received",
+  M: "Paise Math",
+  B: "Bank Registry",
+  U: "Entitlement",
+  E: "Citations",
+};
+
+export function ReconciliationTape({
+  verdict,
+  loading,
+  onSelectQuote,
+}: ReconciliationTapeProps) {
   const [selectedCode, setSelectedCode] = useState<string | null>(null);
 
   const po = verdict?.reconciliation_columns?.purchase_order;
@@ -34,7 +49,8 @@ export function ReconciliationTape({ verdict, loading, onSelectQuote }: Reconcil
     po?.contract_unit_price_minor != null && grn
       ? Math.round(
           (po.contract_unit_price_minor *
-            (Number(String(po.ordered_display || "48").match(/\d+/)?.[0] ?? 48) - (grn.shortfall_cases || 0))) *
+            (Number(String(po.ordered_display || "48").match(/\d+/)?.[0] ?? 48) -
+              (grn.shortfall_cases || 0))) *
             1.18
         )
       : null;
@@ -51,7 +67,7 @@ export function ReconciliationTape({ verdict, loading, onSelectQuote }: Reconcil
     },
     {
       field: "Quantity & Pack",
-      poVal: po ? `${po.ordered_display} (2 pallets × 24)` : "48 cases (2 pallets × 24)",
+      poVal: po ? `${po.ordered_display} (2 pallets x 24)` : "48 cases (2 pallets x 24)",
       grnVal: grn
         ? `${grn.received_display} received${grn.shortfall_cases > 0 ? ` (-${grn.shortfall_cases} missing)` : ""}`
         : "Pending count",
@@ -94,69 +110,77 @@ export function ReconciliationTape({ verdict, loading, onSelectQuote }: Reconcil
   ];
 
   return (
-    <section className="space-y-3 min-w-0" aria-label="Three-Way Reconciliation Matrix">
+    <section className="space-y-2.5 min-w-0" aria-label="Three-Way Reconciliation Matrix">
+      {/* Three-Way Reconciliation Matrix */}
       <div className="app-card overflow-hidden min-w-0">
-        <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 border-b border-line bg-subtle/40">
-          <h2 className="text-xs font-semibold uppercase tracking-wider text-ink">
-            Three-Way Reconciliation
-          </h2>
+        <div className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2 border-b border-line bg-subtle/45">
+          <div className="flex items-center gap-2 min-w-0">
+            <span className="inline-flex h-5 w-5 items-center justify-center rounded-md bg-emerald-500/12 text-emerald-700 dark:text-emerald-300">
+              <Lock className="h-3.5 w-3.5" />
+            </span>
+            <h2 className="text-xs font-semibold uppercase tracking-[0.07em] text-ink">
+              Three-Way Reconciliation Matrix
+            </h2>
+          </div>
           <span className="text-xs text-muted">
-            {loading
-              ? "Verifying documents..."
-              : "Row-level check across Purchase Order, Dock Receipt, and Invoice"}
+            {loading ? "Verifying records..." : "Click any flagged row to locate source span"}
           </span>
         </div>
 
-        {/* Desktop aligned table */}
+        {/* Desktop Matrix */}
         <div className="hidden md:block overflow-x-auto">
           <table className="w-full text-left border-collapse">
             <thead>
-              <tr className="border-b border-line-strong/60 text-xs font-semibold text-muted bg-subtle/25">
-                <th className="py-2.5 px-4 w-[180px]">Field</th>
-                <th className="py-2.5 px-3">1. Purchase Order</th>
-                <th className="py-2.5 px-3">2. Goods Received</th>
-                <th className="py-2.5 px-3">3. Incoming Invoice</th>
-                <th className="py-2.5 px-4 text-right w-[155px]">Check</th>
+              <tr className="border-b border-line-strong/60 text-[11px] font-semibold uppercase tracking-wider text-muted bg-subtle/25">
+                <th className="py-2.5 px-4 w-[160px]">Field</th>
+                <th className="py-2.5 px-3">1. Contract Ledger</th>
+                <th className="py-2.5 px-3">2. Goods Receipt</th>
+                <th className="py-2.5 px-3">3. Vendor Claim</th>
+                <th className="py-2.5 px-4 text-right w-[148px]">Kernel Check</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-line text-sm">
+            <tbody className="divide-y divide-line text-[13px]">
               {rows.map((row) => (
                 <tr
                   key={row.field}
                   onClick={() => row.quote && onSelectQuote?.(row.quote)}
                   className={`transition-colors ${
-                    !row.ok ? "bg-red-50/50 dark:bg-red-950/20" : "hover:bg-subtle/30"
+                    !row.ok
+                      ? "bg-rose-50/55 dark:bg-rose-950/20 hover:bg-rose-50/85 dark:hover:bg-rose-950/30"
+                      : "hover:bg-subtle/35"
                   } ${row.quote ? "cursor-pointer" : ""}`}
                 >
-                  <td className="py-2.5 px-4 font-medium text-muted text-[13px] whitespace-nowrap">
+                  <td className="py-1.5 px-4 font-medium text-muted whitespace-nowrap">
                     {row.field}
                   </td>
-                  <td className="py-2.5 px-3 text-ink numeral">{row.poVal}</td>
+                  <td className="py-1.5 px-3 text-ink numeral">{row.poVal}</td>
                   <td
-                    className={`py-2.5 px-3 numeral ${
+                    className={`py-1.5 px-3 numeral ${
                       !row.ok && row.field.startsWith("Quantity")
-                        ? "font-semibold text-red-800 dark:text-red-300"
+                        ? "font-semibold text-rose-700 dark:text-rose-300"
                         : "text-ink"
                     }`}
                   >
                     {row.grnVal}
                   </td>
                   <td
-                    className={`py-2.5 px-3 numeral ${
+                    className={`py-1.5 px-3 numeral ${
                       !row.ok && row.field.startsWith("Beneficiary")
-                        ? "font-semibold text-red-800 dark:text-red-300"
+                        ? "font-semibold text-rose-700 dark:text-rose-300"
                         : "text-ink font-medium"
                     }`}
                   >
                     {row.invVal}
                   </td>
-                  <td className="py-2.5 px-4 text-right whitespace-nowrap">
+                  <td className="py-1.5 px-4 text-right whitespace-nowrap">
                     {row.ok ? (
-                      <span className="inline-block rounded border border-emerald-800/20 bg-emerald-50 dark:bg-emerald-950/60 px-2 py-0.5 text-xs font-semibold text-emerald-900 dark:text-emerald-200">
+                      <span className="inline-flex items-center gap-1 rounded-md border border-emerald-700/20 bg-emerald-50 dark:bg-emerald-950/60 px-2 py-0.5 text-xs font-semibold text-emerald-800 dark:text-emerald-200">
+                        <CheckCircle2 className="h-3 w-3 shrink-0" />
                         {row.statusLabel}
                       </span>
                     ) : (
-                      <span className="inline-block rounded border border-red-800/25 bg-red-50 dark:bg-red-950/70 px-2 py-0.5 text-xs font-semibold text-red-900 dark:text-red-200">
+                      <span className="inline-flex items-center gap-1 rounded-md border border-rose-700/25 bg-rose-50 dark:bg-rose-950/70 px-2 py-0.5 text-xs font-semibold text-rose-800 dark:text-rose-200">
+                        <XCircle className="h-3 w-3 shrink-0" />
                         {row.statusLabel}
                       </span>
                     )}
@@ -167,17 +191,25 @@ export function ReconciliationTape({ verdict, loading, onSelectQuote }: Reconcil
           </table>
         </div>
 
-        {/* Mobile stacked comparison by field (fits 390px cleanly) */}
+        {/* Mobile Stacked Cards (failed checks prioritized first on 390px) */}
         <div className="md:hidden divide-y divide-line">
-          {rows.map((row) => (
-            <div key={row.field} className={`p-3 space-y-1.5 ${!row.ok ? "bg-red-50/50 dark:bg-red-950/20" : ""}`}>
+          {[...rows]
+            .sort((a, b) => Number(a.ok) - Number(b.ok))
+            .map((row) => (
+            <div
+              key={row.field}
+              onClick={() => row.quote && onSelectQuote?.(row.quote)}
+              className={`p-3.5 space-y-2 ${
+                !row.ok ? "bg-rose-50/50 dark:bg-rose-950/20" : ""
+              }`}
+            >
               <div className="flex items-center justify-between gap-2">
                 <span className="text-xs font-semibold text-ink">{row.field}</span>
                 <span
-                  className={`rounded border px-2 py-0.5 text-[11px] font-semibold whitespace-nowrap ${
+                  className={`rounded-md border px-2 py-0.5 text-[11px] font-semibold whitespace-nowrap ${
                     row.ok
-                      ? "border-emerald-800/20 bg-emerald-50 text-emerald-900 dark:bg-emerald-950/60 dark:text-emerald-200"
-                      : "border-red-800/25 bg-red-50 text-red-900 dark:bg-red-950/70 dark:text-red-200"
+                      ? "border-emerald-700/20 bg-emerald-50 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-200"
+                      : "border-rose-700/25 bg-rose-50 text-rose-800 dark:bg-rose-950/70 dark:text-rose-200"
                   }`}
                 >
                   {row.statusLabel}
@@ -185,16 +217,22 @@ export function ReconciliationTape({ verdict, loading, onSelectQuote }: Reconcil
               </div>
               <dl className="space-y-1 text-xs">
                 <div className="flex justify-between gap-2">
-                  <dt className="text-muted shrink-0">PO</dt>
-                  <dd className="text-ink font-medium text-right numeral break-words min-w-0">{row.poVal}</dd>
+                  <dt className="text-muted shrink-0">Contract</dt>
+                  <dd className="text-ink font-medium text-right numeral break-words min-w-0">
+                    {row.poVal}
+                  </dd>
                 </div>
                 <div className="flex justify-between gap-2">
-                  <dt className="text-muted shrink-0">GRN</dt>
-                  <dd className="text-ink font-medium text-right numeral break-words min-w-0">{row.grnVal}</dd>
+                  <dt className="text-muted shrink-0">Dock GRN</dt>
+                  <dd className="text-ink font-medium text-right numeral break-words min-w-0">
+                    {row.grnVal}
+                  </dd>
                 </div>
                 <div className="flex justify-between gap-2">
-                  <dt className="text-muted shrink-0">Invoice</dt>
-                  <dd className="text-ink font-semibold text-right numeral break-words min-w-0">{row.invVal}</dd>
+                  <dt className="text-muted shrink-0">Claim</dt>
+                  <dd className="text-ink font-semibold text-right numeral break-words min-w-0">
+                    {row.invVal}
+                  </dd>
                 </div>
               </dl>
             </div>
@@ -202,25 +240,24 @@ export function ReconciliationTape({ verdict, loading, onSelectQuote }: Reconcil
         </div>
       </div>
 
-      {/* Compact Single-Line 7-Invariant Controls Strip */}
+      {/* 7-Gate Deterministic Kernel Control Rail */}
       {invariants.length > 0 && (
-        <div className="app-card px-4 py-2.5 space-y-2 min-w-0">
-          <div className="flex flex-wrap items-center gap-1.5">
-            <span className="text-[11px] font-semibold uppercase tracking-wider text-muted mr-1">
-              Controls
+        <div className="app-card p-2.5 space-y-1.5 min-w-0">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="text-[11px] font-semibold uppercase tracking-[0.07em] text-muted">
+              7-Gate Kernel Control Rail (A = S ∧ P ∧ R ∧ M ∧ B ∧ U ∧ E)
             </span>
+            <span className="font-mono text-[11px] text-muted numeral">
+              {invariants.filter((i) => i.passed).length} / {invariants.length} Passed
+            </span>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-1.5">
             {invariants.map((invItem) => {
               const isSelected = activeInvariant?.code === invItem.code;
-              const shortNames: Record<string, string> = {
-                S: "Supplier",
-                P: "PO Contract",
-                R: "Goods Received",
-                M: "Invoice Math",
-                B: "Bank Registry",
-                U: "Entitlement",
-                E: "Citations",
-              };
-              const label = shortNames[invItem.code] || invItem.label.replace("Cent-Exact", "Paise-Exact");
+              const label =
+                GATE_SHORT_NAMES[invItem.code] ||
+                invItem.label.replace("Cent-Exact", "Paise-Exact");
               const stateText = invItem.passed
                 ? "Pass"
                 : invItem.code === "U" && failedInvariants.some((x) => x.code !== "U")
@@ -234,18 +271,29 @@ export function ReconciliationTape({ verdict, loading, onSelectQuote }: Reconcil
                     setSelectedCode(invItem.code);
                     onSelectQuote?.(invItem.evidence_quote ?? null);
                   }}
-                  className={`inline-flex items-center gap-1.5 rounded-md border px-2 py-1 text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
+                  className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
                     invItem.passed
                       ? isSelected
-                        ? "border-emerald-800 bg-emerald-50 text-emerald-950 dark:bg-emerald-950/60 dark:text-emerald-200"
-                        : "border-line bg-subtle/60 text-ink hover:border-emerald-800"
+                        ? "border-emerald-700 bg-emerald-50 text-emerald-950 dark:bg-emerald-950/60 dark:text-emerald-100 ring-1 ring-emerald-700/20"
+                        : "border-line bg-subtle/60 text-ink hover:border-emerald-700"
                       : isSelected
-                        ? "border-red-800 bg-red-50 text-red-950 dark:bg-red-950/70 dark:text-red-200"
-                        : "border-red-400 dark:border-red-800 bg-red-50/70 dark:bg-red-950/40 text-red-950 dark:text-red-200 hover:border-red-800"
+                        ? "border-rose-700 bg-rose-50 text-rose-950 dark:bg-rose-950/70 dark:text-rose-100 ring-1 ring-rose-700/25"
+                        : "border-rose-300 dark:border-rose-800 bg-rose-50/70 dark:bg-rose-950/40 text-rose-900 dark:text-rose-200 hover:border-rose-700"
                   }`}
                 >
+                  <span className="font-mono font-bold text-[11px] opacity-75">
+                    {invItem.code}
+                  </span>
                   <span>{label}</span>
-                  <span className="text-[11px] font-semibold uppercase opacity-85">{stateText}</span>
+                  <span
+                    className={`text-[10px] font-semibold uppercase tracking-wide ${
+                      invItem.passed
+                        ? "text-emerald-700 dark:text-emerald-300"
+                        : "text-rose-700 dark:text-rose-300"
+                    }`}
+                  >
+                    {stateText}
+                  </span>
                 </button>
               );
             })}
@@ -253,14 +301,23 @@ export function ReconciliationTape({ verdict, loading, onSelectQuote }: Reconcil
 
           {activeInvariant && (
             <div
-              className={`rounded-md border px-3 py-1.5 text-xs leading-snug ${
+              className={`flex items-start gap-2 rounded-lg border px-3 py-2 text-xs leading-relaxed ${
                 activeInvariant.passed
-                  ? "border-line bg-subtle/40 text-ink"
-                  : "border-red-700/25 bg-red-50/60 dark:bg-red-950/30 text-red-950 dark:text-red-200"
+                  ? "border-line bg-subtle/45 text-ink"
+                  : "border-rose-700/25 bg-rose-50/70 dark:bg-rose-950/35 text-rose-950 dark:text-rose-100"
               }`}
             >
-              <span className="font-semibold">{activeInvariant.label.replace("Cent-Exact", "Paise-Exact")}: </span>
-              <span>{activeInvariant.detail}</span>
+              {activeInvariant.passed ? (
+                <CheckCircle2 className="h-3.5 w-3.5 text-emerald-700 dark:text-emerald-300 shrink-0 mt-0.5" />
+              ) : (
+                <ShieldAlert className="h-3.5 w-3.5 text-rose-700 dark:text-rose-300 shrink-0 mt-0.5" />
+              )}
+              <div className="min-w-0">
+                <span className="font-semibold">
+                  [{activeInvariant.code}] {activeInvariant.label.replace("Cent-Exact", "Paise-Exact")}:{" "}
+                </span>
+                <span>{activeInvariant.detail}</span>
+              </div>
             </div>
           )}
         </div>

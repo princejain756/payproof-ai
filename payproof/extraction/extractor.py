@@ -272,8 +272,8 @@ async def extract_invoice(
             for idx_m, candidate_model in enumerate(fallback_models):
                 payload["model"] = candidate_model
                 resp = await _post_chat(client, payload)
-                if resp.status_code in (429, 503, 413):
-                    if idx_m < len(fallback_models) - 1:
+                if resp.status_code in (404, 429, 503, 413):
+                    if resp.status_code != 404 and idx_m < len(fallback_models) - 1:
                         ra = resp.headers.get("retry-after", "1.0")
                         try:
                             wait_s = min(max(float(ra), 0.6), 3.0)

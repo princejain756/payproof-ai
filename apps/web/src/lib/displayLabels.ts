@@ -64,10 +64,29 @@ export const REASON_CODE_LABELS: Readonly<Record<string, string>> = {
   extraction_unavailable: "Extraction Unavailable",
   simulated_upstream_timeout_504: "Model Timeout Fail-Safe (504)",
   upstream_http_429: "Provider Rate-Limit Fail-Safe (429)",
+  upstream_http_404: "Model Unavailable Fail-Safe (404)",
   upstream_http_413: "Provider Payload-Cap Fail-Safe (413)",
   upstream_http_503: "Provider Unavailable Fail-Safe (503)",
   upstream_http_504: "Provider Gateway Timeout Fail-Safe (504)",
 };
+
+export function formatReasonCode(code: string | null | undefined): string {
+  const raw = typeof code === "string" ? code.trim() : "";
+  if (!raw) return "Verification Check";
+  const key = raw.toLowerCase();
+  if (Object.hasOwn(REASON_CODE_LABELS, key)) {
+    return REASON_CODE_LABELS[key];
+  }
+  const httpMatch = /^upstream_http_(\d+)$/.exec(key);
+  if (httpMatch) {
+    return `Provider Fail-Safe (HTTP ${httpMatch[1]})`;
+  }
+  return key
+    .split("_")
+    .filter(Boolean)
+    .map((w) => w.charAt(0).toUpperCase() + w.slice(1))
+    .join(" ");
+}
 
 export const PARSED_FORMAT_LABELS: Readonly<Record<string, string>> = {
   unstructured_text: "Unstructured Invoice (LLM)",
@@ -99,10 +118,10 @@ export const SPAN_FIELD_LABELS: Readonly<Record<string, string>> = {
 };
 
 export const MODE_LABELS: Readonly<Record<string, string>> = {
-  operated: "Operated (Full Firewall Stack)",
-  routing_only: "Routing & Fast-Path Only",
-  retrieval_only: "Top-5 SKU Retrieval Only",
-  reference: "Reference Baseline (250-SKU Prompt)",
+  operated: "Operated Stack",
+  routing_only: "Routing + EDI",
+  retrieval_only: "Top-5 Retrieval",
+  reference: "Reference (250 SKU)",
 };
 
 export function otlpDeliveryLabel(raw: string | null | undefined): string {

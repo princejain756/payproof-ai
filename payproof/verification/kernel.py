@@ -397,6 +397,8 @@ def evaluate_and_commit(
                 suspicious_ifscs.append(ext_ifsc.upper())
 
             for sp in verified_spans:
+                if sp.get("severity") == "quarantine":
+                    continue
                 q_norm = sp.get("quote", "").strip()
                 if any(bad in q_norm for bad in suspicious_accts) or any(bad in q_norm.upper() for bad in suspicious_ifscs):
                     sp["severity"] = "danger"
