@@ -1,0 +1,53 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-payproof}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-payproof}
+      POSTGRES_DB: ${POSTGRES_DB:-payproof}
+    ports:
+      - "5432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U payproof -d payproof"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  api-web:
+    build:
+      context: .
+      dockerfile: Dockerfile.api
+    ports:
+      - "8000:8000"
+    environment:
+      DATABASE_URL: ${DATABASE_URL:-postgresql://payproof:payproof@postgres:5432/payproof}
+      INFRIQA_AUTOROUTE_BASE_URL: ${INFRIQA_AUTOROUTE_BASE_URL:-https://infriqa.ai/api/ai-gateway/v1}
+      INFRIQA_AUTOROUTE_API_KEY: ${INFRIQA_AUTOROUTE_API_KEY:-}
+      INFRIQA_AUTOROUTE_MODEL: ${INFRIQA_AUTOROUTE_MODEL:-gpt-4o-mini}
+      INFRIQA_OTLP_ENDPOINT: ${INFRIQA_OTLP_ENDPOINT:-https://infriqa.ai/api/agent-ops/traces/ingest/otel-json}
+      WORKER_MODE: ${WORKER_MODE:-split}
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  verify-worker:
+    build:
+      context: .
+      dockerfile: Dockerfile.worker
+    ports:
+      - "8001:8001"
+    environment:
+      DATABASE_URL: ${DATABASE_URL:-postgresql://payproof:payproof@postgres:5432/payproof}
+      INFRIQA_AUTOROUTE_BASE_URL: ${INFRIQA_AUTOROUTE_BASE_URL:-https://infriqa.ai/api/ai-gateway/v1}
+      INFRIQA_AUTOROUTE_API_KEY: ${INFRIQA_AUTOROUTE_API_KEY:-}
+      INFRIQA_AUTOROUTE_MODEL: ${INFRIQA_AUTOROUTE_MODEL:-gpt-4o-mini}
+      INFRIQA_OTLP_ENDPOINT: ${INFRIQA_OTLP_ENDPOINT:-https://infriqa.ai/api/agent-ops/traces/ingest/otel-json}
+      WORKER_HEALTH_PORT: "8001"
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+volumes:
+  pgdata:
