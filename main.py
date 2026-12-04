@@ -17,7 +17,7 @@ def get_dsn() -> str:
 async def lifespan(app: FastAPI):
     worker_task = None
     if os.getenv("WORKER_MODE", "inline").lower() == "inline":
-        from worker_main import run_lease_loop
+        from payproof.worker import run_lease_loop
         worker_task = asyncio.create_task(run_lease_loop())
     try:
         yield
