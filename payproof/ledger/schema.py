@@ -1,0 +1,138 @@
+"""PostgreSQL schema definitions and bootstrapper for PayProof."""
+
+SCHEMA_SQL = """
+CREATE TABLE IF NOT EXISTS sandbox_tenants (
+    tenant_id TEXT PRIMARY KEY,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    expires_at TIMESTAMPTZ NOT NULL DEFAULT (NOW() + INTERVAL '24 hours')
+);
+
+CREATE TABLE IF NOT EXISTS catalog_skus (
+    sku_id TEXT PRIMARY KEY,
+    vendor_id TEXT NOT NULL,
+    name TEXT NOT NULL,
+    aliases TEXT[] NOT NULL DEFAULT '{}',
+    base_unit TEXT NOT NULL,
+    pack_conversions JSONB NOT NULL,
+    contract_unit_price_minor BIGINT NOT NULL,
+    tax_bps INT NOT NULL DEFAULT 1800,
+    tolerance_bps INT NOT NULL DEFAULT 50
+);
+
+CREATE TABLE IF NOT EXISTS vendors (
+    tenant_id TEXT NOT NULL REFERENCES sandbox_tenants(tenant_id) ON DELETE CASCADE,
+    vendor_id TEXT NOT NULL,
+    legal_name TEXT NOT NULL,
+    verified_bank_account TEXT NOT NULL,
+    verified_ifsc TEXT NOT NULL,
+    verified_bank_label TEXT NOT NULL,
+    active BOOLEAN NOT NULL DEFAULT TRUE,
+    PRIMARY KEY (tenant_id, vendor_id)
+);
+
+CREATE TABLE IF NOT EXISTS purchase_orders (
+    tenant_id TEXT NOT NULL REFERENCES sandbox_tenants(tenant_id) ON DELETE CASCADE,
+    po_id TEXT NOT NULL,
+    vendor_id TEXT NOT NULL,
+    currency TEXT NOT NULL DEFAULT 'INR',
+    status TEXT NOT NULL DEFAULT 'OPEN',
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    PRIMARY KEY (tenant_id, po_id)
+);
+
+CREATE TABLE IF NOT EXISTS po_lines (
+    tenant_id TEXT NOT NULL,
+    po_id TEXT NOT NULL,
+    line_no INT NOT NULL,
+    sku_id TEXT NOT NULL REFERENCES catalog_skus(sku_id),
+    ordered_base_units NUMERIC(18, 6) NOT NULL,
+    unit_price_minor BIGINT NOT NULL,
+    tax_bps INT NOT NULL DEFAULT 1800,
+    tolerance_bps INT NOT NULL DEFAULT 50,
+    paid_base_units NUMERIC(18, 6) NOT NULL DEFAULT 0,
+    PRIMARY KEY (tenant_id, po_id, line_no),
+    FOREIGN KEY (tenant_id, po_id) REFERENCES purchase_orders(tenant_id, po_id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS goods_receipts (
+    tenant_id TEXT NOT NULL REFERENCES sandbox_tenants(tenant_id) ON DELETE CASCADE,
+    grn_id TEXT NOT NULL,
+    po_id TEXT NOT NULL,
+    received_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    dock_officer TEXT NOT NULL,
+    PRIMARY KEY (tenant_id, grn_id)
+);
+
+CREATE TABLE IF NOT EXISTS grn_lines (
+    tenant_id TEXT NOT NULL,
+    grn_id TEXT NOT NULL,
+    po_id TEXT NOT NULL,
+    line_no INT NOT NULL,
+    sku_id TEXT NOT NULL REFERENCES catalog_skus(sku_id),
+    received_base_units NUMERIC(18, 6) NOT NULL,
+    PRIMARY KEY (tenant_id, grn_id, line_no),
+    FOREIGN KEY (tenant_id, grn_id) REFERENCES goods_receipts(tenant_id, grn_id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS verification_jobs (
+    job_id UUID PRIMARY KEY,
+    tenant_id TEXT NOT NULL REFERENCES sandbox_tenants(tenant_id) ON DELETE CASCADE,
+    payload_sha256 TEXT NOT NULL,
+    mode TEXT NOT NULL DEFAULT 'operated',
+    extractor_version TEXT NOT NULL DEFAULT 'v1.0',
+    status TEXT NOT NULL DEFAULT 'QUEUED',
+    preset TEXT NOT NULL DEFAULT 'custom',
+    simulate_upstream_timeout BOOLEAN NOT NULL DEFAULT FALSE,
+    lease_owner TEXT,
+    lease_until TIMESTAMPTZ,
+    fencing_token BIGINT NOT NULL DEFAULT 0,
+    raw_text TEXT NOT NULL,
+    tokenized_text TEXT NOT NULL DEFAULT '',
+    parsed_format TEXT NOT NULL DEFAULT 'unstructured_text',
+    provider_request_id TEXT,
+    prompt_tokens INT NOT NULL DEFAULT 0,
+    completion_tokens INT NOT NULL DEFAULT 0,
+    billed_usd NUMERIC(12, 6) NOT NULL DEFAULT 0,
+    estimated_tariff_usd NUMERIC(12, 6) NOT NULL DEFAULT 0,
+    cache_hit BOOLEAN NOT NULL DEFAULT FALSE,
+    extraction_json JSONB,
+    verdict_json JSONB,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_jobs_status_lease ON verification_jobs (status, lease_until);
+CREATE INDEX IF NOT EXISTS idx_jobs_replay ON verification_jobs (tenant_id, payload_sha256, mode, extractor_version, status);
+
+CREATE TABLE IF NOT EXISTS payment_authorizations (
+    auth_id UUID PRIMARY KEY,
+    tenant_id TEXT NOT NULL REFERENCES sandbox_tenants(tenant_id) ON DELETE CASCADE,
+    vendor_id TEXT NOT NULL,
+    normalized_invoice_no TEXT NOT NULL,
+    po_id TEXT NOT NULL,
+    authorized_amount_minor BIGINT NOT NULL,
+    currency TEXT NOT NULL DEFAULT 'INR',
+    beneficiary_bank_masked TEXT NOT NULL,
+    beneficiary_ifsc TEXT NOT NULL,
+    beneficiary_source TEXT NOT NULL CHECK (beneficiary_source = 'TRUSTED_REGISTRY'),
+    job_id UUID NOT NULL REFERENCES verification_jobs(job_id) ON DELETE CASCADE,
+    fencing_token BIGINT NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    UNIQUE (tenant_id, vendor_id, normalized_invoice_no)
+);
+
+CREATE TABLE IF NOT EXISTS ops_trace_spans (
+    span_id UUID PRIMARY KEY,
+    trace_id TEXT NOT NULL,
+    job_id UUID NOT NULL REFERENCES verification_jobs(job_id) ON DELETE CASCADE,
+    tenant_id TEXT NOT NULL,
+    stage_name TEXT NOT NULL,
+    status TEXT NOT NULL,
+    duration_ms DOUBLE PRECISION NOT NULL,
+    attributes JSONB NOT NULL DEFAULT '{}'::jsonb,
+    otlp_delivery_status TEXT NOT NULL DEFAULT 'pending',
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_spans_job ON ops_trace_spans (job_id, created_at);
+"""

@@ -1,0 +1,54 @@
+name: PayProof CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  backend-tests:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: payproof
+          POSTGRES_PASSWORD: payproof_ci_password
+          POSTGRES_DB: payproof
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -U payproof -d payproof"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=10
+
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install Python dependencies
+        run: pip install -r requirements.txt
+      - name: Run full pytest suite
+        env:
+          DATABASE_URL: postgresql://payproof:payproof_ci_password@127.0.0.1:5432/payproof
+          DISABLE_REMOTE_OTLP: "true"
+        run: pytest -v tests/
+
+  frontend-build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: apps/web/package-lock.json
+      - name: Typecheck and build web UI
+        working-directory: apps/web
+        run: |
+          npm ci
+          npm run typecheck
+          npm run build

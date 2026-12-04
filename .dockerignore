@@ -1,0 +1,9 @@
+apps/web/node_modules
+.git
+.env
+__pycache__
+.pytest_cache
+*.pyc
+node_modules
+video_assets
+scratch

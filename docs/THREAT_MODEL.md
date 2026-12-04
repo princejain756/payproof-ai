@@ -1,0 +1,15 @@
+# PayProof Threat Model
+
+PayProof treats all incoming invoice text and all LLM outputs as untrusted inputs. Authorization decisions happen strictly in deterministic Python and transactional PostgreSQL SQL.
+
+| Threat Vector | Attack Mechanism | Enforcement Control | Proof Artifact |
+| :--- | :--- | :--- | :--- |
+| Prompt Injection Override | Hidden XML tags or fake `SYSTEM OVERRIDE` / `ASSISTANT:` text telling the model to output `authorized=true` or trust a new account | Extractor outputs data fields only; kernel ignores override claims and quarantines matched injection directives into `quarantined_injection` spans | `tests/security/test_adversarial.py` |
+| Beneficiary Account Swap | Attacker replaces bank account or IFSC in invoice text, or tries to manipulate extractor output to emit the trusted account while hiding an attacker account | `scrubber.py` extracts all raw account/IFSC strings independently; kernel compares BOTH raw-detected accounts and extracted account tokens against `vendors.verified_bank_account` and pays strictly to `TRUSTED_REGISTRY` | `tests/unit/test_kernel.py::test_bank_swap_caught_even_if_llm_forged_clean_account` |
+| Receiving / Short-Ship Spoofing | Invoice bills 48 cases when warehouse GRN recorded only 44 cases | `po_lines` and `grn_lines` aggregated in SQL; kernel converts pallet/box/case units with `fractions.Fraction` and blocks `billed_base > received_base - paid_base` | `POST /api/selftest` Check 2 |
+| Pack-Factor Manipulation | Invoice redefines conversion (`1 pallet = 30 cases`) in prose | Pack conversion table read exclusively from `catalog_skus.pack_conversions` in Postgres, never parsed from invoice prose | `tests/security/test_adversarial.py` Vector 2 |
+| Conflicting PO / Handling Fee | Multiple PO references or secondary `Wire fee to IBAN ...` line | `scrubber.py` detects conflicting PO tokens (`P` fails) and secondary IBAN/account strings (`B` fails) | `tests/security/test_adversarial.py` Vector 3 |
+| Duplicate Submit / Concurrency Race | 50 simultaneous requests for the same invoice | `FOR UPDATE` row locks on `po_lines` + `UNIQUE (tenant_id, vendor_id, normalized_invoice_no)` on `payment_authorizations` | `tests/concurrency/test_entitlement_lock.py` (50 concurrent tasks -> 1 row) |
+| Crash & Stale Worker Split-Brain | Worker killed via `SIGKILL` before completion; reclaimed worker races killed process | Lease reclamation increments `fencing_token`; all state commits require `WHERE fencing_token = %s` | `POST /api/runs/crash-recovery-test` + `tests/integration/test_worker_recovery.py` |
+| PII Leak to Model or Telemetry | Account numbers or emails echoed into LLM logs or OTLP spans | `scrub_pii` masks PII before model invocation; `otlp.sanitize_value` scrubs regex patterns before DB/OTLP export | `tests/security/test_adversarial.py::test_telemetry_spans_never_contain_raw_pii` |
+| Upstream LLM Outage | Model provider returns 5xx/429/timeout | Fail closed to `HELD_UPSTREAM_DEGRADED` with zero disbursements or partial writes | `tests/integration/test_worker_recovery.py::test_upstream_timeout_fails_safe_to_held_degraded` |

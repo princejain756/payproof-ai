@@ -1,0 +1,67 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-payproof}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-payproof_local}
+      POSTGRES_DB: ${POSTGRES_DB:-payproof}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-payproof} -d ${POSTGRES_DB:-payproof}"]
+      interval: 5s
+      timeout: 5s
+      retries: 15
+    restart: unless-stopped
+
+  api-web:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    ports:
+      - "127.0.0.1:8086:8000"
+    environment:
+      DATABASE_URL: ${DATABASE_URL}
+      OPENAI_BASE_URL: ${OPENAI_BASE_URL:-https://api.groq.com/openai/v1}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      OPENAI_MODEL: ${OPENAI_MODEL:-openai/gpt-oss-20b}
+      INFRIQA_OTLP_ENDPOINT: ${INFRIQA_OTLP_ENDPOINT:-https://infriqa.ai/api/agent-ops/traces/ingest/otel-json}
+      WORKER_MODE: ${WORKER_MODE:-split}
+      WORKER_HEALTH_URL: http://verify-worker:8001/healthz
+      PAYPROOF_GIT_SHA: ${PAYPROOF_GIT_SHA:-dev}
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health/live', timeout=3)\""]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+    restart: unless-stopped
+
+  verify-worker:
+    build:
+      context: .
+      dockerfile: Dockerfile.worker
+    expose:
+      - "8001"
+    environment:
+      DATABASE_URL: ${DATABASE_URL}
+      OPENAI_BASE_URL: ${OPENAI_BASE_URL:-https://api.groq.com/openai/v1}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      OPENAI_MODEL: ${OPENAI_MODEL:-openai/gpt-oss-20b}
+      INFRIQA_OTLP_ENDPOINT: ${INFRIQA_OTLP_ENDPOINT:-https://infriqa.ai/api/agent-ops/traces/ingest/otel-json}
+      WORKER_HEALTH_PORT: "8001"
+      PAYPROOF_GIT_SHA: ${PAYPROOF_GIT_SHA:-dev}
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"import urllib.request; urllib.request.urlopen('http://127.0.0.1:8001/healthz', timeout=3)\""]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+    restart: unless-stopped
+
+volumes:
+  pgdata:

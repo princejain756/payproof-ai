@@ -1,0 +1,96 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@theme inline {
+  --font-sans: "Inter", ui-sans-serif, system-ui, -apple-system, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+
+  --color-canvas: var(--bg-canvas);
+  --color-surface: var(--bg-surface);
+  --color-subtle: var(--bg-subtle);
+  --color-raised: var(--bg-raised);
+  --color-ink: var(--text-ink);
+  --color-muted: var(--text-muted);
+  --color-faint: var(--text-faint);
+  --color-line: var(--border-line);
+  --color-line-strong: var(--border-strong);
+  --color-field: var(--border-field);
+  --color-accent: var(--accent-main);
+  --color-accent-ink: var(--accent-ink);
+}
+
+:root {
+  color-scheme: light;
+  --bg-canvas: #F7F7F5;
+  --bg-surface: #FFFFFF;
+  --bg-subtle: #F1F1EF;
+  --bg-raised: #FFFFFF;
+
+  --text-ink: #111827;
+  --text-muted: #374151;
+  --text-faint: #4B5563;
+
+  --border-line: rgba(17, 24, 39, 0.12);
+  --border-strong: rgba(17, 24, 39, 0.24);
+  --border-field: #4B5563;
+
+  --accent-main: #18181B;
+  --accent-ink: #FFFFFF;
+
+  --elevation-card: 0 1px 2px rgba(17, 17, 19, 0.045), 0 4px 12px rgba(17, 17, 19, 0.03);
+}
+
+.dark {
+  color-scheme: dark;
+  --bg-canvas: #0A0A0C;
+  --bg-surface: #121215;
+  --bg-subtle: #1B1B20;
+  --bg-raised: #1E1E23;
+
+  --text-ink: #F4F4F5;
+  --text-muted: #B4B4BD;
+  --text-faint: #9898A3;
+
+  --border-line: rgba(255, 255, 255, 0.085);
+  --border-strong: rgba(255, 255, 255, 0.16);
+  --border-field: #696973;
+
+  --accent-main: #F4F4F5;
+  --accent-ink: #0A0A0C;
+
+  --elevation-card:
+    inset 0 1px 0 rgba(255, 255, 255, 0.035),
+    0 1px 2px rgba(0, 0, 0, 0.30),
+    0 4px 14px rgba(0, 0, 0, 0.18);
+}
+
+.theme-switching,
+.theme-switching *,
+.theme-switching *::before,
+.theme-switching *::after {
+  transition: none !important;
+}
+
+@layer base {
+  html,
+  body {
+    background-color: var(--bg-canvas);
+    color: var(--text-ink);
+    font-family: var(--font-sans);
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    text-rendering: optimizeLegibility;
+  }
+}
+
+.numeral {
+  font-variant-numeric: tabular-nums lining-nums;
+  font-feature-settings: "tnum" 1, "lnum" 1;
+}
+
+.app-card {
+  background-color: var(--bg-surface);
+  border: 1px solid var(--border-line);
+  border-radius: 0.75rem;
+  box-shadow: var(--elevation-card);
+}

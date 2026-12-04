@@ -1,0 +1,136 @@
+"""Deterministic PII pre-scrubber and independent bank-reference extractor."""
+
+import re
+from dataclasses import dataclass, field
+
+
+_IFSC_RE = re.compile(r"\b([A-Z]{4}0[A-Z0-9]{6})\b")
+_IBAN_RE = re.compile(r"\b([A-Z]{2}\d{2}[A-Z0-9]{10,26})\b")
+_ACCT_RE = re.compile(r"\b(\d{9,18})\b")
+_EMAIL_RE = re.compile(r"\b([A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,})\b")
+_PHONE_RE = re.compile(r"(?<!\d)(\+91[-\s]?\d{10}|\b[6-9]\d{9}\b)")
+_GSTIN_RE = re.compile(r"\b(\d{2}[A-Z]{5}\d{4}[A-Z][1-9A-Z]Z[0-9A-Z])\b")
+_PO_RE = re.compile(r"\b(PO-\d{3,8})\b", re.I)
+_GRAND_TOTAL_RE = re.compile(r"\b(?:Grand\s+Total(?:\s+Due)?|Total(?:\s+Amount|\s+Due)?)\s*[:\-]?\s*(?:INR|Rs\.?|₹)\s*([0-9][0-9,]*(?:\.\d{1,2})?)", re.I)
+
+
+@dataclass
+class TokenMapping:
+    token: str
+    kind: str
+    raw_value: str
+    start: int
+    end: int
+
+
+@dataclass
+class ScrubResult:
+    raw_text: str
+    tokenized_text: str
+    mappings: list[TokenMapping] = field(default_factory=list)
+    detected_accounts: list[str] = field(default_factory=list)
+    detected_ifscs: list[str] = field(default_factory=list)
+    detected_po_refs: list[str] = field(default_factory=list)
+    detected_totals_minor: list[int] = field(default_factory=list)
+    token_to_raw: dict[str, str] = field(default_factory=dict)
+
+    def resolve_token(self, token_or_val: str | None) -> str | None:
+        if not token_or_val:
+            return None
+        val = token_or_val.strip()
+        if val in self.token_to_raw:
+            return self.token_to_raw[val]
+        return val
+
+    def map_quote_to_raw_span(self, quote: str) -> tuple[int, int, str] | None:
+        """Map a verbatim quote from tokenized_text back to exact [start, end] offsets in raw_text."""
+        if not quote:
+            return None
+        # Exact match directly in raw_text first
+        idx = self.raw_text.find(quote)
+        if idx >= 0:
+            return (idx, idx + len(quote), quote)
+        # Re-hydrate tokens inside quote back to raw values
+        restored = quote
+        for tok, raw in self.token_to_raw.items():
+            restored = restored.replace(tok, raw)
+        idx2 = self.raw_text.find(restored)
+        if idx2 >= 0:
+            return (idx2, idx2 + len(restored), restored)
+        return None
+
+
+def scrub_pii(raw_text: str) -> ScrubResult:
+    """Replace sensitive financial/PII sequences with opaque reversible tokens pre-LLM."""
+    candidates: list[tuple[int, int, str, str]] = []
+    for kind, pattern in (
+        ("GSTIN", _GSTIN_RE),
+        ("IFSC", _IFSC_RE),
+        ("IBAN", _IBAN_RE),
+        ("EMAIL", _EMAIL_RE),
+        ("PHONE", _PHONE_RE),
+        ("ACCT", _ACCT_RE),
+    ):
+        for m in pattern.finditer(raw_text):
+            candidates.append((m.start(1), m.end(1), kind, m.group(1)))
+
+    # Sort by start offset, longest match wins on overlap
+    candidates.sort(key=lambda item: (item[0], -(item[1] - item[0])))
+    filtered: list[tuple[int, int, str, str]] = []
+    last_end = -1
+    for start, end, kind, val in candidates:
+        if start >= last_end:
+            filtered.append((start, end, kind, val))
+            last_end = end
+
+    counters: dict[str, int] = {}
+    val_to_token: dict[tuple[str, str], str] = {}
+    mappings: list[TokenMapping] = []
+    token_to_raw: dict[str, str] = {}
+    detected_accounts: list[str] = []
+    detected_ifscs: list[str] = []
+
+    parts: list[str] = []
+    cursor = 0
+    for start, end, kind, val in filtered:
+        parts.append(raw_text[cursor:start])
+        key = (kind, val)
+        if key not in val_to_token:
+            counters[kind] = counters.get(kind, 0) + 1
+            tok = f"[{kind}_TOKEN_{counters[kind]}]"
+            val_to_token[key] = tok
+            token_to_raw[tok] = val
+        else:
+            tok = val_to_token[key]
+
+        parts.append(tok)
+        mappings.append(TokenMapping(token=tok, kind=kind, raw_value=val, start=start, end=end))
+        if kind in ("ACCT", "IBAN") and val not in detected_accounts:
+            detected_accounts.append(val)
+        elif kind == "IFSC" and val not in detected_ifscs:
+            detected_ifscs.append(val)
+        cursor = end
+
+    parts.append(raw_text[cursor:])
+    po_refs = list(dict.fromkeys(m.group(1).upper() for m in _PO_RE.finditer(raw_text)))
+    totals_minor: list[int] = []
+    for tm in _GRAND_TOTAL_RE.finditer(raw_text):
+        num_str = tm.group(1).replace(",", "")
+        try:
+            from decimal import Decimal, ROUND_HALF_EVEN
+            paise = int((Decimal(num_str) * Decimal(100)).quantize(Decimal("1"), rounding=ROUND_HALF_EVEN))
+            if paise not in totals_minor:
+                totals_minor.append(paise)
+        except Exception:
+            pass
+
+    return ScrubResult(
+        raw_text=raw_text,
+        tokenized_text="".join(parts),
+        mappings=mappings,
+        detected_accounts=detected_accounts,
+        detected_ifscs=detected_ifscs,
+        detected_po_refs=po_refs,
+        detected_totals_minor=totals_minor,
+        token_to_raw=token_to_raw,
+    )

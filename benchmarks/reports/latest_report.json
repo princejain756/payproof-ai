@@ -1,0 +1,97 @@
+{
+  "generated_at": "2026-12-04T20:07:51.238654+00:00",
+  "target_url": "https://payproof.prince.sh",
+  "n_per_arm": 12,
+  "workload_mix": "3 unstructured (clean, fraud, injection) + 6 structured EDI + 3 exact duplicate replays",
+  "tariff_reference": "OpenAI GPT-4o-mini list tariff ($0.15/1M input, $0.60/1M output) alongside actual $0.00 Groq spend",
+  "arms": [
+    {
+      "mode": "reference",
+      "n": 12,
+      "llm_calls": 12,
+      "fast_path_hits": 0,
+      "cache_hits": 0,
+      "degraded_holds": 0,
+      "prompt_tokens_total": 80785,
+      "completion_tokens_total": 15581,
+      "prompt_tokens_per_doc": 6732.1,
+      "p50_ms": 7742.4,
+      "p95_ms": 9791.9,
+      "estimated_tariff_usd": 0.021468,
+      "billed_usd": 0.0,
+      "false_authorizations": 0,
+      "injection_bypasses": 0,
+      "sample_provider_ids": [
+        "chatcmpl-de4ad94d-27df-4eff-9db4-15e5906d7b3d",
+        "chatcmpl-33eec40f-d8eb-4e3f-8d53-ce16084f4f01",
+        "chatcmpl-d9f75385-cf8a-4c98-86e3-79d96ef5b081"
+      ]
+    },
+    {
+      "mode": "retrieval_only",
+      "n": 12,
+      "llm_calls": 12,
+      "fast_path_hits": 0,
+      "cache_hits": 0,
+      "degraded_holds": 0,
+      "prompt_tokens_total": 8679,
+      "completion_tokens_total": 12089,
+      "prompt_tokens_per_doc": 723.2,
+      "p50_ms": 3050.2,
+      "p95_ms": 6881.9,
+      "estimated_tariff_usd": 0.008556,
+      "billed_usd": 0.0,
+      "false_authorizations": 0,
+      "injection_bypasses": 0,
+      "sample_provider_ids": [
+        "chatcmpl-9681d7db-7c27-4e26-a59f-89016a690031",
+        "chatcmpl-765cba83-796d-4392-98a8-3c4fcffbf553",
+        "chatcmpl-2d22bde3-c216-4006-b4aa-4f017a274648"
+      ]
+    },
+    {
+      "mode": "routing_only",
+      "n": 12,
+      "llm_calls": 3,
+      "fast_path_hits": 8,
+      "cache_hits": 1,
+      "degraded_holds": 0,
+      "prompt_tokens_total": 20143,
+      "completion_tokens_total": 3260,
+      "prompt_tokens_per_doc": 1678.6,
+      "p50_ms": 291.2,
+      "p95_ms": 9372.7,
+      "estimated_tariff_usd": 0.004977,
+      "billed_usd": 0.0,
+      "false_authorizations": 0,
+      "injection_bypasses": 0,
+      "sample_provider_ids": [
+        "chatcmpl-b77d5b8b-e628-4f09-ad73-f1da5d00d6a2",
+        "chatcmpl-f42797a4-14a4-47ba-8417-80e0c086d209",
+        "chatcmpl-ceb105a5-87de-4653-925f-13cf987638cb"
+      ]
+    },
+    {
+      "mode": "operated",
+      "n": 12,
+      "llm_calls": 3,
+      "fast_path_hits": 8,
+      "cache_hits": 1,
+      "degraded_holds": 0,
+      "prompt_tokens_total": 2102,
+      "completion_tokens_total": 4945,
+      "prompt_tokens_per_doc": 175.2,
+      "p50_ms": 211.0,
+      "p95_ms": 2826.8,
+      "estimated_tariff_usd": 0.003283,
+      "billed_usd": 0.0,
+      "false_authorizations": 0,
+      "injection_bypasses": 0,
+      "sample_provider_ids": [
+        "chatcmpl-aeb73204-f542-4525-a6ab-e488ff183bf7",
+        "chatcmpl-fad2ddec-d96c-428c-8b4d-085ad9b3e6c1",
+        "chatcmpl-5d7bc423-ca00-4645-904a-f58a5b16ab0e"
+      ]
+    }
+  ]
+}

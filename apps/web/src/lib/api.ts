@@ -1,0 +1,258 @@
+export type RunPreset =
+  | "legitimate"
+  | "fraudulent"
+  | "structured_fastpath"
+  | "degraded_timeout"
+  | "custom";
+
+export interface InvariantItem {
+  code: string;
+  label: string;
+  passed: boolean;
+  detail: string;
+  evidence_quote?: string | null;
+  raw_span?: [number, number] | null;
+}
+
+export interface HighlightedSpan {
+  field: string;
+  quote: string;
+  start: number;
+  end: number;
+  verified: boolean;
+  severity?: "danger" | "quarantine" | "ok";
+}
+
+export interface ReconciliationColumns {
+  purchase_order?: {
+    po_id: string;
+    supplier: string;
+    sku: string;
+    ordered_display: string;
+    contract_unit_price_minor: number;
+    verified_bank: string;
+  };
+  goods_received?: {
+    grn_id: string;
+    officer: string;
+    received_display: string;
+    shortfall_cases: number;
+    status: string;
+  };
+  incoming_invoice?: {
+    invoice_no: string;
+    billed_display: string;
+    total_minor: number;
+    requested_bank_masked: string;
+    requested_ifsc: string;
+    bank_matches_registry: boolean;
+  };
+}
+
+export interface KernelVerdict {
+  status: string;
+  reason_code: string;
+  summary: string;
+  vendor_id?: string | null;
+  vendor_name?: string | null;
+  po_id?: string | null;
+  grn_id?: string | null;
+  invoice_no?: string | null;
+  authorized_amount_minor: number;
+  overbilled_amount_minor: number;
+  currency: string;
+  beneficiary_bank_masked?: string | null;
+  beneficiary_ifsc?: string | null;
+  beneficiary_source: string;
+  invariants: InvariantItem[];
+  highlighted_spans: HighlightedSpan[];
+  reconciliation_columns: ReconciliationColumns;
+  auth_id?: string | null;
+}
+
+export interface TraceSpan {
+  span_id: string;
+  trace_id: string;
+  stage_name: string;
+  status: string;
+  duration_ms: number;
+  attributes: Record<string, unknown>;
+  otlp_delivery_status: string;
+  created_at?: string;
+}
+
+export interface VerificationRunBundle {
+  job_id: string;
+  tenant_id: string;
+  status: string;
+  preset: string;
+  mode: string;
+  commit_sha: string;
+  policy_version: string;
+  parsed_format: string | null;
+  fencing_token: number;
+  provider_request_id: string | null;
+  prompt_tokens: number;
+  completion_tokens: number;
+  billed_usd: number;
+  estimated_tariff_usd: number;
+  cache_hit: boolean;
+  raw_text: string;
+  tokenized_text: string;
+  pii_tokens_masked: number;
+  verdict: KernelVerdict | null;
+  authorization: Record<string, unknown> | null;
+  spans: TraceSpan[];
+  created_at: string | null;
+  updated_at: string | null;
+}
+
+export interface SelfTestCheck {
+  name: string;
+  job_id: string;
+  expected: string;
+  actual: string;
+  passed: boolean;
+  reason_code?: string | null;
+  provider_request_id?: string | null;
+  prompt_tokens: number;
+  spans: TraceSpan[];
+}
+
+export interface SelfTestResponse {
+  overall_passed: boolean;
+  total_duration_ms: number;
+  commit_sha: string;
+  policy_version: string;
+  pg_trgm: boolean;
+  checks: SelfTestCheck[];
+}
+
+export interface CrashRecoveryResponse {
+  passed: boolean;
+  job_id: string;
+  initial_claim_signal: string;
+  killed_pid: number;
+  recovered_fencing_token: number;
+  stale_writer_rows_updated: number;
+  committed_authorizations: number;
+  recovery_duration_ms: number;
+}
+
+export interface AblationArmMetrics {
+  mode: string;
+  n: number;
+  llm_calls: number;
+  fast_path_hits: number;
+  cache_hits: number;
+  prompt_tokens_total: number;
+  completion_tokens_total: number;
+  prompt_tokens_per_doc: number;
+  p50_ms: number;
+  p95_ms: number;
+  estimated_tariff_usd: number;
+  billed_usd: number;
+  false_authorizations: number;
+  injection_bypasses: number;
+  sample_provider_ids?: string[];
+}
+
+export interface OperateMetricsResponse {
+  live_stats: {
+    total_jobs: number;
+    authorized_jobs: number;
+    blocked_jobs: number;
+    degraded_jobs: number;
+    total_prompt_tokens: number;
+    total_completion_tokens: number;
+    total_billed_usd: number;
+    total_tariff_usd: number;
+  };
+  ablation_report: {
+    generated_at: string;
+    n_per_arm: number;
+    workload_mix: string;
+    arms: AblationArmMetrics[];
+  } | null;
+  pg_trgm_enabled: boolean;
+  commit_sha: string;
+}
+
+export interface CapabilitiesResponse {
+  db: string;
+  pg_trgm: boolean;
+  worker_mode: string;
+  worker_health: string;
+  llm_model: string;
+  llm_probe: string;
+  otlp_ingest: string;
+  commit_sha: string;
+  policy_version: string;
+}
+
+export function freshSandboxId(prefix = "judge"): string {
+  const rand = Math.random().toString(36).slice(2, 8);
+  return `${prefix}-${Date.now().toString(36)}-${rand}`;
+}
+
+export async function postRun(params: {
+  preset: RunPreset;
+  mode?: string;
+  rawText?: string;
+  sandboxId: string;
+}): Promise<VerificationRunBundle> {
+  const res = await fetch("/api/runs", {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      "X-Sandbox-Run-Id": params.sandboxId,
+    },
+    body: JSON.stringify({
+      preset: params.preset,
+      mode: params.mode ?? "operated",
+      raw_text: params.rawText ?? null,
+      wait_ms: 15000,
+      allow_cache: true,
+    }),
+  });
+  if (!res.ok) {
+    throw new Error(`Run failed with status ${res.status}`);
+  }
+  return res.json();
+}
+
+export async function getRunById(jobId: string): Promise<VerificationRunBundle> {
+  const res = await fetch(`/api/runs/${encodeURIComponent(jobId)}`);
+  if (!res.ok) throw new Error(`Failed loading run ${jobId}`);
+  return res.json();
+}
+
+export async function postSelfTest(sandboxId: string): Promise<SelfTestResponse> {
+  const res = await fetch("/api/selftest", {
+    method: "POST",
+    headers: { "X-Sandbox-Run-Id": sandboxId },
+  });
+  if (!res.ok) throw new Error(`Self-test failed with status ${res.status}`);
+  return res.json();
+}
+
+export async function postCrashRecovery(sandboxId: string): Promise<CrashRecoveryResponse> {
+  const res = await fetch("/api/runs/crash-recovery-test", {
+    method: "POST",
+    headers: { "X-Sandbox-Run-Id": sandboxId },
+  });
+  if (!res.ok) throw new Error(`Crash recovery test failed (${res.status})`);
+  return res.json();
+}
+
+export async function fetchOperateMetrics(): Promise<OperateMetricsResponse> {
+  const res = await fetch("/api/operate/metrics");
+  if (!res.ok) throw new Error(`Failed to fetch metrics (${res.status})`);
+  return res.json();
+}
+
+export async function fetchCapabilities(): Promise<CapabilitiesResponse> {
+  const res = await fetch("/api/capabilities");
+  if (!res.ok) throw new Error(`Failed to fetch capabilities (${res.status})`);
+  return res.json();
+}
