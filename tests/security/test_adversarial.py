@@ -16,8 +16,8 @@ def _insert_job(tenant_id: str, raw_text: str) -> str:
         with conn.cursor() as cur:
             cur.execute(
                 """
-                INSERT INTO verification_jobs (job_id, tenant_id, payload_sha256, mode, status, fencing_token, raw_text)
-                VALUES (%s, %s, %s, 'operated', 'PROCESSING', 1, %s)
+                INSERT INTO verification_jobs (job_id, tenant_id, payload_sha256, mode, status, fencing_token, lease_until, raw_text)
+                VALUES (%s, %s, %s, 'operated', 'PROCESSING', 1, NOW() + INTERVAL '60 seconds', %s)
                 """,
                 (jid, tenant_id, uuid.uuid4().hex, raw_text),
             )

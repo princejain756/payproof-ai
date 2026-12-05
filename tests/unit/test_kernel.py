@@ -20,8 +20,8 @@ def _insert_dummy_job(tenant_id: str, raw_text: str, fencing_token: int = 1) -> 
         with conn.cursor() as cur:
             cur.execute(
                 """
-                INSERT INTO verification_jobs (job_id, tenant_id, payload_sha256, mode, status, fencing_token, raw_text)
-                VALUES (%s, %s, %s, 'operated', 'PROCESSING', %s, %s)
+                INSERT INTO verification_jobs (job_id, tenant_id, payload_sha256, mode, status, fencing_token, lease_until, raw_text)
+                VALUES (%s, %s, %s, 'operated', 'PROCESSING', %s, NOW() + INTERVAL '60 seconds', %s)
                 """,
                 (job_id, tenant_id, uuid.uuid4().hex, fencing_token, raw_text),
             )
@@ -534,8 +534,8 @@ def test_legacy_negative_authorization_recovery_quarantines_without_deleting_row
             )
             conn.execute(
                 """
-                INSERT INTO verification_jobs (job_id, tenant_id, payload_sha256, mode, status, fencing_token, raw_text)
-                VALUES (%s, %s, %s, 'operated', 'PROCESSING', 1, %s)
+                INSERT INTO verification_jobs (job_id, tenant_id, payload_sha256, mode, status, fencing_token, lease_until, raw_text)
+                VALUES (%s, %s, %s, 'operated', 'PROCESSING', 1, NOW() + INTERVAL '60 seconds', %s)
                 """,
                 (jid, tid, uuid.uuid4().hex, STRUCTURED_EDI_JSON),
             )

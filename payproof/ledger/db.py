@@ -70,6 +70,9 @@ def init_db() -> bool:
             cur.execute(SCHEMA_SQL)
             cur.execute("""
                 ALTER TABLE vendors ADD COLUMN IF NOT EXISTS gstin TEXT NOT NULL DEFAULT '';
+                ALTER TABLE sandbox_tenants ADD COLUMN IF NOT EXISTS is_demo BOOLEAN NOT NULL DEFAULT TRUE;
+                ALTER TABLE sandbox_tenants ALTER COLUMN expires_at DROP NOT NULL;
+                CREATE INDEX IF NOT EXISTS idx_provider_usage_tenant_recorded ON provider_usage_ledger (tenant_id, recorded_at);
                 CREATE UNIQUE INDEX IF NOT EXISTS uq_po_lines_sku ON po_lines (tenant_id, po_id, sku_id);
                 ALTER TABLE verification_jobs
                     ADD COLUMN IF NOT EXISTS trace_id TEXT NOT NULL DEFAULT '',
@@ -159,6 +162,7 @@ def init_db() -> bool:
                         v_computed_sha256 TEXT;
                         v_end_time_ns BIGINT;
                         v_duration_ms DOUBLE PRECISION;
+                        v_inflight_count BIGINT;
                     BEGIN
                         IF p_tenant_id IS NULL OR length(p_tenant_id) NOT BETWEEN 1 AND 64 OR p_tenant_id !~ '^[A-Za-z0-9_-]+$' THEN
                             RAISE EXCEPTION 'Invalid tenant_id' USING ERRCODE = '22023';
@@ -177,6 +181,15 @@ def init_db() -> bool:
                         END IF;
                         IF p_raw_text IS NULL OR length(p_raw_text) > 25000 THEN
                             RAISE EXCEPTION 'Invalid invoice text payload' USING ERRCODE = '22023';
+                        END IF;
+
+                        SELECT COUNT(*)
+                        INTO v_inflight_count
+                        FROM {sch}.verification_jobs
+                        WHERE tenant_id = p_tenant_id
+                          AND status IN ('QUEUED', 'PROCESSING');
+                        IF v_inflight_count >= 25 THEN
+                            RAISE EXCEPTION 'Tenant in-flight queue limit exceeded' USING ERRCODE = '53300';
                         END IF;
 
                         v_computed_sha256 := pg_catalog.encode(
@@ -198,9 +211,15 @@ def init_db() -> bool:
                             ('SKU-HOSE-505', 'VND-APEX', 'Hydraulic Braided Hose 3/4-inch', ARRAY['Hydraulic Hose 0.75in', 'SAE 100R2 Hose'], 'SKU-HOSE-505 Hydraulic Braided Hose 3/4-inch Hydraulic Hose 0.75in SAE 100R2 Hose', 'coil', '{{"pallet": "8", "coil": "1"}}'::jsonb, 625000, 1800, 50)
                         ON CONFLICT (sku_id) DO NOTHING;
 
-                        INSERT INTO {sch}.sandbox_tenants (tenant_id)
-                        VALUES (p_tenant_id)
-                        ON CONFLICT (tenant_id) DO NOTHING;
+                        IF p_tenant_id LIKE 'org-%' THEN
+                            INSERT INTO {sch}.sandbox_tenants (tenant_id, is_demo, expires_at)
+                            VALUES (p_tenant_id, FALSE, NULL)
+                            ON CONFLICT (tenant_id) DO NOTHING;
+                        ELSE
+                            INSERT INTO {sch}.sandbox_tenants (tenant_id, is_demo, expires_at)
+                            VALUES (p_tenant_id, TRUE, NOW() + INTERVAL '24 hours')
+                            ON CONFLICT (tenant_id) DO NOTHING;
+                        END IF;
 
                         INSERT INTO {sch}.vendors (
                             tenant_id, vendor_id, legal_name, verified_bank_account, verified_ifsc, verified_bank_label, gstin, active
@@ -304,7 +323,7 @@ def init_db() -> bool:
                             RETURN jsonb_build_object('access', 'not_found');
                         END IF;
 
-                        SELECT COALESCE(bool_or(expires_at > NOW()), FALSE)
+                        SELECT COALESCE(bool_or(NOT is_demo OR expires_at IS NULL OR expires_at > NOW()), FALSE)
                         INTO v_active
                         FROM {sch}.sandbox_tenants
                         WHERE tenant_id = v_job.tenant_id;
@@ -376,6 +395,52 @@ def init_db() -> bool:
                         'total_tariff_usd', (SELECT COALESCE(SUM(estimated_tariff_usd), 0) FROM {sch}.verification_jobs)
                     );
                     $fn$;
+
+                    CREATE OR REPLACE FUNCTION {sch}.prevent_payment_auth_mutation()
+                    RETURNS TRIGGER
+                    LANGUAGE plpgsql
+                    SET search_path = pg_catalog, {sch}, pg_temp
+                    AS $fn$
+                    DECLARE
+                        v_is_demo BOOLEAN;
+                    BEGIN
+                        IF TG_OP = 'UPDATE' THEN
+                            RAISE EXCEPTION 'Payment authorizations are immutable' USING ERRCODE = '55000';
+                        END IF;
+                        SELECT is_demo INTO v_is_demo
+                        FROM {sch}.sandbox_tenants
+                        WHERE tenant_id = OLD.tenant_id;
+                        IF v_is_demo IS FALSE THEN
+                            RAISE EXCEPTION 'Production payment authorizations cannot be deleted' USING ERRCODE = '55000';
+                        END IF;
+                        RETURN OLD;
+                    END;
+                    $fn$;
+
+                    CREATE OR REPLACE FUNCTION {sch}.prevent_production_tenant_delete()
+                    RETURNS TRIGGER
+                    LANGUAGE plpgsql
+                    SET search_path = pg_catalog, {sch}, pg_temp
+                    AS $fn$
+                    BEGIN
+                        IF OLD.is_demo IS FALSE AND EXISTS (
+                            SELECT 1 FROM {sch}.payment_authorizations WHERE tenant_id = OLD.tenant_id
+                        ) THEN
+                            RAISE EXCEPTION 'Production tenant with committed payment authorizations cannot be deleted' USING ERRCODE = '55000';
+                        END IF;
+                        RETURN OLD;
+                    END;
+                    $fn$;
+
+                    DROP TRIGGER IF EXISTS trg_prevent_payment_auth_mutation ON {sch}.payment_authorizations;
+                    CREATE TRIGGER trg_prevent_payment_auth_mutation
+                        BEFORE UPDATE OR DELETE ON {sch}.payment_authorizations
+                        FOR EACH ROW EXECUTE FUNCTION {sch}.prevent_payment_auth_mutation();
+
+                    DROP TRIGGER IF EXISTS trg_prevent_production_tenant_delete ON {sch}.sandbox_tenants;
+                    CREATE TRIGGER trg_prevent_production_tenant_delete
+                        BEFORE DELETE ON {sch}.sandbox_tenants
+                        FOR EACH ROW EXECUTE FUNCTION {sch}.prevent_production_tenant_delete();
                     """).format(sch=sch_id)
                 )
                 cur.execute(

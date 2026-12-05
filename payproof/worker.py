@@ -30,6 +30,7 @@ HEARTBEAT_SECONDS = 15
 MAX_JOB_ATTEMPTS = 3
 CRASH_PROBE_PRESET = "crash_recovery_test"
 MAX_GLOBAL_LLM_CALLS = int(os.getenv("MAX_GLOBAL_LLM_CALLS", "2500"))
+MAX_TENANT_LLM_CALLS = int(os.getenv("MAX_TENANT_LLM_CALLS", "120"))
 _WORKER_ERROR_VERDICT = {
     "status": "BLOCKED",
     "reason_code": "MALFORMED_OR_WORKER_ERROR",
@@ -110,9 +111,15 @@ def claim_next_job(worker_id: str, lease_seconds: int = LEASE_SECONDS, target_jo
 
             cur.execute(
                 f"""
-                SELECT job_id, trace_id FROM verification_jobs
-                WHERE {available} AND {scope} AND attempt_count < %s
-                ORDER BY created_at ASC FOR UPDATE SKIP LOCKED LIMIT 1
+                SELECT vj.job_id, vj.trace_id FROM verification_jobs vj
+                WHERE {available} AND {scope} AND vj.attempt_count < %s
+                ORDER BY
+                    (SELECT COUNT(*) FROM verification_jobs act
+                     WHERE act.tenant_id = vj.tenant_id AND act.status = 'PROCESSING' AND act.lease_until > NOW()) ASC,
+                    (SELECT COUNT(*) FROM provider_usage_ledger pul
+                     WHERE pul.tenant_id = vj.tenant_id AND pul.recorded_at > NOW() - INTERVAL '10 minutes') ASC,
+                    vj.created_at ASC
+                FOR UPDATE OF vj SKIP LOCKED LIMIT 1
                 """,
                 (scope_value, MAX_JOB_ATTEMPTS),
             )
@@ -203,12 +210,38 @@ def recent_provider_attempts(cur) -> int:
     return int(cur.fetchone()["attempts"])
 
 
+def recent_tenant_provider_attempts(cur, tenant_id: str) -> int:
+    cur.execute(
+        """
+        SELECT COUNT(*) AS attempts
+        FROM provider_usage_ledger
+        WHERE tenant_id = %s AND recorded_at > NOW() - INTERVAL '24 hours'
+        """,
+        (tenant_id,),
+    )
+    return int(cur.fetchone()["attempts"])
+
+
 def _reserve_provider_attempt(job_id: str, fencing_token: int) -> bool:
-    # Serialize the budget check across worker processes and record usage permanently before sending.
+    # Serialize the global and per-tenant budget check across workers and record usage permanently before sending.
     with db_conn() as conn:
         with conn.cursor() as cur:
             cur.execute("SELECT pg_advisory_xact_lock(794102)")
-            if recent_provider_attempts(cur) >= MAX_GLOBAL_LLM_CALLS:
+            cur.execute(
+                """
+                SELECT tenant_id FROM verification_jobs
+                WHERE job_id = %s AND fencing_token = %s AND status = 'PROCESSING'
+                  AND lease_until > NOW()
+                """,
+                (job_id, fencing_token),
+            )
+            row = cur.fetchone()
+            if not row:
+                return False
+            if (
+                recent_provider_attempts(cur) >= MAX_GLOBAL_LLM_CALLS
+                or recent_tenant_provider_attempts(cur, row["tenant_id"]) >= MAX_TENANT_LLM_CALLS
+            ):
                 return False
             cur.execute(
                 """
@@ -219,12 +252,12 @@ def _reserve_provider_attempt(job_id: str, fencing_token: int) -> bool:
                 """,
                 (job_id, fencing_token),
             )
-            row = cur.fetchone()
-            if not row:
+            updated = cur.fetchone()
+            if not updated:
                 return False
             cur.execute(
                 "INSERT INTO provider_usage_ledger (job_id, tenant_id) VALUES (%s, %s)",
-                (job_id, row["tenant_id"]),
+                (job_id, updated["tenant_id"]),
             )
             return True
 
@@ -466,7 +499,7 @@ def record_worker_heartbeat(worker_id: str) -> None:
 def _cleanup_expired_sandboxes() -> int:
     with db_conn() as conn:
         with conn.cursor() as cur:
-            cur.execute("DELETE FROM sandbox_tenants WHERE expires_at < NOW()")
+            cur.execute("DELETE FROM sandbox_tenants WHERE is_demo = TRUE AND expires_at IS NOT NULL AND expires_at < NOW()")
             deleted = cur.rowcount
             conn.commit()
             return int(deleted)

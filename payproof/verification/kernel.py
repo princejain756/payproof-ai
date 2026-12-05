@@ -114,7 +114,7 @@ def evaluate_and_commit(
                 elif job_row["status"] in ("BLOCKED", "HELD_UPSTREAM_DEGRADED"):
                     verdict = KernelVerdict(**job_row["verdict_json"])
                     job_update_fields = {} if job_update_fields is not None else None
-                elif job_row["lease_until"] is not None and job_row["lease_until"] <= job_row["db_now"]:
+                elif job_row["lease_until"] is None or job_row["lease_until"] <= job_row["db_now"]:
                     conn.rollback()
                     return KernelVerdict(
                         status="BLOCKED",
@@ -580,6 +580,21 @@ def _item_grounded(text: str, sku_id: str, po_line: dict) -> bool:
     return True
 
 
+_PACKAGING_UNIT_WORDS = frozenset({
+    "pallet", "half_pallet", "case", "box", "coil", "unit", "piece", "pcs", "pc",
+    "ea", "each", "pack", "carton", "crate", "drum", "bag", "roll", "set", "kit",
+    "kg", "g", "lb", "l", "ltr", "liter", "litre", "m", "meter", "metre",
+})
+_PACK_RATIO_EQ_RE = re.compile(
+    r"(?<![\w.,/+-])([0-9]+(?:,\d+)*(?:[./]\d+)?)\s+([a-z_]+)\s*=\s*([0-9]+(?:,\d+)*(?:[./]\d+)?)\s+([a-z_]+)\b",
+    re.I,
+)
+_PACK_RATIO_PER_RE = re.compile(
+    r"(?<![\w.,/+-])([0-9]+(?:,\d+)*(?:[./]\d+)?)\s+([a-z_]+)\s*(?:/|\bper\b)\s*([a-z_]+)\b",
+    re.I,
+)
+
+
 def _source_quantities(text: str) -> set[tuple[Fraction, str]]:
     quantities = set()
     for match in _SOURCE_QUANTITY_RE.finditer(text):
@@ -595,29 +610,224 @@ def _billed_quantities(line: tuple, po_line: dict) -> set[tuple[Fraction, str]]:
     return {(billed_qty, billed_unit), (billed_base, po_line["base_unit"])}
 
 
-_LINE_EXPLICIT_MONEY_RE = re.compile(
-    r"(?:(?:₹|\bRs\.?|\bINR\b|\bUSD\b|\bEUR\b|\bGBP\b|\$|€|£)\s*([0-9][0-9,]*(?:\.\d{1,2})?)|"
-    r"([0-9][0-9,]*(?:\.\d{1,2})?)\s*(?:INR|Rs\.?|USD|EUR|GBP)\b|"
-    r"@\s*(?:(?:₹|\bRs\.?|\bINR\b|\bUSD\b|\bEUR\b|\bGBP\b|\$|€|£)\s*)?([0-9][0-9,]*(?:\.\d{1,2})?)|"
-    r"(?:unit\s+price|rate|line\s+subtotal|line\s+total|subtotal|amount)\s*[:\-]\s*(?:(?:₹|\bRs\.?|\bINR\b|\bUSD\b|\bEUR\b|\bGBP\b|\$|€|£)\s*)?([0-9][0-9,]*(?:\.\d{1,2})?))",
+def _row_quantities_consistent(text: str, line: tuple, po_line: dict) -> bool:
+    """Require all explicit packaging ratios and billed quantities in text to agree on authoritative base units."""
+    pack_conversions = {k.strip().lower(): Fraction(str(v)) for k, v in (po_line.get("pack_conversions") or {}).items()}
+    allowed_units = set(pack_conversions) | _PACKAGING_UNIT_WORDS
+    billed_base = line[3]
+    quantities = _billed_quantities(line, po_line)
+
+    chars = list(text)
+    for m in _PACK_RATIO_EQ_RE.finditer(text):
+        u1 = _unit_name(m[2].lower())
+        u2 = _unit_name(m[4].lower())
+        if u1 in allowed_units and u2 in allowed_units:
+            if u1 not in pack_conversions or u2 not in pack_conversions:
+                return False
+            try:
+                q1 = Fraction(m[1].replace(",", ""))
+                q2 = Fraction(m[3].replace(",", ""))
+            except (ValueError, ZeroDivisionError):
+                return False
+            if q1 * pack_conversions[u1] != q2 * pack_conversions[u2]:
+                return False
+            for idx in range(m.start(), m.end()):
+                chars[idx] = " "
+
+    qty_text = "".join(chars)
+    for m in _PACK_RATIO_PER_RE.finditer(qty_text):
+        u_num = _unit_name(m[2].lower())
+        u_den = _unit_name(m[3].lower())
+        if u_num in allowed_units and u_den in allowed_units:
+            if u_num not in pack_conversions or u_den not in pack_conversions:
+                return False
+            try:
+                q_num = Fraction(m[1].replace(",", ""))
+            except (ValueError, ZeroDivisionError):
+                return False
+            if q_num * pack_conversions[u_num] != pack_conversions[u_den]:
+                return False
+            for idx in range(m.start(), m.end()):
+                chars[idx] = " "
+
+    qty_text = "".join(chars)
+    matched: list[tuple[Fraction, str]] = []
+    for match in _SOURCE_QUANTITY_RE.finditer(qty_text):
+        u = _unit_name(match[2].lower())
+        if u not in allowed_units:
+            continue
+        try:
+            q = Fraction(match[1].replace(",", ""))
+        except (ValueError, ZeroDivisionError):
+            return False
+        matched.append((q, u))
+
+    if not matched or not (quantities & set(matched)):
+        return False
+    return all(u in pack_conversions and q * pack_conversions[u] == billed_base for q, u in matched)
+
+
+_CUR_TOKEN_OPT = r"(?:(?:₹|\bRs\.?|\bINR\b|\bUSD\b|\bEUR\b|\bGBP\b|\$|€|£)\s*)?"
+_AMT_NUM = r"([0-9][0-9,]*(?:\.\d{1,2})?)"
+_RATE_AT_RE = re.compile(rf"@\s*{_CUR_TOKEN_OPT}{_AMT_NUM}(?![\d.,])", re.I)
+_RATE_LABELED_RE = re.compile(
+    rf"\b(?:unit\s+price|unit\s+rate|rate)\s*[:\-]\s*{_CUR_TOKEN_OPT}{_AMT_NUM}(?![\d.,])",
     re.I,
 )
-_LINE_RATE_RE = re.compile(
-    r"@\s*(?:(?:₹|\bRs\.?|\bINR\b|\bUSD\b|\bEUR\b|\bGBP\b|\$|€|£)\s*)?([0-9][0-9,]*(?:\.\d{1,2})?)",
+_RATE_PER_UNIT_RE = re.compile(
+    rf"(?:₹|\bRs\.?|\bINR\b|\bUSD\b|\bEUR\b|\bGBP\b|\$|€|£)\s*{_AMT_NUM}\s*(?:/|\bper\b)\s*([a-z_]+)\b",
+    re.I,
+)
+_LINE_SUBTOTAL_ROLE_RE = re.compile(
+    rf"\b(?:line\s+sub[\s-]?total|line\s+net(?:\s+amount)?|sub[\s-]?total|net\s+amount|taxable\s+(?:value|amount))\s*[:\-]\s*{_CUR_TOKEN_OPT}{_AMT_NUM}(?![\d.,])",
+    re.I,
+)
+_LINE_GROSS_EXPLICIT_RE = re.compile(
+    rf"\b(?:line\s+gross|line\s+total\s*\([^)\n]*(?:incl|gst|tax)[^)\n]*\)|gross\s+(?:line\s+)?(?:total|amount))\s*[:\-]\s*{_CUR_TOKEN_OPT}{_AMT_NUM}(?![\d.,])",
+    re.I,
+)
+_LINE_TOTAL_OR_AMT_RE = re.compile(
+    rf"\b(?:line\s+total|line\s+amount|total|amount)\s*[:\-]\s*{_CUR_TOKEN_OPT}{_AMT_NUM}(?![\d.,])",
+    re.I,
+)
+_LINE_TAX_ROLE_RE = re.compile(
+    rf"\b(?:line\s+tax|line\s+gst|cgst\s*\+\s*sgst|sgst\s*\+\s*cgst|igst|gst|vat|tax)(?:\s*\([^)\n]{{1,20}}\))?\s*[:\-]\s*{_CUR_TOKEN_OPT}{_AMT_NUM}(?![\d.,])",
+    re.I,
+)
+_LINE_UNLABELED_MONEY_RE = re.compile(
+    rf"(?:(?:₹|\bRs\.?|\bINR\b|\bUSD\b|\bEUR\b|\bGBP\b|\$|€|£)\s*{_AMT_NUM}|{_AMT_NUM}\s*(?:INR|Rs\.?|USD|EUR|GBP)\b)(?![\d.,])",
     re.I,
 )
 
+_DOC_SUBTOTAL_RE = re.compile(
+    rf"(?:^|[\n|;])\s*(?:(?:Invoice|Net|Taxable)\s+)?Sub[\s-]?total\s*[:\-]\s*{_CUR_TOKEN_OPT}{_AMT_NUM}(?![\d.,])",
+    re.I | re.M,
+)
+_DOC_TAX_COMBINED_RE = re.compile(
+    rf"(?:^|[\n|;])\s*(?:(?:Total\s+)?(?:CGST\s*\+\s*SGST|SGST\s*\+\s*CGST|IGST|GST|VAT|Tax)|Tax\s+Amount)(?:\s*\([^)\n]{{1,30}}\))?\s*[:\-]\s*{_CUR_TOKEN_OPT}{_AMT_NUM}(?![\d.,])",
+    re.I | re.M,
+)
+_DOC_TAX_COMPONENT_RE = re.compile(
+    rf"(?:^|[\n|;])\s*(?:CGST|SGST|UTGST)(?:\s*\([^)\n]{{1,20}}\))?\s*[:\-]\s*{_CUR_TOKEN_OPT}{_AMT_NUM}(?![\d.,])",
+    re.I | re.M,
+)
 
-def _extract_line_monetary_amounts(block_text: str) -> tuple[list[Decimal], list[Decimal]]:
-    explicit: list[Decimal] = []
-    rates: list[Decimal] = []
-    for m in _LINE_EXPLICIT_MONEY_RE.finditer(block_text):
-        num = m.group(1) or m.group(2) or m.group(3) or m.group(4)
-        if num:
-            explicit.append(Decimal(num.replace(",", "")))
-    for m in _LINE_RATE_RE.finditer(block_text):
-        rates.append(Decimal(m.group(1).replace(",", "")))
-    return explicit, rates
+
+def _line_monetary_amounts_consistent(
+    block_text: str,
+    *,
+    expected_rate: Decimal,
+    expected_subtotal: Decimal,
+    expected_gross: Decimal,
+    allow_doc_summary_labels: bool = True,
+) -> bool:
+    """Validate explicit monetary amounts inside a matched item row against typed financial roles."""
+    expected_tax = expected_gross - expected_subtotal
+    line_amounts = {expected_rate, expected_subtotal, expected_gross}
+    consumed_spans: list[tuple[int, int]] = []
+
+    def _overlaps(start: int, end: int) -> bool:
+        return any(not (end <= cs or start >= ce) for cs, ce in consumed_spans)
+
+    def _val(raw_num: str) -> Decimal:
+        return Decimal(raw_num.replace(",", ""))
+
+    for m in _RATE_AT_RE.finditer(block_text):
+        span = (m.start(1), m.end(1))
+        if _val(m.group(1)) != expected_rate:
+            return False
+        consumed_spans.append(span)
+
+    for m in _RATE_LABELED_RE.finditer(block_text):
+        span = (m.start(1), m.end(1))
+        if not _overlaps(*span):
+            if _val(m.group(1)) != expected_rate:
+                return False
+            consumed_spans.append(span)
+
+    for m in _RATE_PER_UNIT_RE.finditer(block_text):
+        if _unit_name(m.group(2).lower()) not in _PACKAGING_UNIT_WORDS:
+            continue
+        span = (m.start(1), m.end(1))
+        if not _overlaps(*span):
+            if _val(m.group(1)) != expected_rate:
+                return False
+            consumed_spans.append(span)
+
+    for m in _LINE_SUBTOTAL_ROLE_RE.finditer(block_text):
+        span = (m.start(1), m.end(1))
+        is_line_scoped = bool(re.match(r"^\s*line\b", m.group(0), re.I))
+        if not _overlaps(*span):
+            if is_line_scoped or allow_doc_summary_labels:
+                if _val(m.group(1)) != expected_subtotal:
+                    return False
+            consumed_spans.append(span)
+
+    for m in _LINE_GROSS_EXPLICIT_RE.finditer(block_text):
+        span = (m.start(1), m.end(1))
+        if not _overlaps(*span):
+            if _val(m.group(1)) != expected_gross:
+                return False
+            consumed_spans.append(span)
+
+    for m in _LINE_TOTAL_OR_AMT_RE.finditer(block_text):
+        span = (m.start(1), m.end(1))
+        is_line_scoped = bool(re.match(r"^\s*line\b", m.group(0), re.I))
+        if not _overlaps(*span):
+            if is_line_scoped or allow_doc_summary_labels:
+                if _val(m.group(1)) not in (expected_subtotal, expected_gross):
+                    return False
+            consumed_spans.append(span)
+
+    for m in _LINE_TAX_ROLE_RE.finditer(block_text):
+        span = (m.start(1), m.end(1))
+        is_line_scoped = bool(re.match(r"^\s*line\b", m.group(0), re.I))
+        if not _overlaps(*span):
+            if is_line_scoped or allow_doc_summary_labels:
+                if _val(m.group(1)) != expected_tax:
+                    return False
+            consumed_spans.append(span)
+
+    for m in _LINE_UNLABELED_MONEY_RE.finditer(block_text):
+        grp = 1 if m.group(1) is not None else 2
+        span = (m.start(grp), m.end(grp))
+        if not _overlaps(*span):
+            if _val(m.group(grp)) not in line_amounts:
+                return False
+            consumed_spans.append(span)
+
+    return True
+
+
+def _doc_subtotal_and_tax_consistent(
+    source_text: str, computed_subtotal_minor: Decimal, computed_tax_minor: Decimal
+) -> bool:
+    """Validate standalone document-level subtotal and tax lines match computed totals."""
+    for m in _DOC_SUBTOTAL_RE.finditer(source_text):
+        paise = (Decimal(m.group(1).replace(",", "")) * Decimal(100)).quantize(Decimal("1"), rounding=ROUND_HALF_EVEN)
+        if paise != computed_subtotal_minor:
+            return False
+
+    combined_spans: list[tuple[int, int]] = []
+    for m in _DOC_TAX_COMBINED_RE.finditer(source_text):
+        combined_spans.append((m.start(), m.end()))
+        paise = (Decimal(m.group(1).replace(",", "")) * Decimal(100)).quantize(Decimal("1"), rounding=ROUND_HALF_EVEN)
+        if paise != computed_tax_minor:
+            return False
+
+    split_tax_sum = Decimal(0)
+    saw_split_tax = False
+    for m in _DOC_TAX_COMPONENT_RE.finditer(source_text):
+        if any(not (m.end() <= cs or m.start() >= ce) for cs, ce in combined_spans):
+            continue
+        saw_split_tax = True
+        split_tax_sum += (Decimal(m.group(1).replace(",", "")) * Decimal(100)).quantize(
+            Decimal("1"), rounding=ROUND_HALF_EVEN
+        )
+    if saw_split_tax and split_tax_sum != computed_tax_minor:
+        return False
+
+    return True
 
 
 def _edi_line_object_ranges(raw_text: str) -> list[tuple[int, int, dict]]:
@@ -737,12 +947,14 @@ def _ground_line_item_rows(
 
     used_rows = set()
     matched_ranges: list[tuple[int, int]] = []
+    allow_doc_summary_labels = len(lines_ext) == 1
     for line in lines_ext:
         sku_id, _, _, _, price, subtotal, gross = line
         po_line = po_lines[sku_id]
-        quantities = _billed_quantities(line, po_line)
         line_amounts = {amount / Decimal(100) for amount in (subtotal, price, gross)}
         expected_rate = price / Decimal(100)
+        expected_subtotal = subtotal / Decimal(100)
+        expected_gross = gross / Decimal(100)
         for i, (_, _, row) in enumerate(row_offsets):
             if i in used_rows or not _item_grounded(row, sku_id, po_line):
                 continue
@@ -754,12 +966,14 @@ def _ground_line_item_rows(
                 block_indices.append(j)
             block_text = " ".join(row_offsets[idx][2] for idx in block_indices)
             row_numbers = {Decimal(m.group().replace(",", "")) for m in _SOURCE_NUMBER_RE.finditer(block_text)}
-            explicit_amounts, rate_amounts = _extract_line_monetary_amounts(block_text)
-            amounts_consistent = (
-                all(amt in line_amounts for amt in explicit_amounts)
-                and all(rate == expected_rate for rate in rate_amounts)
+            amounts_consistent = _line_monetary_amounts_consistent(
+                block_text,
+                expected_rate=expected_rate,
+                expected_subtotal=expected_subtotal,
+                expected_gross=expected_gross,
+                allow_doc_summary_labels=allow_doc_summary_labels,
             )
-            if (quantities & _source_quantities(block_text)) and (row_numbers & line_amounts) and amounts_consistent:
+            if _row_quantities_consistent(block_text, line, po_line) and (row_numbers & line_amounts) and amounts_consistent:
                 used_rows.update(block_indices)
                 matched_ranges.append((row_offsets[block_indices[0]][0], row_offsets[block_indices[-1]][1]))
                 break
@@ -1123,6 +1337,9 @@ def _evaluate_in_tx(cur, job_id, tenant_id, fencing_token, scrub, extraction, co
     ):
         m_ok = False
         m_details.append("Source document payable total disagrees with computed total")
+    elif source_edi is None and not _doc_subtotal_and_tax_consistent(source_text, computed_subtotal_minor, computed_tax_minor):
+        m_ok = False
+        m_details.append("Source document subtotal or tax line disagrees with computed values")
     elif not m_details:
         m_details.append(f"Exact minor-unit total verified: {int(computed_grand_total)}")
 
@@ -1240,7 +1457,7 @@ def _evaluate_in_tx(cur, job_id, tenant_id, fencing_token, scrub, extraction, co
                     continue
                 if span["start"] < row_end and span["end"] > row_start and (
                     _item_grounded(span["quote"], line[0], po_lines[line[0]])
-                    or bool(_source_quantities(span["quote"]) & _billed_quantities(line, po_lines[line[0]]))
+                    or _row_quantities_consistent(span["quote"], line, po_lines[line[0]])
                 ):
                     matched_idx = idx
                     break
@@ -1281,7 +1498,7 @@ def _evaluate_in_tx(cur, job_id, tenant_id, fencing_token, scrub, extraction, co
     if all_safe and commit_entitlement:
         cur.execute(
             """
-            SELECT (fencing_token = %s AND (lease_until IS NULL OR lease_until > clock_timestamp())) AS lease_valid
+            SELECT (fencing_token = %s AND lease_until IS NOT NULL AND lease_until > clock_timestamp()) AS lease_valid
             FROM verification_jobs
             WHERE job_id = %s
             """,
@@ -1320,6 +1537,22 @@ def _evaluate_in_tx(cur, job_id, tenant_id, fencing_token, scrub, extraction, co
         dup_auth = inserted is None
         all_safe = not dup_auth
         if inserted:
+            cur.execute(
+                """
+                SELECT (fencing_token = %s AND lease_until IS NOT NULL AND lease_until > clock_timestamp()) AS lease_valid
+                FROM verification_jobs
+                WHERE job_id = %s
+                """,
+                (fencing_token, job_id),
+            )
+            post_lease = cur.fetchone()
+            if not (post_lease and post_lease["lease_valid"]):
+                return KernelVerdict(
+                    status="BLOCKED",
+                    reason_code="STALE_FENCING_TOKEN",
+                    summary="Worker lease expired during authorization unique-index contention.",
+                    stale_rejected=True,
+                )
             auth_id = str(inserted["auth_id"])
             for delta_base, sku_id in line_updates:
                 cur.execute(

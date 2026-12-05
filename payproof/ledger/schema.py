@@ -3,8 +3,9 @@
 SCHEMA_SQL = """
 CREATE TABLE IF NOT EXISTS sandbox_tenants (
     tenant_id TEXT PRIMARY KEY,
+    is_demo BOOLEAN NOT NULL DEFAULT TRUE,
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-    expires_at TIMESTAMPTZ NOT NULL DEFAULT (NOW() + INTERVAL '24 hours')
+    expires_at TIMESTAMPTZ DEFAULT (NOW() + INTERVAL '24 hours')
 );
 
 CREATE TABLE IF NOT EXISTS catalog_skus (
@@ -162,4 +163,5 @@ CREATE TABLE IF NOT EXISTS provider_usage_ledger (
 );
 
 CREATE INDEX IF NOT EXISTS idx_provider_usage_recorded_at ON provider_usage_ledger (recorded_at);
+CREATE INDEX IF NOT EXISTS idx_provider_usage_tenant_recorded ON provider_usage_ledger (tenant_id, recorded_at);
 """

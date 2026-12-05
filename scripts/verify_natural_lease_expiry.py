@@ -3,6 +3,7 @@
 import asyncio
 import hashlib
 import json
+import os
 import subprocess
 import sys
 import time
@@ -133,6 +134,17 @@ asyncio.run(worker.execute_claimed_job(job))
                 (job_id,),
             )
             spans = [dict(r) for r in cur.fetchall()]
+
+    assert proof["status"] == "AUTHORIZED"
+    assert int(proof["fencing_token"]) == 2
+    assert int(proof["attempt_count"]) == 2
+    assert stale.stale_rejected is True
+    assert int(proof["auth_count"]) == 1
+    assert float(proof["paid_base_units"]) == 48.0
+    assert len(spans) >= 5
+    assert all(s["trace_id"] == proof["trace_id"] for s in spans)
+    if os.getenv("DISABLE_REMOTE_OTLP", "").lower() != "true":
+        assert all(s["otlp_delivery_status"] in ("http_200", "http_201", "http_202") for s in spans)
 
     out = {
         "tenant_id": tid,

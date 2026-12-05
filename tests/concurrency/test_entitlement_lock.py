@@ -27,8 +27,8 @@ def test_50_threaded_settlements_commit_only_once(monkeypatch):
             cur.executemany(
                 """
                 INSERT INTO verification_jobs
-                    (job_id, tenant_id, payload_sha256, status, fencing_token, raw_text)
-                VALUES (%s, %s, 'same-invoice', 'PROCESSING', 1, %s)
+                    (job_id, tenant_id, payload_sha256, status, fencing_token, lease_until, raw_text)
+                VALUES (%s, %s, 'same-invoice', 'PROCESSING', 1, NOW() + INTERVAL '60 seconds', %s)
                 """,
                 [(job_id, tenant_id, STRUCTURED_EDI_JSON) for job_id in jobs],
             )

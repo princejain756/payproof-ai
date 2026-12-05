@@ -2,6 +2,7 @@
 
 import asyncio
 import hashlib
+import hmac
 import json
 import os
 import sys
@@ -12,6 +13,7 @@ from contextlib import asynccontextmanager, suppress
 from pathlib import Path
 
 import httpx
+import psycopg
 from fastapi import FastAPI, Header, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
@@ -28,6 +30,8 @@ from payproof.ledger.db import close_pool, db_conn, has_pg_trgm, init_db
 from payproof.ledger.seed import ensure_catalog_seeded
 from payproof.worker import (
     CRASH_PROBE_PRESET,
+    MAX_GLOBAL_LLM_CALLS,
+    MAX_TENANT_LLM_CALLS,
     claim_next_job,
     execute_claimed_job,
     run_lease_loop,
@@ -50,10 +54,51 @@ def _check_rate_limit(request: Request) -> None:
     _ip_hits[ip] = recent
 
 
-def _resolve_tenant(x_sandbox_run_id: str | None) -> str:
+def _load_tenant_api_keys() -> dict[str, str]:
+    raw = os.getenv("PAYPROOF_TENANT_KEYS_JSON", "").strip()
+    if not raw:
+        return {}
+    try:
+        parsed = json.loads(raw)
+        if not isinstance(parsed, dict):
+            return {}
+        return {
+            str(k).strip(): str(v).strip()
+            for k, v in parsed.items()
+            if str(k).strip() and str(v).strip()
+        }
+    except ValueError:
+        return {}
+
+
+def _authenticate_bearer(authorization: str | None) -> str | None:
+    if not authorization:
+        return None
+    parts = authorization.strip().split(None, 1)
+    if len(parts) != 2 or parts[0].lower() != "bearer":
+        raise HTTPException(status_code=401, detail="Invalid authorization scheme")
+    token = parts[1].strip()
+    if not token:
+        raise HTTPException(status_code=401, detail="Missing bearer token")
+    for key, tenant_id in _load_tenant_api_keys().items():
+        if hmac.compare_digest(token, key):
+            if len(tenant_id) > 64 or not all(c.isalnum() or c in "-_" for c in tenant_id):
+                raise HTTPException(status_code=500, detail="Invalid tenant configuration")
+            return tenant_id
+    raise HTTPException(status_code=401, detail="Invalid bearer token")
+
+
+def _resolve_tenant(x_sandbox_run_id: str | None, authorization: str | None = None) -> str:
+    authed_tenant = _authenticate_bearer(authorization)
+    if authed_tenant is not None:
+        return authed_tenant
+    if os.getenv("PAYPROOF_AUTH_MODE", "demo_sandbox").strip().lower() == "strict_bearer":
+        raise HTTPException(status_code=401, detail="Bearer authentication required")
     raw = (x_sandbox_run_id or "").strip()
     if raw and len(raw) <= 64:
         if all(c.isalnum() or c in "-_" for c in raw):
+            if raw.startswith("org-"):
+                raise HTTPException(status_code=403, detail="Production organization tenant requires bearer authentication")
             return raw
     if x_sandbox_run_id is not None:
         raise HTTPException(status_code=400, detail="Invalid sandbox tenant ID")
@@ -99,31 +144,35 @@ def _enqueue_job(
 
     with db_conn() as conn:
         with conn.cursor() as cur:
-            cur.execute(
-                """
-                SELECT enqueue_sandbox_verification(
-                    %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s
+            try:
+                cur.execute(
+                    """
+                    SELECT enqueue_sandbox_verification(
+                        %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s
+                    )
+                    """,
+                    (
+                        tenant_id,
+                        job_id,
+                        payload_sha,
+                        mode,
+                        preset,
+                        simulate_upstream_timeout,
+                        allow_cache,
+                        raw_text,
+                        trace_id,
+                        GIT_SHA,
+                        POLICY_VERSION,
+                        span_id,
+                        0.0,
+                        started_ns,
+                        started_ns,
+                    ),
                 )
-                """,
-                (
-                    tenant_id,
-                    job_id,
-                    payload_sha,
-                    mode,
-                    preset,
-                    simulate_upstream_timeout,
-                    allow_cache,
-                    raw_text,
-                    trace_id,
-                    GIT_SHA,
-                    POLICY_VERSION,
-                    span_id,
-                    0.0,
-                    started_ns,
-                    started_ns,
-                ),
-            )
-            conn.commit()
+                conn.commit()
+            except psycopg.errors.TooManyConnections as exc:
+                conn.rollback()
+                raise HTTPException(status_code=429, detail="Tenant in-flight queue limit exceeded.") from exc
     return job_id
 
 
@@ -174,7 +223,7 @@ def _load_job_bundle(
                 cur.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
                 cur.execute(
                     """
-                    SELECT j.*, t.expires_at > NOW() AS tenant_active
+                    SELECT j.*, (NOT t.is_demo OR t.expires_at IS NULL OR t.expires_at > NOW()) AS tenant_active
                     FROM verification_jobs j JOIN sandbox_tenants t USING (tenant_id)
                     WHERE j.job_id = %s
                     """,
@@ -424,6 +473,9 @@ async def capabilities():
         "otlp_ingest": otlp_status,
         "commit_sha": GIT_SHA,
         "policy_version": POLICY_VERSION,
+        "auth_mode": os.getenv("PAYPROOF_AUTH_MODE", "demo_sandbox").strip().lower(),
+        "max_tenant_llm_calls": MAX_TENANT_LLM_CALLS,
+        "max_global_llm_calls": MAX_GLOBAL_LLM_CALLS,
     }
 
 
@@ -432,11 +484,12 @@ async def create_run(
     req: CreateRunRequest,
     request: Request,
     x_sandbox_run_id: str | None = Header(default=None),
+    authorization: str | None = Header(default=None),
 ):
     _check_rate_limit(request)
     if req.preset == CRASH_PROBE_PRESET:
         raise HTTPException(status_code=400, detail="Unknown run preset")
-    tenant_id = _resolve_tenant(x_sandbox_run_id)
+    tenant_id = _resolve_tenant(x_sandbox_run_id, authorization=authorization)
     raw_text, sim_timeout = _resolve_preset_text(req)
     job_id = _enqueue_job(
         tenant_id=tenant_id,
@@ -457,24 +510,51 @@ async def create_run(
 
 
 @app.get("/api/runs/{job_id}")
-def get_run(job_id: str, x_sandbox_run_id: str | None = Header(default=None), tenant_id: str | None = None):
-    bundle = _load_job_bundle(job_id, (x_sandbox_run_id, tenant_id))
+def get_run(
+    job_id: str,
+    x_sandbox_run_id: str | None = Header(default=None),
+    authorization: str | None = Header(default=None),
+    tenant_id: str | None = None,
+):
+    authed = _authenticate_bearer(authorization)
+    if authed is None and os.getenv("PAYPROOF_AUTH_MODE", "demo_sandbox").strip().lower() == "strict_bearer":
+        raise HTTPException(status_code=401, detail="Bearer authentication required")
+    effective_hdr = authed if authed is not None else x_sandbox_run_id
+    bundle = _load_job_bundle(job_id, (effective_hdr, None if authed is not None else tenant_id))
     if not bundle:
         raise HTTPException(status_code=404, detail="Run not found")
     return bundle
 
 
 @app.get("/api/runs/{job_id}/receipt")
-def get_run_receipt(job_id: str, x_sandbox_run_id: str | None = Header(default=None), tenant_id: str | None = None):
-    bundle = _load_job_bundle(job_id, (x_sandbox_run_id, tenant_id), receipt_only=True)
+def get_run_receipt(
+    job_id: str,
+    x_sandbox_run_id: str | None = Header(default=None),
+    authorization: str | None = Header(default=None),
+    tenant_id: str | None = None,
+):
+    authed = _authenticate_bearer(authorization)
+    if authed is None and os.getenv("PAYPROOF_AUTH_MODE", "demo_sandbox").strip().lower() == "strict_bearer":
+        raise HTTPException(status_code=401, detail="Bearer authentication required")
+    effective_hdr = authed if authed is not None else x_sandbox_run_id
+    bundle = _load_job_bundle(job_id, (effective_hdr, None if authed is not None else tenant_id), receipt_only=True)
     if not bundle:
         raise HTTPException(status_code=404, detail="Run not found")
     return bundle
 
 
 @app.get("/api/runs/{job_id}/events")
-async def stream_run_events(job_id: str, x_sandbox_run_id: str | None = Header(default=None), tenant_id: str | None = None):
-    tenant_access = (x_sandbox_run_id, tenant_id)
+async def stream_run_events(
+    job_id: str,
+    x_sandbox_run_id: str | None = Header(default=None),
+    authorization: str | None = Header(default=None),
+    tenant_id: str | None = None,
+):
+    authed = _authenticate_bearer(authorization)
+    if authed is None and os.getenv("PAYPROOF_AUTH_MODE", "demo_sandbox").strip().lower() == "strict_bearer":
+        raise HTTPException(status_code=401, detail="Bearer authentication required")
+    effective_hdr = authed if authed is not None else x_sandbox_run_id
+    tenant_access = (effective_hdr, None if authed is not None else tenant_id)
     initial_bundle = _load_job_bundle(job_id, tenant_access)
     if not initial_bundle:
         raise HTTPException(status_code=404, detail="Run not found")
@@ -505,10 +585,14 @@ async def stream_run_events(job_id: str, x_sandbox_run_id: str | None = Header(d
 
 
 @app.post("/api/selftest")
-async def run_selftest(request: Request, x_sandbox_run_id: str | None = Header(default=None)):
+async def run_selftest(
+    request: Request,
+    x_sandbox_run_id: str | None = Header(default=None),
+    authorization: str | None = Header(default=None),
+):
     """Execute 3 isolated live end-to-end checks: clean, adversarial, and deterministic fast-path/replay."""
     _check_rate_limit(request)
-    base_tid = _resolve_tenant(x_sandbox_run_id)
+    base_tid = _resolve_tenant(x_sandbox_run_id, authorization=authorization)
     t0 = time.perf_counter()
 
     # 1. Legitimate unstructured invoice -> AUTHORIZED
