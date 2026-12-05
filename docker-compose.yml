@@ -67,6 +67,8 @@ services:
       DISABLE_REMOTE_OTLP: ${DISABLE_REMOTE_OTLP:-false}
       WORKER_HEALTH_PORT: "8001"
       WORKER_INTERNAL_TOKEN: ${WORKER_INTERNAL_TOKEN:-payproof_internal_local_token}
+      MAX_GLOBAL_LLM_CALLS: ${MAX_GLOBAL_LLM_CALLS:-2500}
+      MAX_TENANT_LLM_CALLS: ${MAX_TENANT_LLM_CALLS:-120}
     depends_on:
       postgres:
         condition: service_healthy
