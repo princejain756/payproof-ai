@@ -8,7 +8,7 @@ import os
 import sys
 import time
 import uuid
-from collections import OrderedDict, defaultdict
+from collections import OrderedDict
 from contextlib import asynccontextmanager, suppress
 from pathlib import Path
 
@@ -41,9 +41,11 @@ from payproof.worker import (
 # Bounded per-IP rate limiters, SSE concurrency guards, and coalesced capability probes
 _ip_hits: OrderedDict[str, list[float]] = OrderedDict()
 _read_ip_hits: OrderedDict[str, list[float]] = OrderedDict()
-_sse_ip_counts: dict[str, int] = defaultdict(int)
+_sse_ip_counts: dict[str, int] = {}
 _sse_active = 0
 _probe_lock = asyncio.Lock()
+_ready_lock = asyncio.Lock()
+_health_ready_cache: tuple[float, str, int, dict] | None = None
 _worker_probe_cache: tuple[float, str, dict] | None = None
 _otlp_probe_cache: tuple[float, str, str] | None = None
 _llm_probe_cache: tuple[float, str, str] | None = None
@@ -444,9 +446,11 @@ def health_live():
     return {"status": "alive", "commit_sha": GIT_SHA}
 
 
-@app.get("/health/ready")
-def health_ready():
-    worker_mode = os.getenv("WORKER_MODE", "split").lower()
+def _health_ready_cache_ttl() -> float:
+    return max(0.0, float(os.getenv("HEALTH_READY_CACHE_TTL_SECONDS", "2.0")))
+
+
+def _compute_health_ready_status(worker_mode: str) -> tuple[int, dict]:
     try:
         with db_conn() as conn:
             with conn.cursor() as cur:
@@ -457,7 +461,7 @@ def health_ready():
                 prod_unhealthy = bool(row.get("production_queue_unhealthy"))
                 active_workers = int(row["active_workers"])
     except Exception as exc:
-        return JSONResponse(status_code=503, content={"db": f"error: {type(exc).__name__}"})
+        return 503, {"db": f"error: {type(exc).__name__}"}
 
     missing_worker = (worker_mode == "split" and active_workers == 0)
     queue_unhealthy = bool(stalled_jobs or expired_processing_jobs or prod_unhealthy)
@@ -474,7 +478,24 @@ def health_ready():
         "stalled_queued_jobs": stalled_jobs,
         "expired_processing_jobs": expired_processing_jobs,
     }
-    return JSONResponse(status_code=503, content=payload) if unhealthy else payload
+    return (503 if unhealthy else 200), payload
+
+
+@app.get("/health/ready")
+async def health_ready(request: Request):
+    _check_rate_limit(request, bucket="read")
+    worker_mode = os.getenv("WORKER_MODE", "split").lower()
+    ttl = _health_ready_cache_ttl()
+    global _health_ready_cache
+    async with _ready_lock:
+        now = time.time()
+        if ttl > 0 and _health_ready_cache and _health_ready_cache[1] == worker_mode and (now - _health_ready_cache[0]) < ttl:
+            status_code, payload = _health_ready_cache[2], _health_ready_cache[3]
+            return JSONResponse(status_code=status_code, content=payload) if status_code != 200 else payload
+        status_code, payload = await asyncio.to_thread(_compute_health_ready_status, worker_mode)
+        if ttl > 0 and payload.get("db") == "ok":
+            _health_ready_cache = (time.time(), worker_mode, status_code, payload)
+        return JSONResponse(status_code=status_code, content=payload) if status_code != 200 else payload
 
 
 @app.get("/api/capabilities")
@@ -688,14 +709,14 @@ async def stream_run_events(
     tenant_access = _resolve_read_tenant(x_sandbox_run_id, authorization, tenant_id)
     ip = _client_ip(request)
     global _sse_active
-    if _sse_active >= MAX_CONCURRENT_SSE or _sse_ip_counts[ip] >= MAX_SSE_PER_IP:
+    if _sse_active >= MAX_CONCURRENT_SSE or _sse_ip_counts.get(ip, 0) >= MAX_SSE_PER_IP:
         raise HTTPException(status_code=429, detail="SSE stream concurrency limit exceeded")
     initial_bundle = _load_job_bundle(job_id, tenant_access)
     if not initial_bundle:
         raise HTTPException(status_code=404, detail="Run not found")
 
     _sse_active += 1
-    _sse_ip_counts[ip] += 1
+    _sse_ip_counts[ip] = _sse_ip_counts.get(ip, 0) + 1
 
     async def event_gen():
         global _sse_active
@@ -722,10 +743,11 @@ async def stream_run_events(
                     bundle = None
         finally:
             _sse_active = max(0, _sse_active - 1)
-            if _sse_ip_counts[ip] <= 1:
+            remaining = _sse_ip_counts.get(ip, 0) - 1
+            if remaining <= 0:
                 _sse_ip_counts.pop(ip, None)
             else:
-                _sse_ip_counts[ip] -= 1
+                _sse_ip_counts[ip] = remaining
 
     return StreamingResponse(event_gen(), media_type="text/event-stream")
 

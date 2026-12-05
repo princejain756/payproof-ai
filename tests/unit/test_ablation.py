@@ -266,3 +266,23 @@ def test_reconcile_database_checks_registry_hash_tenant_and_cardinality(monkeypa
     state["tenant_auth_total"] = 2
     stray_auth = benchmark._reconcile_database("postgresql://fake", arms)
     assert stray_auth["reconciled"] is False
+
+    # P2-08: Multiple auth rows returned for the same job_id must fail instead of collapsing in a dict
+    state["tenant_auth_total"] = 2
+
+    class MultiAuthCursor(FakeCursor):
+        def fetchall(self):
+            rows = super().fetchall()
+            if "FROM payment_authorizations" in self.sql and len(rows) == 1:
+                dup = dict(rows[0], auth_id="a-2")
+                return [rows[0], dup]
+            return rows
+
+    class MultiAuthConn(FakeConn):
+        def cursor(self):
+            return MultiAuthCursor()
+
+    monkeypatch.setitem(sys.modules, "psycopg", SimpleNamespace(connect=lambda *a, **kw: MultiAuthConn()))
+    multi_auth = benchmark._reconcile_database("postgresql://fake", arms)
+    assert multi_auth["reconciled"] is False
+    assert any("expected 1 DB auth for job j-1, found 2" in d for d in multi_auth["discrepancies"])

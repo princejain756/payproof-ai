@@ -316,14 +316,43 @@ def _reserve_provider_attempt(job_id: str, fencing_token: int) -> bool:
 
 def _record_provider_usage(job_id: str, fencing_token: int, prompt: int, completion: int) -> None:
     with db_conn() as conn:
-        conn.execute(
-            """
-            UPDATE verification_jobs
-            SET prompt_tokens = prompt_tokens + %s, completion_tokens = completion_tokens + %s
-            WHERE job_id = %s AND fencing_token = %s AND status = 'PROCESSING'
-            """,
-            (prompt, completion, job_id, fencing_token),
-        )
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                SELECT vj.tenant_id, COALESCE(st.is_demo, TRUE) AS is_demo
+                FROM verification_jobs vj
+                LEFT JOIN sandbox_tenants st ON st.tenant_id = vj.tenant_id
+                WHERE vj.job_id = %s
+                """,
+                (job_id,),
+            )
+            job_meta = cur.fetchone()
+            if job_meta:
+                cur.execute(
+                    """
+                    INSERT INTO provider_token_usage_events (
+                        job_id, tenant_id, is_demo, fencing_token, prompt_tokens, completion_tokens
+                    ) VALUES (%s, %s, %s, %s, %s, %s)
+                    """,
+                    (
+                        job_id,
+                        job_meta["tenant_id"],
+                        bool(job_meta["is_demo"]),
+                        int(fencing_token),
+                        int(prompt),
+                        int(completion),
+                    ),
+                )
+            cur.execute(
+                """
+                UPDATE verification_jobs
+                SET prompt_tokens = prompt_tokens + %s, completion_tokens = completion_tokens + %s
+                WHERE job_id = %s AND fencing_token = %s AND status = 'PROCESSING'
+                  AND lease_until IS NOT NULL AND lease_until > clock_timestamp()
+                """,
+                (prompt, completion, job_id, fencing_token),
+            )
+            conn.commit()
 
 
 def _worker_failure(job: dict) -> bool | None:

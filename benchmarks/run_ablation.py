@@ -728,7 +728,13 @@ def _reconcile_database(database_url: str, arms: list[dict], workload: list[dict
                     (job_ids,),
                 )
                 db_auths = cur.fetchall()
-                db_auth_by_job = {a["job_id"]: a for a in db_auths}
+                db_auths_by_job: dict[str, list[dict]] = {}
+                for a in db_auths:
+                    db_auths_by_job.setdefault(a["job_id"], []).append(a)
+                for jid, rows in db_auths_by_job.items():
+                    if len(rows) != 1:
+                        discrepancies.append(f"{mode}: expected 1 DB auth for job {jid}, found {len(rows)}")
+                db_auth_by_job = {jid: rows[0] for jid, rows in db_auths_by_job.items()}
 
                 cur.execute(
                     "SELECT COUNT(*) AS cnt FROM payment_authorizations WHERE tenant_id = ANY(%s)",
@@ -746,9 +752,9 @@ def _reconcile_database(database_url: str, arms: list[dict], workload: list[dict
                     for rec in row["attempt_records"]
                     if rec.get("job_id") and rec.get("status") == "AUTHORIZED"
                 ]
-                if len(db_auth_by_job) != len(expected_auth_jobs):
+                if len(db_auths) != len(expected_auth_jobs) or len(db_auth_by_job) != len(expected_auth_jobs):
                     discrepancies.append(
-                        f"{mode}: auth count mismatch api={len(expected_auth_jobs)} db={len(db_auth_by_job)}"
+                        f"{mode}: auth count mismatch api={len(expected_auth_jobs)} db={len(db_auths)}"
                     )
 
                 arm_auth_minor = 0

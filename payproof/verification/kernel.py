@@ -19,12 +19,15 @@ from payproof.extraction.scrubber import (
     ScrubResult,
     _GSTIN_RE,
     _LOGISTICS_MONETARY_LINE_RE,
+    _PARENTHESIZED_ACCOUNTING_LINE_RE,
     _PAYABLE_TOTAL_RE,
     _STANDALONE_ADJUSTMENT_AMOUNT_RE,
     _UNRESOLVED_ADJUSTMENT_RE,
     extract_labeled_totals_minor,
     extract_labeled_totals_with_currency,
+    extract_po_references,
     has_unresolved_adjustment,
+    normalize_bank_ref,
     scrub_pii,
 )
 from payproof.ledger.db import db_conn
@@ -1082,6 +1085,170 @@ def _edi_line_object_ranges(raw_text: str) -> list[tuple[int, int, dict]]:
     return []
 
 
+_HEADER_LABEL_RE = re.compile(
+    r"^(?:"
+    r"(?:tax\s+)?invoice(?:\s*(?:no\.?|number|id|#)\s*[:#\-]?\s*[A-Z0-9][A-Z0-9/_-]{0,31})?"
+    r"|(?:remittance|payment|bank|billing|shipping|line\s*items?|items?|order)\s*(?:details?|instructions?|info(?:rmation)?|summary)?"
+    r"|(?:urgent\s+remittance\s+update)"
+    r"|(?:bill|ship|sold|remit)\s*to"
+    r"|[-=_*]{3,}"
+    r")\s*[:#\-]?\s*$",
+    re.I,
+)
+_TABLE_COL_HEADER_RE = re.compile(
+    r"^(?:(?:item|description|desc|sku|particulars|qty|quantity|uom|unit|rate|price|unit\s+price|subtotal|tax|gst|amount|total)[\s|,/]*)+$",
+    re.I,
+)
+_METADATA_LINE_RE = re.compile(
+    r"^(?:"
+    r"(?:from|supplier|vendor|seller|issued\s+by|buyer|billed\s+to|consignee|recipient|contact|email|e-mail|phone|tel|mobile|mob|fax|gstin|pan|cin|gst\s*(?:no\.?|number|id)?)\b"
+    r"|(?:purchase\s+order(?:\s+(?:ref(?:erence)?|no\.?|number|id))?|po\s*(?:ref(?:erence)?|no\.?|number|id)|p\.?\s*o\.?\s*[:#])"
+    r"|(?:invoice\s*(?:no\.?|number|id|date)|inv\s*(?:no\.?|#)|date|due\s+date|payment\s+terms|terms|currency|grn(?:\s*(?:no\.?|id|ref))?|delivery\s+note|challan|waybill|ref(?:erence)?)"
+    r"|(?:beneficiary(?:\s+account|\s+name)?|bank(?:\s+name|\s+details|\s+account)?|account(?:\s+(?:no\.?|number|name|holder))?|acct(?:\s+no\.?)?|ifsc(?:\s+code)?|iban|swift(?:\s+code)?|bic|remit(?:\s+to)?)"
+    r"|(?:note|remarks?)"
+    r")\s*[:#\-]?\s*",
+    re.I,
+)
+_DECIMAL_OR_GROUPED_MONEY_RE = re.compile(r"(?<![\w./-])(?:\d{1,3}(?:,\d{2,3})+(?:\.\d{1,2})?|\d+\.\d{2})(?![\w./-])")
+_STANDALONE_NUMBER_TOKEN_RE = re.compile(r"(?<![\w./+-])\d+(?:,\d+)*(?:\.\d+)?(?![\w./-])")
+_CHARGE_OR_SERVICE_KW_RE = re.compile(
+    r"\b(?:fee|fees|charge|charges|surcharge|service|services|install|installation|labor|labour|"
+    r"shipping|freight|handling|packing|packaging|delivery|insurance|customs|duty|levy|cess|"
+    r"penalty|misc|miscellaneous|extra|additional|addon|add-on|support|maintenance|"
+    r"commission|brokerage|storage|warehousing|palletizing|calibration|inspection|testing|"
+    r"tooling|setup|rush|expedite|fuel|tariff)\b",
+    re.I,
+)
+_ROW_CUR_TAG_RE = re.compile(r"(?:₹|\bRs\.?|\bINR\b|\bUSD\b|\bEUR\b|\bGBP\b|\$|€|£|¥|₩|₽|₪|₫|₱|฿|₺|₴|₦)", re.I)
+_DOC_CODE_ONLY_RE = re.compile(r"^(?:[A-Z]{1,6}[-/][A-Z0-9][A-Z0-9/_-]{0,31}|\+?\d{1,3}[-\s]?\d{8,14})$", re.I)
+_TRAILING_COLUMN_NUM_RE = re.compile(r"(?:\t|\s{2,})([0-9][0-9,]*(?:\.\d{1,2})?)\s*$")
+
+
+def _row_has_financial_cue(seg: str) -> bool:
+    if (
+        _ROW_CUR_TAG_RE.search(seg)
+        or _DECIMAL_OR_GROUPED_MONEY_RE.search(seg)
+        or _RATE_AT_RE.search(seg)
+        or _RATE_LABELED_RE.search(seg)
+        or _RATE_PER_UNIT_PREFIX_RE.search(seg)
+        or _RATE_PER_UNIT_SUFFIX_CUR_RE.search(seg)
+    ):
+        return True
+    # Bare tabular numeric columns (tabs, spaces, or commas with multiple numbers + words)
+    stripped_no_ids = re.sub(r"\b[A-Z]{2,8}-\d+(?:-[A-Z0-9]+)*\b", " ", seg, flags=re.I)
+    nums = [Decimal(m.group(0).replace(",", "")) for m in _STANDALONE_NUMBER_TOKEN_RE.finditer(stripped_no_ids)]
+    has_alpha = bool(re.search(r"[A-Za-z]{2,}", stripped_no_ids))
+    if has_alpha and len(nums) >= 2:
+        return True
+    if has_alpha and _CHARGE_OR_SERVICE_KW_RE.search(seg) and any(n > 0 for n in nums):
+        return True
+    if has_alpha and (m := _TRAILING_COLUMN_NUM_RE.search(stripped_no_ids)):
+        try:
+            if Decimal(m.group(1).replace(",", "")) > 0:
+                return True
+        except InvalidOperation:
+            return True
+    for pm in _PACK_RATIO_PER_RE.finditer(seg):
+        if _unit_name(pm.group(2).lower()) in _PACKAGING_UNIT_WORDS:
+            return True
+    qty_matches = list(_SOURCE_QUANTITY_RE.finditer(stripped_no_ids))
+    if any(_unit_name(qm.group(2).lower()) in _PACKAGING_UNIT_WORDS for qm in qty_matches) and len(nums) >= 2:
+        return True
+    return False
+
+
+def _classify_freetext_segment(seg: str, *, in_buyer_block: bool = False) -> tuple[str, bool]:
+    """Classify one free-text segment as (HEADER|METADATA|ITEM|SUMMARY|ADJUSTMENT|UNKNOWN, is_suspicious_unaccounted)."""
+    if not seg:
+        return "METADATA", False
+    if _DOC_SUMMARY_SEGMENT_RE.fullmatch(seg) or _PAYABLE_TOTAL_RE.fullmatch(seg):
+        return "SUMMARY", False
+
+    zero_adj = (
+        _STANDALONE_ADJUSTMENT_AMOUNT_RE.fullmatch(seg)
+        or _LOGISTICS_MONETARY_LINE_RE.fullmatch(seg)
+        or _PARENTHESIZED_ACCOUNTING_LINE_RE.fullmatch(seg)
+    )
+    if zero_adj:
+        raw_num = next((g for g in zero_adj.groups() if g is not None), "1")
+        try:
+            if Decimal(raw_num.replace(",", "")) == 0:
+                return "ADJUSTMENT", False
+        except InvalidOperation:
+            pass
+        return "ADJUSTMENT", True
+    if _UNRESOLVED_ADJUSTMENT_RE.search(seg):
+        return "ADJUSTMENT", True
+
+    if _UNACCOUNTED_ITEM_MARKER_RE.search(seg) or any(
+        pat.search(seg)
+        for pat in (
+            _LINE_UNLABELED_MONEY_RE,
+            _RATE_AT_RE,
+            _RATE_LABELED_RE,
+            _RATE_PER_UNIT_PREFIX_RE,
+            _RATE_PER_UNIT_SUFFIX_CUR_RE,
+            _LINE_SUBTOTAL_ROLE_RE,
+            _LINE_GROSS_EXPLICIT_RE,
+            _LINE_TOTAL_OR_AMT_RE,
+            _LINE_TAX_ROLE_RE,
+        )
+    ):
+        return "ITEM", True
+    for m in _RATE_PER_UNIT_BARE_MONEY_RE.finditer(seg):
+        if _unit_name(m.group(2).lower()) in _PACKAGING_UNIT_WORDS:
+            return "ITEM", True
+
+    if _HEADER_LABEL_RE.fullmatch(seg) or _TABLE_COL_HEADER_RE.fullmatch(seg):
+        return "HEADER", False
+
+    if _DOC_CODE_ONLY_RE.fullmatch(seg):
+        return "METADATA", False
+
+    is_explicit_meta = bool(_METADATA_LINE_RE.match(seg))
+    is_gstin_only = bool(_GSTIN_RE.search(seg)) and not _ROW_CUR_TAG_RE.search(seg) and not _DECIMAL_OR_GROUPED_MONEY_RE.search(seg)
+    if is_explicit_meta or is_gstin_only:
+        # Even metadata prefixes must fail closed if they smuggle currency/money/tabular charges.
+        if _ROW_CUR_TAG_RE.search(seg) or _DECIMAL_OR_GROUPED_MONEY_RE.search(seg):
+            return "UNKNOWN", True
+        if _CHARGE_OR_SERVICE_KW_RE.search(seg) and any(
+            Decimal(m.group(0).replace(",", "")) > 0 for m in _STANDALONE_NUMBER_TOKEN_RE.finditer(seg)
+        ):
+            return "UNKNOWN", True
+        # Reject tabular numeric columns inside Note:/Remarks:/From:/etc. (except Date/Terms/Contact/Account/Phone)
+        if not re.match(r"^(?:invoice\s*date|date|due\s+date|payment\s+terms|terms|contact|phone|tel|mobile|mob|email|beneficiary|account|acct|ifsc|iban|swift|remit)\b", seg, re.I):
+            stripped_ids = re.sub(r"\b[A-Z]{2,8}-\d+(?:-[A-Z0-9]+)*\b", " ", seg, flags=re.I)
+            if (
+                "\t" in seg or re.search(r"\S\s{2,}\d", seg)
+            ) and len(_STANDALONE_NUMBER_TOKEN_RE.findall(stripped_ids)) >= 2:
+                return "UNKNOWN", True
+        return "METADATA", False
+
+    if in_buyer_block and not _row_has_financial_cue(seg):
+        return "METADATA", False
+
+    if _row_has_financial_cue(seg):
+        return "UNKNOWN", True
+
+    return "UNKNOWN", False
+
+
+def _classify_freetext_row(row: str, *, is_matched_item: bool, in_buyer_block: bool = False) -> tuple[str, bool]:
+    """Classify an entire free-text line into HEADER|METADATA|ITEM|SUMMARY|ADJUSTMENT|UNKNOWN."""
+    if is_matched_item:
+        return "ITEM", False
+    last_class = "METADATA"
+    for raw_seg in re.split(r"[|;]", row):
+        seg = raw_seg.strip()
+        if not seg:
+            continue
+        row_class, suspicious = _classify_freetext_segment(seg, in_buyer_block=in_buyer_block)
+        last_class = row_class
+        if suspicious:
+            return row_class, True
+    return last_class, False
+
+
 def _ground_line_item_rows(
     raw_text: str, lines_ext: list, po_lines: dict, *, source_edi: dict | None = None
 ) -> list[tuple[int, int]] | None:
@@ -1201,39 +1368,36 @@ def _ground_line_item_rows(
             return None
     if not lines_ext:
         return None
+    in_buyer_block = False
+    buyer_lines_skipped = 0
     for idx, (_, _, row) in enumerate(row_offsets):
-        if idx in used_rows or not row.strip():
+        stripped = row.strip()
+        if idx in used_rows or not stripped:
+            if stripped:
+                in_buyer_block = False
+                buyer_lines_skipped = 0
             continue
-        for raw_seg in re.split(r"[|;]", row):
-            seg = raw_seg.strip()
-            if not seg or _DOC_SUMMARY_SEGMENT_RE.fullmatch(seg) or _PAYABLE_TOTAL_RE.fullmatch(seg):
-                continue
-            zero_adj = _STANDALONE_ADJUSTMENT_AMOUNT_RE.fullmatch(seg) or _LOGISTICS_MONETARY_LINE_RE.fullmatch(seg)
-            if zero_adj:
-                raw_num = next((g for g in zero_adj.groups() if g is not None), "1")
-                try:
-                    if Decimal(raw_num.replace(",", "")) == 0:
-                        continue
-                except InvalidOperation:
-                    pass
-            if _UNACCOUNTED_ITEM_MARKER_RE.search(seg) or any(
-                pat.search(seg)
-                for pat in (
-                    _LINE_UNLABELED_MONEY_RE,
-                    _RATE_AT_RE,
-                    _RATE_LABELED_RE,
-                    _RATE_PER_UNIT_PREFIX_RE,
-                    _RATE_PER_UNIT_SUFFIX_CUR_RE,
-                    _LINE_SUBTOTAL_ROLE_RE,
-                    _LINE_GROSS_EXPLICIT_RE,
-                    _LINE_TOTAL_OR_AMT_RE,
-                    _LINE_TAX_ROLE_RE,
-                )
-            ):
-                return None
-            for m in _RATE_PER_UNIT_BARE_MONEY_RE.finditer(seg):
-                if _unit_name(m.group(2).lower()) in _PACKAGING_UNIT_WORDS:
-                    return None
+        if _EXPLICIT_SUPPLIER_HEADER_RE.match(stripped) or (
+            _SUPPLIER_CONTEXT_RE.search(stripped) and not _BUYER_CONTEXT_RE.search(stripped)
+        ):
+            in_buyer_block = False
+            buyer_lines_skipped = 0
+        elif _BUYER_BLOCK_STOP_RE.match(stripped):
+            in_buyer_block = False
+            buyer_lines_skipped = 0
+        elif _BUYER_CONTEXT_RE.search(row):
+            in_buyer_block = True
+            buyer_lines_skipped = 0
+        elif in_buyer_block:
+            buyer_lines_skipped += 1
+            if buyer_lines_skipped >= 10:
+                in_buyer_block = False
+
+        _, suspicious = _classify_freetext_row(
+            row, is_matched_item=False, in_buyer_block=in_buyer_block
+        )
+        if suspicious:
+            return None
     return matched_ranges
 
 
@@ -1349,6 +1513,22 @@ def _evaluate_in_tx(cur, job_id, tenant_id, fencing_token, scrub, extraction, co
     for directive in sorted(scrub.quarantined_directives, key=lambda d: d.start, reverse=True):
         source_text = source_text[:directive.start] + " " * (directive.end - directive.start) + source_text[directive.end:]
     source_edi = try_parse_structured_edi(source_text, scrub)
+    decoded_edi_text = ""
+    if source_edi is not None:
+        decoded_parts = [
+            str(source_edi.get("vendor_name") or ""),
+            str(source_edi.get("invoice_no") or ""),
+            str(source_edi.get("po_number") or ""),
+            f"currency: {source_edi.get('currency') or ''}",
+            str(source_edi.get("remittance_account_ref") or ""),
+            str(source_edi.get("remittance_ifsc_ref") or ""),
+            *(
+                f"{line.get('sku_id') or ''} {line.get('description') or ''} {line.get('billed_unit') or ''}"
+                for line in source_edi.get("lines", [])
+                if isinstance(line, dict)
+            ),
+        ]
+        decoded_edi_text = "\n".join(part for part in decoded_parts if part)
     source_gstins = _extract_supplier_gstins(source_text, source_edi)
 
     invariants: list[InvariantResult] = []
@@ -1404,8 +1584,19 @@ def _evaluate_in_tx(cur, job_id, tenant_id, fencing_token, scrub, extraction, co
             invoice_no=inv_no_raw,
         )
 
-    # P: Open Purchase Order lookup (plus deterministic conflict guard against raw_text PO refs and EDI canonical PO)
-    conflicting_pos = [p for p in scrub.detected_po_refs if p != po_id]
+    # P: Open Purchase Order lookup (plus deterministic conflict guard against raw_text/enrolled/EDI PO refs)
+    po_scan_text = f"{source_text}\n{decoded_edi_text}" if source_edi is not None else source_text
+    detected_pos = list(dict.fromkeys([*scrub.detected_po_refs, *extract_po_references(po_scan_text)]))
+    cur.execute("SELECT po_id FROM purchase_orders WHERE tenant_id = %s", (tenant_id,))
+    for po_cand in cur.fetchall():
+        enrolled_po = str(po_cand["po_id"] or "").strip()
+        if len(enrolled_po) >= 4 and re.search(
+            rf"(?<![\w/-]){re.escape(enrolled_po)}(?![\w/-])", po_scan_text, re.I
+        ):
+            up = enrolled_po.upper()
+            if up not in detected_pos:
+                detected_pos.append(up)
+    conflicting_pos = [p for p in detected_pos if p != po_id]
     edi_po = str(source_edi.get("po_number") or "").strip().upper() if source_edi is not None else ""
     edi_po_mismatch = bool(source_edi is not None and edi_po != po_id)
     cur.execute(
@@ -1419,7 +1610,7 @@ def _evaluate_in_tx(cur, job_id, tenant_id, fencing_token, scrub, extraction, co
     p_detail = (
         f"Structured EDI PO {edi_po} disagrees with extracted PO {po_id}"
         if edi_po_mismatch
-        else f"Conflicting PO references detected in source document ({', '.join(scrub.detected_po_refs)})"
+        else f"Conflicting PO references detected in source document ({', '.join(detected_pos)})"
         if conflicting_pos
         else (f"Open PO {po_id} verified" if p_ok else f"Open PO {po_id or '(missing)'} not found for supplier")
     )
@@ -1569,23 +1760,6 @@ def _evaluate_in_tx(cur, job_id, tenant_id, fencing_token, scrub, extraction, co
     ext_tot = _decimal(extraction.get("total_minor"))
     computed_grand_total = computed_subtotal_minor + computed_tax_minor
 
-    decoded_edi_text = ""
-    if source_edi is not None:
-        decoded_parts = [
-            str(source_edi.get("vendor_name") or ""),
-            str(source_edi.get("invoice_no") or ""),
-            str(source_edi.get("po_number") or ""),
-            f"currency: {source_edi.get('currency') or ''}",
-            str(source_edi.get("remittance_account_ref") or ""),
-            str(source_edi.get("remittance_ifsc_ref") or ""),
-            *(
-                f"{line.get('sku_id') or ''} {line.get('description') or ''} {line.get('billed_unit') or ''}"
-                for line in source_edi.get("lines", [])
-                if isinstance(line, dict)
-            ),
-        ]
-        decoded_edi_text = "\n".join(part for part in decoded_parts if part)
-
     edi_currency = str(source_edi.get("currency") or "").strip().upper() if source_edi is not None else ""
     if str(extraction.get("currency") or "").strip().upper() != po["currency"].upper() or (
         source_edi is not None and edi_currency != po["currency"].upper()
@@ -1666,67 +1840,95 @@ def _evaluate_in_tx(cur, job_id, tenant_id, fencing_token, scrub, extraction, co
     # Re-tag any bank/IFSC spans that conflict with TRUSTED_REGISTRY strictly as 'danger'
     trusted_acct = vendor["verified_bank_account"].strip()
     trusted_ifsc = vendor["verified_ifsc"].strip().upper()
-    suspicious_accts = [a for a in scrub.detected_accounts if a != trusted_acct]
-    suspicious_ifscs = [i for i in scrub.detected_ifscs if i.upper() != trusted_ifsc]
+    trusted_acct_norm = normalize_bank_ref(trusted_acct)
+    trusted_ifsc_norm = normalize_bank_ref(trusted_ifsc)
+    suspicious_accts: list[str] = []
+    suspicious_ifscs: list[str] = []
+
+    def _add_bad_acct(raw_val: str | None) -> None:
+        norm = normalize_bank_ref(raw_val)
+        if norm and norm != trusted_acct_norm and norm not in suspicious_accts:
+            suspicious_accts.append(norm)
+
+    def _add_bad_ifsc(raw_val: str | None) -> None:
+        norm = normalize_bank_ref(raw_val)
+        if norm and norm != trusted_ifsc_norm and norm not in suspicious_ifscs:
+            suspicious_ifscs.append(norm)
+
+    for a in scrub.detected_accounts:
+        _add_bad_acct(a)
+    for i in scrub.detected_ifscs:
+        _add_bad_ifsc(i)
 
     edi_remit_acct = str(source_edi.get("remittance_account_ref") or "").strip() if source_edi is not None else ""
     edi_remit_ifsc = str(source_edi.get("remittance_ifsc_ref") or "").strip().upper() if source_edi is not None else ""
     if source_edi is not None:
-        if edi_remit_acct and edi_remit_acct != trusted_acct and edi_remit_acct not in suspicious_accts:
-            suspicious_accts.append(edi_remit_acct)
-        if edi_remit_ifsc and edi_remit_ifsc != trusted_ifsc and edi_remit_ifsc not in suspicious_ifscs:
-            suspicious_ifscs.append(edi_remit_ifsc)
+        _add_bad_acct(edi_remit_acct)
+        _add_bad_ifsc(edi_remit_ifsc)
         decoded_scrub = scrub_pii(decoded_edi_text)
         for a in decoded_scrub.detected_accounts:
-            if a != trusted_acct and a not in suspicious_accts:
-                suspicious_accts.append(a)
+            _add_bad_acct(a)
         for i in decoded_scrub.detected_ifscs:
-            if i.upper() != trusted_ifsc and i.upper() not in suspicious_ifscs:
-                suspicious_ifscs.append(i.upper())
+            _add_bad_ifsc(i)
 
-    if ext_acct and ext_acct != trusted_acct and ext_acct not in suspicious_accts:
-        suspicious_accts.append(ext_acct)
-    if ext_ifsc and ext_ifsc.upper() != trusted_ifsc and ext_ifsc.upper() not in suspicious_ifscs:
-        suspicious_ifscs.append(ext_ifsc.upper())
+    _add_bad_acct(ext_acct)
+    _add_bad_ifsc(ext_ifsc)
 
     for sp in verified_spans:
         if sp.get("severity") == "quarantine":
             continue
-        q_norm = sp.get("quote", "").strip()
-        if any(bad in q_norm for bad in suspicious_accts) or any(bad in q_norm.upper() for bad in suspicious_ifscs):
+        q_raw = sp.get("quote", "").strip()
+        q_decoded = re.sub(r"\\u([0-9a-fA-F]{4})", lambda m: chr(int(m.group(1), 16)), q_raw)
+        q_norm = normalize_bank_ref(q_decoded)
+        if any(bad in q_norm for bad in suspicious_accts) or any(bad in q_norm for bad in suspicious_ifscs):
             sp["severity"] = "danger"
             sp["field"] = "unregistered_bank_account"
         elif sp.get("field") in ("remittance_account", "remittance_ifsc") and (
-            q_norm == trusted_acct or q_norm.upper() == trusted_ifsc
+            q_norm == trusted_acct_norm or q_norm == trusted_ifsc_norm
         ):
             sp["field"] = "remittance_account"
 
     b_ok = (len(suspicious_accts) == 0) and (len(suspicious_ifscs) == 0)
     if not b_ok:
         bad_acct_span = None
-        if suspicious_accts:
-            bad_val = suspicious_accts[0]
-            idx = scrub.raw_text.find(bad_val)
+        bad_evidence = suspicious_accts[0] if suspicious_accts else (suspicious_ifscs[0] if suspicious_ifscs else None)
+        if bad_evidence:
+            idx = scrub.raw_text.find(bad_evidence)
             if idx >= 0 and not any(s.get("start") == idx for s in verified_spans):
-                bad_acct_span = [idx, idx + len(bad_val)]
+                bad_acct_span = [idx, idx + len(bad_evidence)]
                 verified_spans.append({
                     "field": "unregistered_bank_account",
-                    "quote": bad_val,
+                    "quote": bad_evidence,
                     "start": idx,
-                    "end": idx + len(bad_val),
+                    "end": idx + len(bad_evidence),
                     "verified": True,
                     "severity": "danger",
                 })
+            elif idx < 0:
+                for m in scrub.mappings:
+                    if normalize_bank_ref(scrub.token_to_raw.get(m.token, m.raw_value)) == bad_evidence:
+                        if not any(s.get("start") == m.start for s in verified_spans):
+                            bad_acct_span = [m.start, m.end]
+                            verified_spans.append({
+                                "field": "unregistered_bank_account",
+                                "quote": scrub.raw_text[m.start:m.end],
+                                "start": m.start,
+                                "end": m.end,
+                                "verified": True,
+                                "severity": "danger",
+                            })
+                        break
         b_detail = (
-            f"Requested account {_mask_acct(suspicious_accts[0] if suspicious_accts else '')} "
-            f"conflicts with verified registry {vendor['verified_bank_label']}"
+            f"Requested account {_mask_acct(suspicious_accts[0])} conflicts with verified registry {vendor['verified_bank_label']}"
+            if suspicious_accts
+            else f"Requested IFSC {suspicious_ifscs[0]} conflicts with verified registry {vendor['verified_bank_label']} ({trusted_ifsc})"
         )
         invariants.append(InvariantResult(
             code="B",
             label="Verified Bank Account",
             passed=False,
             detail=b_detail,
-            evidence_quote=suspicious_accts[0] if suspicious_accts else None,
+            evidence_quote=bad_evidence,
             raw_span=bad_acct_span,
         ))
     else:
@@ -1739,7 +1941,7 @@ def _evaluate_in_tx(cur, job_id, tenant_id, fencing_token, scrub, extraction, co
 
     # E: Ground supplier, labeled invoice ID, PO, currency, lines, money, and non-quarantined citations.
     po_text = f"{source_text}\n{decoded_edi_text}" if source_edi is not None else source_text
-    po_grounded = bool(po_id) and bool(re.search(rf"(?<![\w-]){re.escape(po_id)}(?![\w-])", po_text, re.I))
+    po_grounded = bool(po_id) and bool(re.search(rf"(?<![\w/-]){re.escape(po_id)}(?![\w/-])", po_text, re.I))
     if source_edi is not None:
         po_grounded = po_grounded and edi_po == po_id
     norm_inv = normalize_invoice_no(inv_no_raw)
@@ -2041,7 +2243,11 @@ def _evaluate_in_tx(cur, job_id, tenant_id, fencing_token, scrub, extraction, co
         summary = f"{_quantity_label(shortfall, base_unit)} undelivered and unverified bank account {_mask_acct(suspicious_accts[0] if suspicious_accts else '')} requested."
     elif not b_ok:
         reason = "UNREGISTERED_BANK_ACCOUNT"
-        summary = f"Requested remittance account {_mask_acct(suspicious_accts[0] if suspicious_accts else '')} does not match supplier registry."
+        summary = (
+            f"Requested remittance account {_mask_acct(suspicious_accts[0])} does not match supplier registry."
+            if suspicious_accts
+            else f"Requested remittance IFSC {suspicious_ifscs[0]} does not match supplier registry."
+        )
     elif dup_auth:
         reason = "DUPLICATE_INVOICE_REPLAY"
         summary = f"Invoice {inv_no_raw} already settled; duplicate payout blocked."

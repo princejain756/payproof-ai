@@ -491,3 +491,117 @@ async def test_fenced_trace_spans_demo_scoped_readiness_and_prod_priority():
             conn.execute("DELETE FROM sandbox_tenants WHERE tenant_id IN (%s, %s)", (demo_tid, prod_tid))
             conn.execute("DELETE FROM worker_heartbeats WHERE worker_id = 'fenced-hb-worker'")
             conn.commit()
+
+
+def test_fenced_span_insert_serializes_against_concurrent_reclamation_and_terminal_commit():
+    import threading
+    import psycopg
+    from psycopg.rows import dict_row
+    from payproof.ledger.db import get_dsn
+
+    tid = f"span-race-{uuid.uuid4().hex[:6]}"
+    jid = main._enqueue_job(
+        tenant_id=tid, raw_text=STRUCTURED_EDI_JSON, preset="structured_fastpath",
+        mode="operated", simulate_upstream_timeout=False,
+    )
+    try:
+        # Sub-case A: span writer racing against concurrent reclamation (token 1 -> token 2)
+        c1 = worker.claim_next_job("race-w1", target_job_id=jid)
+        assert c1 and int(c1["fencing_token"]) == 1
+        lock_acquired = threading.Event()
+        span_done = threading.Event()
+        span_results = []
+
+        def span_writer(token: int, stage: str):
+            lock_acquired.wait(timeout=5)
+            time.sleep(0.08)
+            res = otlp.record_local_span(
+                trace_id=c1["trace_id"],
+                job_id=jid,
+                tenant_id=tid,
+                stage_name=stage,
+                status="ok",
+                duration_ms=1.0,
+                fencing_token=token,
+            )
+            span_results.append(res)
+            span_done.set()
+
+        t_a = threading.Thread(target=span_writer, args=(1, "race_reclaim_stage"), daemon=True)
+        t_a.start()
+        with psycopg.connect(get_dsn(), autocommit=False, row_factory=dict_row) as reclaim_conn:
+            reclaim_conn.execute("SELECT 1 FROM verification_jobs WHERE job_id = %s FOR UPDATE", (jid,))
+            lock_acquired.set()
+            time.sleep(0.18)
+            reclaim_conn.execute(
+                "UPDATE verification_jobs SET fencing_token = 2, lease_until = clock_timestamp() + INTERVAL '60 seconds' WHERE job_id = %s",
+                (jid,),
+            )
+            reclaim_conn.commit()
+        assert span_done.wait(timeout=5)
+        t_a.join(timeout=5)
+        assert span_results == [None]
+
+        # Sub-case B: span writer racing against concurrent terminal transition (token 2 -> AUTHORIZED)
+        lock_acquired.clear()
+        span_done.clear()
+        span_results.clear()
+        t_b = threading.Thread(target=span_writer, args=(2, "race_terminal_stage"), daemon=True)
+        t_b.start()
+        with psycopg.connect(get_dsn(), autocommit=False, row_factory=dict_row) as term_conn:
+            term_conn.execute("SELECT 1 FROM verification_jobs WHERE job_id = %s FOR UPDATE", (jid,))
+            lock_acquired.set()
+            time.sleep(0.18)
+            term_conn.execute(
+                "UPDATE verification_jobs SET status = 'AUTHORIZED', lease_until = NULL WHERE job_id = %s",
+                (jid,),
+            )
+            term_conn.commit()
+        assert span_done.wait(timeout=5)
+        t_b.join(timeout=5)
+        assert span_results == [None]
+
+        with db_conn() as conn:
+            leaked = conn.execute(
+                "SELECT stage_name FROM ops_trace_spans WHERE job_id = %s AND stage_name IN ('race_reclaim_stage', 'race_terminal_stage')",
+                (jid,),
+            ).fetchall()
+            assert leaked == []
+    finally:
+        with db_conn() as conn:
+            conn.execute("DELETE FROM sandbox_tenants WHERE tenant_id = %s", (tid,))
+            conn.commit()
+
+
+def test_provider_token_usage_events_immutable_and_expired_lease_skips_job_mutation():
+    tid = f"usage-ev-{uuid.uuid4().hex[:6]}"
+    jid = main._enqueue_job(
+        tenant_id=tid, raw_text=STRUCTURED_EDI_JSON, preset="structured_fastpath",
+        mode="operated", simulate_upstream_timeout=False,
+    )
+    try:
+        claimed = worker.claim_next_job("usage-ev-worker", target_job_id=jid)
+        assert claimed and int(claimed["fencing_token"]) == 1
+        with db_conn() as conn:
+            conn.execute(
+                "UPDATE verification_jobs SET lease_until = clock_timestamp() - INTERVAL '1 second' WHERE job_id = %s",
+                (jid,),
+            )
+            conn.commit()
+        worker._record_provider_usage(jid, 1, 123, 45)
+        with db_conn() as conn:
+            job_row = conn.execute(
+                "SELECT prompt_tokens, completion_tokens FROM verification_jobs WHERE job_id = %s",
+                (jid,),
+            ).fetchone()
+            ev_row = conn.execute(
+                "SELECT fencing_token, prompt_tokens, completion_tokens, is_demo FROM provider_token_usage_events WHERE job_id = %s",
+                (jid,),
+            ).fetchone()
+        assert job_row["prompt_tokens"] == 0 and job_row["completion_tokens"] == 0
+        assert ev_row == {"fencing_token": 1, "prompt_tokens": 123, "completion_tokens": 45, "is_demo": True}
+    finally:
+        with db_conn() as conn:
+            conn.execute("DELETE FROM provider_token_usage_events WHERE job_id = %s", (jid,))
+            conn.execute("DELETE FROM sandbox_tenants WHERE tenant_id = %s", (tid,))
+            conn.commit()

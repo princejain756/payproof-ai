@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import random
 import uuid
 from types import SimpleNamespace
 
@@ -199,14 +200,20 @@ def test_malformed_edi_non_list_lines_produces_canonical_malformed_verdict(bad_l
 
 
 @pytest.mark.parametrize(
-    "extra_line",
+    "extra_line,expected_status,expected_reason",
     [
-        "Line 2: Unbilled Handling Fee @ INR 1,500.00",
-        "Line 2: Forged Steel Pipe Flange DN50 (SKU-FLANGE-118)",
-        "Subtotal: INR 2,10,600.00 | Extra Processing Fee: INR 1,500.00",
+        ("Line 2: Unbilled Handling Fee @ INR 1,500.00", "BLOCKED", "INSUFFICIENT_EVIDENCE"),
+        ("Line 2: Forged Steel Pipe Flange DN50 (SKU-FLANGE-118)", "BLOCKED", "INSUFFICIENT_EVIDENCE"),
+        ("Subtotal: INR 2,10,600.00 | Extra Processing Fee: INR 1,500.00", "BLOCKED", "INSUFFICIENT_EVIDENCE"),
+        ("Forged Steel Pipe Flange DN50   2   3120.00   6240.00", "BLOCKED", "INSUFFICIENT_EVIDENCE"),
+        ("Installation Service\t1\t1500", "BLOCKED", "INSUFFICIENT_EVIDENCE"),
+        ("Valve Gasket Kit, 4 boxes, 845.00, 3,380.00", "BLOCKED", "INSUFFICIENT_EVIDENCE"),
+        ("Miscellaneous Handling Charge 500", "BLOCKED", "INSUFFICIENT_EVIDENCE"),
+        ("Extra Seal Pack 3 boxes 900", "BLOCKED", "INSUFFICIENT_EVIDENCE"),
+        ("Invoice Date: 2026-12-05\nPayment Terms: Net 30 days\nThank you for your business.", "AUTHORIZED", "VERIFIED_THREE_WAY_MATCH"),
     ],
 )
-def test_freetext_unaccounted_financial_row_fails_closed(extra_line):
+def test_freetext_unaccounted_financial_row_fails_closed(extra_line, expected_status, expected_reason):
     tid = f"freetext-comp-{uuid.uuid4().hex[:8]}"
     seed_mod.ensure_tenant_seeded(tid)
     raw = LEGITIMATE_INVOICE_TEXT + f"\n{extra_line}\n"
@@ -236,9 +243,12 @@ def test_freetext_unaccounted_financial_row_fails_closed(extra_line):
             extraction=extraction,
             commit_entitlement=True,
         )
-        assert verdict.status == "BLOCKED"
-        assert verdict.reason_code == "INSUFFICIENT_EVIDENCE"
-        assert verdict.authorized_amount_minor == 0
+        assert verdict.status == expected_status
+        assert verdict.reason_code == expected_reason
+        if expected_status == "AUTHORIZED":
+            assert verdict.authorized_amount_minor == 24850800
+        else:
+            assert verdict.authorized_amount_minor == 0
     finally:
         with db_conn() as conn:
             conn.execute("DELETE FROM sandbox_tenants WHERE tenant_id = %s", (tid,))
@@ -352,6 +362,27 @@ def test_relational_integrity_and_enrollment_conflicts():
                     "INSERT INTO grn_lines (tenant_id, grn_id, po_id, line_no, sku_id, received_base_units) VALUES (%s, 'GRN-REL-1', 'PO-REL-2', 2, 'SKU-V1', 1)",
                     (tid,),
                 )
+            # P2-04: UPDATE of po_id on po_lines, vendor_id on purchase_orders, or vendor_id on tenant_catalog_skus
+            # creating cross-vendor inconsistencies must also be rejected.
+            with pytest.raises(ForeignKeyViolation), conn.transaction():
+                conn.execute(
+                    "INSERT INTO purchase_orders (tenant_id, po_id, vendor_id) VALUES (%s, 'PO-APEX-1', 'VND-APEX')",
+                    (tid,),
+                )
+                conn.execute(
+                    "UPDATE po_lines SET po_id = 'PO-APEX-1' WHERE tenant_id = %s AND po_id = 'PO-REL-1' AND line_no = 1",
+                    (tid,),
+                )
+            with pytest.raises(ForeignKeyViolation), conn.transaction():
+                conn.execute(
+                    "UPDATE purchase_orders SET vendor_id = 'VND-APEX' WHERE tenant_id = %s AND po_id = 'PO-REL-1'",
+                    (tid,),
+                )
+            with pytest.raises(ForeignKeyViolation), conn.transaction():
+                conn.execute(
+                    "UPDATE tenant_catalog_skus SET vendor_id = 'VND-APEX' WHERE tenant_id = %s AND sku_id = 'SKU-V1'",
+                    (tid,),
+                )
     finally:
         with db_conn() as conn:
             conn.execute("DELETE FROM sandbox_tenants WHERE tenant_id = %s", (tid,))
@@ -416,7 +447,348 @@ async def test_public_ingress_coalescing_body_limit_sse_cap_and_diag_reserved(mo
         )
         assert r_diag_read.status_code == 403
 
-        # 4. SSE concurrency cap returns HTTP 429 cleanly
+        # 4. SSE concurrency cap returns HTTP 429 cleanly; invalid 404/403 SSE leaves _sse_ip_counts clean
+        main_mod._sse_ip_counts.clear()
+        r_sse_404 = await client.get(f"/api/runs/{uuid.uuid4()}/events", headers={"X-Sandbox-Run-Id": "demo-sse"})
+        assert r_sse_404.status_code == 404
+        assert main_mod._sse_ip_counts == {}
         monkeypatch.setattr(main_mod, "_sse_active", main_mod.MAX_CONCURRENT_SSE)
         r_sse = await client.get(f"/api/runs/{uuid.uuid4()}/events", headers={"X-Sandbox-Run-Id": "demo-sse"})
         assert r_sse.status_code == 429
+
+        # 5. /health/ready short TTL cache coalesces DB calls + enforces read rate limit
+        main_mod._health_ready_cache = None
+        ready_db_calls = 0
+        orig_compute = main_mod._compute_health_ready_status
+
+        def counted_ready(wm: str):
+            nonlocal ready_db_calls
+            ready_db_calls += 1
+            return 200, {"db": "ok", "worker_mode": wm, "active_workers": 1, "queue_healthy": True}
+
+        monkeypatch.setenv("HEALTH_READY_CACHE_TTL_SECONDS", "2.0")
+        monkeypatch.setattr(main_mod, "_compute_health_ready_status", counted_ready)
+        try:
+            ready_resps = await asyncio.gather(*[client.get("/health/ready") for _ in range(10)])
+            assert all(r.status_code == 200 for r in ready_resps)
+            assert ready_db_calls == 1
+        finally:
+            monkeypatch.setattr(main_mod, "_compute_health_ready_status", orig_compute)
+            main_mod._health_ready_cache = None
+
+
+@pytest.mark.parametrize("mode", ["operated", "routing_only", "retrieval_only", "reference"])
+def test_non_demo_production_po_conflict_detection_blocks_all_modes(monkeypatch, mode):
+    tid = f"org-po-{uuid.uuid4().hex[:8]}"
+    seed_mod.provision_production_tenant(tid)
+    vendors = [{
+        "vendor_id": "VND-ACME",
+        "legal_name": "Acme Turbines Ltd.",
+        "verified_bank_account": "112233445566",
+        "verified_ifsc": "HDFC0001428",
+        "verified_bank_label": "HDFC Bank ••5566",
+        "gstin": "27AABCS1429B1Z5",
+    }]
+    skus = [{
+        "sku_id": "SKU-TURB-1",
+        "vendor_id": "VND-ACME",
+        "name": "Industrial Brass Valve 2-inch",
+        "aliases": ["Brass Valve"],
+        "base_unit": "case",
+        "pack_conversions": {"case": "1"},
+        "contract_unit_price_minor": 100000,
+    }]
+    pos = [
+        {"po_id": "ORD-2026-ACME-01", "vendor_id": "VND-ACME", "currency": "INR", "status": "OPEN"},
+        {"po_id": "PUR/26/9902", "vendor_id": "VND-ACME", "currency": "INR", "status": "OPEN"},
+    ]
+    po_lines = [
+        {"po_id": "ORD-2026-ACME-01", "line_no": 1, "sku_id": "SKU-TURB-1", "ordered_base_units": 5, "unit_price_minor": 100000},
+        {"po_id": "PUR/26/9902", "line_no": 1, "sku_id": "SKU-TURB-1", "ordered_base_units": 5, "unit_price_minor": 100000},
+    ]
+    grns = [
+        {"grn_id": "GRN-ACME-1", "po_id": "ORD-2026-ACME-01", "dock_officer": "K. Nair"},
+        {"grn_id": "GRN-ACME-2", "po_id": "PUR/26/9902", "dock_officer": "K. Nair"},
+    ]
+    glines = [
+        {"grn_id": "GRN-ACME-1", "po_id": "ORD-2026-ACME-01", "line_no": 1, "sku_id": "SKU-TURB-1", "received_base_units": 5},
+        {"grn_id": "GRN-ACME-2", "po_id": "PUR/26/9902", "line_no": 1, "sku_id": "SKU-TURB-1", "received_base_units": 5},
+    ]
+    seed_mod.enroll_production_reference_data(
+        tid, catalog_skus=skus, vendors=vendors, purchase_orders=pos,
+        po_lines=po_lines, goods_receipts=grns, grn_lines=glines,
+    )
+
+    clean_raw = (
+        "TAX INVOICE #INV-ORG-PO-1\n"
+        "From: Acme Turbines Ltd. (GSTIN: 27AABCS1429B1Z5)\n"
+        "Purchase Order Reference: ORD-2026-ACME-01\n"
+        "Line 1: 2 cases Industrial Brass Valve 2-inch (SKU-TURB-1) @ INR 1,000.00 per case\n"
+        "Line Subtotal: INR 2,000.00\n"
+        "CGST + SGST (18%): INR 360.00\n"
+        "Grand Total Due: INR 2,360.00\n"
+        "Remit to: 112233445566 IFSC: HDFC0001428\n"
+    )
+    conflict_raw = clean_raw.replace(
+        "Purchase Order Reference: ORD-2026-ACME-01",
+        "Purchase Order Reference: ORD-2026-ACME-01\nSecondary Ref PUR/26/9902",
+    ).replace("INV-ORG-PO-1", "INV-ORG-PO-2")
+
+    async def fake_extract(tenant_id, payload_sha256, scrub, **kwargs):
+        is_conflict = "INV-ORG-PO-2" in scrub.raw_text
+        return ext_mod.ExtractionOutput(
+            parsed_format="unstructured_text",
+            data={
+                "vendor_name": "Acme Turbines Ltd.",
+                "invoice_no": "INV-ORG-PO-2" if is_conflict else "INV-ORG-PO-1",
+                "po_number": "ORD-2026-ACME-01",
+                "currency": "INR",
+                "lines": [{"sku_id": "SKU-TURB-1", "billed_qty": "2", "billed_unit": "case", "unit_price_minor": 100000}],
+                "subtotal_minor": 200000, "tax_minor": 36000, "total_minor": 236000,
+                "remittance_account_ref": "[ACCT_TOKEN_1]", "remittance_ifsc_ref": "[IFSC_TOKEN_1]",
+                "evidence_spans": [{"field": "line_item", "quote": "SKU-TURB-1"}],
+            },
+            candidate_sku_count=1,
+            retrieval_engine="mock",
+        )
+
+    monkeypatch.setattr(worker, "extract_invoice", fake_extract)
+    try:
+        jid_ok = main_mod._enqueue_job(
+            tenant_id=tid, raw_text=clean_raw, preset="custom", mode=mode,
+            simulate_upstream_timeout=False, allow_cache=False,
+        )
+        res_ok = asyncio.run(worker.execute_claimed_job(worker.claim_next_job("org-po-w", target_job_id=jid_ok), defer_otlp=True))
+        assert res_ok["status"] == "AUTHORIZED"
+
+        jid_bad = main_mod._enqueue_job(
+            tenant_id=tid, raw_text=conflict_raw, preset="custom", mode=mode,
+            simulate_upstream_timeout=False, allow_cache=False,
+        )
+        res_bad = asyncio.run(worker.execute_claimed_job(worker.claim_next_job("org-po-w2", target_job_id=jid_bad), defer_otlp=True))
+        assert res_bad["status"] == "BLOCKED"
+        assert res_bad["verdict"]["reason_code"] == "CONFLICTING_PO_REFERENCES"
+        assert res_bad["verdict"]["authorized_amount_minor"] == 0
+    finally:
+        # Clean up test tenant cleanly if no immutable authorization was committed (or delete inside isolated schema/test DB)
+        with db_conn() as conn:
+            has_auth = conn.execute(
+                "SELECT 1 FROM payment_authorizations WHERE tenant_id = %s LIMIT 1", (tid,)
+            ).fetchone()
+            if not has_auth:
+                conn.execute("DELETE FROM verification_jobs WHERE tenant_id = %s", (tid,))
+                conn.execute("DELETE FROM sandbox_tenants WHERE tenant_id = %s", (tid,))
+                conn.commit()
+
+
+@pytest.mark.parametrize(
+    "bank_line",
+    [
+        "IFSC Code: icic0009182",
+        "IFSC Code: Icic0009182",
+        "Bank IFSC: icic-0009182",
+        "Bank IFSC: ICIC 000 9182",
+        "Remit to IBAN: de89370400440532013000",
+        "Beneficiary IBAN: DE89 3704 0044 0532 0130 00",
+        "Beneficiary Account: 8821-0455-9182",
+        "Remit Account: 8821 0455 9182",
+    ],
+)
+def test_lowercase_and_separated_bank_ids_blocked_when_extractor_omits_them(bank_line):
+    from payproof.telemetry.otlp import sanitize_value
+
+    raw = LEGITIMATE_INVOICE_TEXT.replace(
+        "Beneficiary Account: 409281734201\nIFSC Code: HDFC0001428 (HDFC Bank)",
+        f"Beneficiary Account: 409281734201\nIFSC Code: HDFC0001428\n{bank_line}",
+    )
+    sanitized = sanitize_value(bank_line)
+    assert "icic" not in sanitized.lower()
+    assert "de89" not in sanitized.lower()
+    assert "8821" not in sanitized
+
+    tid = f"bank-norm-{uuid.uuid4().hex[:8]}"
+    seed_mod.ensure_tenant_seeded(tid)
+    jid = main_mod._enqueue_job(
+        tenant_id=tid, raw_text=raw, preset="custom", mode="operated", simulate_upstream_timeout=False
+    )
+    try:
+        claimed = worker.claim_next_job("bank-norm-w", target_job_id=jid)
+        verdict = evaluate_and_commit(
+            job_id=jid,
+            tenant_id=tid,
+            fencing_token=int(claimed["fencing_token"]),
+            scrub=scrub_pii(raw),
+            extraction={
+                "vendor_name": "Sharma Industrial Supplies Pvt. Ltd.",
+                "invoice_no": "INV-2026-8841",
+                "po_number": "PO-7782",
+                "currency": "INR",
+                "lines": [{"sku_id": "SKU-VALVE-204", "billed_qty": "2", "billed_unit": "pallet", "unit_price_minor": 438750}],
+                "subtotal_minor": 21060000, "tax_minor": 3790800, "total_minor": 24850800,
+                "remittance_account_ref": None,
+                "remittance_ifsc_ref": None,
+                "evidence_spans": [{"field": "line_item", "quote": "SKU-VALVE-204"}],
+            },
+        )
+        assert verdict.status == "BLOCKED"
+        assert verdict.reason_code == "UNREGISTERED_BANK_ACCOUNT"
+        assert verdict.authorized_amount_minor == 0
+    finally:
+        with db_conn() as conn:
+            conn.execute("DELETE FROM sandbox_tenants WHERE tenant_id = %s", (tid,))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["reference", "retrieval_only"])
+async def test_escaped_edi_pii_never_reaches_inference_request_payload(monkeypatch, mode):
+    doc = json.loads(STRUCTURED_EDI_JSON)
+    doc["vendor_gstin"] = "27AABCS1429B1Z5"
+    doc["lines"][0]["description"] = "Industrial Brass Valve 2-inch contact billing@sharmaindustrial.in"
+    raw = json.dumps(doc, indent=2)
+    raw = (
+        raw.replace("409281734201", "\\u003409281734201")
+        .replace("HDFC0001428", "\\u0048\\u0044FC0001428")
+        .replace("27AABCS1429B1Z5", "\\u00327AABCS1429B1Z5")
+        .replace("billing@sharmaindustrial.in", "\\u0062illing@sharmaindustrial.in")
+    )
+    scrub = scrub_pii(raw)
+    assert scrub.edi_tokenized is True
+
+    captured_prompts: list[str] = []
+
+    def handler(request):
+        body = json.loads(request.content)
+        captured_prompts.append(body["messages"][1]["content"])
+        return httpx.Response(200, json={
+            "id": "escaped-pii-req",
+            "usage": {"prompt_tokens": 20, "completion_tokens": 5},
+            "choices": [{"message": {"content": json.dumps({
+                "vendor_name": "Sharma Industrial Supplies Pvt. Ltd.",
+                "invoice_no": "INV-2026-9104",
+                "po_number": "PO-7790",
+                "currency": "INR",
+                "lines": [{"sku_id": "SKU-VALVE-204", "billed_qty": "2", "billed_unit": "pallet", "unit_price_minor": 438750}],
+                "subtotal_minor": 21060000, "tax_minor": 3790800, "total_minor": 24850800,
+                "remittance_account_ref": "[ACCT_TOKEN_1]",
+                "remittance_ifsc_ref": "[IFSC_TOKEN_1]",
+                "evidence_spans": [{"field": "line_item", "quote": "SKU-VALVE-204"}],
+            })}}],
+        })
+
+    factory = lambda **kwargs: httpx.AsyncClient(transport=httpx.MockTransport(handler), **kwargs)
+    monkeypatch.setenv("OPENAI_API_KEY", "test-provider")
+    monkeypatch.setenv("OPENAI_MODEL", "test-model")
+    monkeypatch.setattr(ext_mod, "httpx", SimpleNamespace(AsyncClient=factory, HTTPError=httpx.HTTPError, Response=httpx.Response))
+
+    tid = f"esc-edi-prompt-{uuid.uuid4().hex[:6]}"
+    seed_mod.ensure_tenant_seeded(tid)
+    try:
+        out = await ext_mod.extract_invoice(
+            tenant_id=tid, payload_sha256="a" * 64, scrub=scrub, mode=mode, allow_cache=False
+        )
+        assert len(captured_prompts) == 1
+        sent = captured_prompts[0]
+        for leaked in ("409281734201", "\\u003409281734201", "HDFC0001428", "\\u0048\\u0044FC0001428", "27AABCS1429B1Z5", "\\u00327AABCS1429B1Z5", "billing@sharmaindustrial.in", "\\u0062illing@sharmaindustrial.in"):
+            assert leaked not in sent
+        assert "[ACCT_TOKEN_1]" in sent and "[IFSC_TOKEN_1]" in sent and "[GSTIN_TOKEN_1]" in sent and "[EMAIL_TOKEN_1]" in sent
+        assert out.data is not None
+        assert scrub.resolve_token("[ACCT_TOKEN_1]") == "409281734201"
+        assert scrub.resolve_token("[IFSC_TOKEN_1]") == "HDFC0001428"
+        span = scrub.map_quote_to_raw_span("billing@sharmaindustrial.in")
+        assert span is not None and raw[span[0]:span[1]] == "\\u0062illing@sharmaindustrial.in"
+    finally:
+        with db_conn() as conn:
+            conn.execute("DELETE FROM sandbox_tenants WHERE tenant_id = %s", (tid,))
+
+
+def test_generative_seeded_bank_unicode_and_tabular_properties():
+    rng = random.Random(20261205)
+
+    # Property 1 (30 randomized trials): case/separator bank ID mutations always detected & canonically normalized
+    for idx in range(30):
+        prefix = "".join(c.lower() if rng.random() < 0.5 else c.upper() for c in "ICIC")
+        suffix = "".join(rng.choice("0123456789abcdefABCDEF") for _ in range(6))
+        sep = rng.choice(["", "-", " "])
+        ifsc_mut = f"{prefix}{sep}0{sep}{suffix}"
+        acct_digits = "".join(rng.choice("123456789") for _ in range(12))
+        acct_mut = rng.choice([acct_digits, f"{acct_digits[:4]}-{acct_digits[4:8]}-{acct_digits[8:]}", f"{acct_digits[:4]} {acct_digits[4:8]} {acct_digits[8:]}"])
+        sample = (
+            f"TAX INVOICE #INV-GEN-{idx}\n"
+            f"Beneficiary Account: {acct_mut}\n"
+            f"IFSC Code: {ifsc_mut}\n"
+        )
+        scrub = scrub_pii(sample)
+        assert acct_digits in scrub.detected_accounts
+        assert f"ICIC0{suffix.upper()}" in scrub.detected_ifscs
+        assert acct_mut not in scrub.tokenized_text
+        assert ifsc_mut not in scrub.tokenized_text
+
+    # Property 2 (30 randomized trials): random partial \uXXXX escapes in EDI PII leave zero leaks and valid JSON
+    for idx in range(30):
+        doc = json.loads(STRUCTURED_EDI_JSON)
+        acct = "88" + "".join(rng.choice("0123456789") for _ in range(10))
+        ifsc = "AXIS0" + "".join(rng.choice("0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ") for _ in range(6))
+        doc["remittance_account"] = acct
+        doc["remittance_ifsc"] = ifsc
+        raw_json = json.dumps(doc, indent=2)
+        esc_acct = f"\\u{ord(acct[0]):04x}\\u{ord(acct[1]):04x}{acct[2:]}"
+        esc_ifsc = f"\\u{ord(ifsc[0]):04x}\\u{ord(ifsc[1]):04x}{ifsc[2:]}"
+        raw_json = raw_json.replace(acct, esc_acct).replace(ifsc, esc_ifsc)
+        scrub = scrub_pii(raw_json)
+        assert json.loads(scrub.tokenized_text)["schema"] == "payproof.edi.invoice.v1"
+        assert acct not in scrub.tokenized_text and esc_acct not in scrub.tokenized_text
+        assert ifsc not in scrub.tokenized_text and esc_ifsc not in scrub.tokenized_text
+        assert acct in scrub.detected_accounts and ifsc in scrub.detected_ifscs
+        mapped = scrub.map_quote_to_raw_span(acct)
+        assert mapped is not None and raw_json[mapped[0]:mapped[1]] == esc_acct
+
+    # Property 3 (30 randomized trials): bare tabular numeric rows always classify as suspicious unaccounted rows
+    from payproof.verification.kernel import _classify_freetext_row
+
+    for idx in range(30):
+        desc = rng.choice(["Custom Valve Adapter", "Site Installation", "Urgent Freight", "Aux Gasket Kit"])
+        qty = rng.randint(1, 20)
+        rate = rng.randint(100, 9000)
+        sep = rng.choice(["   ", "\t", ", "])
+        row = f"{desc}{sep}{qty}{sep}{rate}.00{sep}{qty * rate}.00"
+        _, suspicious = _classify_freetext_row(row, is_matched_item=False)
+        assert suspicious is True
+
+    # Property 4 (20 randomized tolerance/minor-unit EDI perturbations): authorize iff within tolerance and consistent
+    tid = f"prop-tol-{uuid.uuid4().hex[:6]}"
+    seed_mod.ensure_tenant_seeded(tid)
+    try:
+        for idx in range(20):
+            base_doc = json.loads(STRUCTURED_EDI_JSON)
+            inv_id = f"INV-GENTOL-{idx}-{uuid.uuid4().hex[:4]}"
+            base_doc["invoice_no"] = inv_id
+            delta_minor = rng.choice([0, 100, 2193, 2194, -438750, 5000])
+            unit_price = 438750 + delta_minor
+            sub = 48 * unit_price
+            tax = round(sub * 1800 / 10000)
+            tot = sub + tax
+            base_doc["lines"][0]["unit_price_minor"] = unit_price
+            base_doc["subtotal_minor"] = sub
+            base_doc["tax_minor"] = tax
+            base_doc["total_minor"] = tot
+            raw = json.dumps(base_doc)
+            # Clear paid_base_units between trials in same demo tenant using fresh PO? Use evaluate_and_commit commit_entitlement=False for pure policy property
+            scrub = scrub_pii(raw)
+            verdict = evaluate_and_commit(
+                job_id=str(uuid.uuid4()),
+                tenant_id=tid,
+                fencing_token=1,
+                scrub=scrub,
+                extraction=ext_mod.try_parse_structured_edi(raw, scrub),
+                commit_entitlement=False,
+            )
+            max_allowed = 438750 + round(438750 * 50 / 10000)  # 438750 + 2194 = 440944
+            if 0 < unit_price <= max_allowed:
+                assert verdict.status == "AUTHORIZED"
+                assert verdict.authorized_amount_minor == tot
+            else:
+                assert verdict.status == "BLOCKED"
+                assert verdict.authorized_amount_minor == 0
+    finally:
+        with db_conn() as conn:
+            conn.execute("DELETE FROM sandbox_tenants WHERE tenant_id = %s", (tid,))

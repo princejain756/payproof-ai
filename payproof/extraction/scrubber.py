@@ -1,12 +1,16 @@
 """Deterministic PII pre-scrubber and independent bank-reference extractor."""
 
+import json
 import re
 from dataclasses import dataclass, field
 
 
-_IFSC_RE = re.compile(r"\b([A-Z]{4}0[A-Z0-9]{6})\b")
-_IBAN_RE = re.compile(r"\b([A-Z]{2}\d{2}[A-Z0-9]{10,26})\b")
+_IFSC_RE = re.compile(r"\b([A-Z]{4}0[A-Z0-9]{6})\b", re.I)
+_IFSC_SEP_RE = re.compile(r"\b([A-Z]{4}[\s-]0(?:[\s-]?[A-Z0-9]){6})\b", re.I)
+_IBAN_RE = re.compile(r"\b([A-Z]{2}\d{2}[A-Z0-9]{10,26})\b", re.I)
+_IBAN_SEP_RE = re.compile(r"\b([A-Z]{2}\d{2}(?:[\s-][A-Z0-9]{2,4}){3,7}(?:[\s-][A-Z0-9]{1,4})?)\b", re.I)
 _ACCT_RE = re.compile(r"\b(\d{9,18})\b")
+_ACCT_SEP_RE = re.compile(r"\b(\d{2,6}(?:[\s-]\d{2,6}){1,5})\b")
 _NON_BANK_ID_PREFIX_RE = re.compile(
     r"(?:invoice|inv|po|purchase\s+order|grn|order|ref(?:erence)?|challan|waybill|tel|phone|mobile|mob|call|contact|fax|gstin|pan)\s*"
     r"(?:no\.?|number|id|#)?\s*[:#\-]?\s*(?:\+\d{1,3}[-\s]?)?$",
@@ -39,7 +43,45 @@ _BANK_LINE_CONTEXT_RE = re.compile(
 _EMAIL_RE = re.compile(r"\b([A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,})\b")
 _PHONE_RE = re.compile(r"(?<!\d)(\+91[-\s]?\d{10}|\b[6-9]\d{9}\b)")
 _GSTIN_RE = re.compile(r"\b(\d{2}[A-Z]{5}\d{4}[A-Z][1-9A-Z]Z[0-9A-Z])\b", re.I)
-_PO_RE = re.compile(r"\b(PO-\d{3,8})\b", re.I)
+_PO_RE = re.compile(r"(?<![A-Z0-9/_-])(PO-(?=[A-Z0-9/_-]*\d)[A-Z0-9/_-]{0,30}[A-Z0-9])(?![\w/-])", re.I)
+_LABELED_PO_DELIM_RE = re.compile(
+    r"\b(?:purchase\s+order|p\.?\s*o\.?)(?:\s+(?:ref(?:erence)?|no\.?|number|id))?\s*[:#]\s*"
+    r"([A-Z0-9](?:[A-Z0-9/_-]{0,30}[A-Z0-9])?)\b",
+    re.I,
+)
+_LABELED_PO_KEYWORD_RE = re.compile(
+    r"\b(?:purchase\s+order|p\.?\s*o\.?)\s+(?:ref(?:erence)?|no\.?|number|id|#)\s*[:#\-]?\s*"
+    r"((?=[A-Z0-9/_-]*\d)[A-Z0-9](?:[A-Z0-9/_-]{0,30}[A-Z0-9])?)\b",
+    re.I,
+)
+_PO_STOP_WORDS = frozenset({"NA", "N/A", "NONE", "NULL", "MISSING", "TBD", "PENDING", "REF", "REFERENCE"})
+
+
+def normalize_bank_ref(val: str | None) -> str:
+    """Normalize IFSC, IBAN, or bank account strings by stripping separators and uppercasing."""
+    return re.sub(r"[\s-]+", "", (val or "").strip()).upper()
+
+
+def extract_po_references(text: str) -> list[str]:
+    """Extract canonical uppercase PO references across PO-* and labeled purchase order formats."""
+    found: list[str] = []
+    for m in _PO_RE.finditer(text):
+        tok = m.group(1).strip().upper()
+        if tok and tok not in found:
+            found.append(tok)
+    for pat, require_digit in ((_LABELED_PO_DELIM_RE, False), (_LABELED_PO_KEYWORD_RE, True)):
+        for m in pat.finditer(text):
+            tok = m.group(1).strip().upper()
+            if not tok or tok in _PO_STOP_WORDS:
+                continue
+            has_digit = any(c.isdigit() for c in tok)
+            if require_digit and not has_digit:
+                continue
+            if not has_digit and not any(sep in tok for sep in "-/_"):
+                continue
+            if tok not in found:
+                found.append(tok)
+    return found
 _PAYABLE_TOTAL_RE = re.compile(
     r"(?:^|[\n|;]|\.\s+)\s*(?:"
     r"(?:Grand|Net|Invoice|Final)\s+(?:Total|Amount|Payable)(?:\s+(?:Due|Payable|Owed|Outstanding|Remaining))?"
@@ -147,6 +189,9 @@ class ScrubResult:
     detected_po_refs: list[str] = field(default_factory=list)
     detected_totals_minor: list[int] = field(default_factory=list)
     token_to_raw: dict[str, str] = field(default_factory=dict)
+    token_to_raw_literal: dict[str, str] = field(default_factory=dict)
+    decoded_to_raw_spans: dict[str, list[tuple[int, int, str]]] = field(default_factory=dict)
+    edi_tokenized: bool = False
     detected_gstins: list[str] = field(default_factory=list)
 
     def resolve_token(self, token_or_val: str | None) -> str | None:
@@ -161,31 +206,293 @@ class ScrubResult:
         """Map a verbatim quote from tokenized_text back to exact [start, end] offsets in raw_text."""
         if not quote:
             return None
-        # Exact match directly in raw_text first
         idx = self.raw_text.find(quote, start_at)
         if idx >= 0:
             return (idx, idx + len(quote), quote)
-        # Re-hydrate tokens inside quote back to raw values
+        restored_lit = quote
         restored = quote
         for tok, raw in self.token_to_raw.items():
+            lit = self.token_to_raw_literal.get(tok, raw)
+            restored_lit = restored_lit.replace(tok, lit)
             restored = restored.replace(tok, raw)
+        idx_lit = self.raw_text.find(restored_lit, start_at)
+        if idx_lit >= 0:
+            return (idx_lit, idx_lit + len(restored_lit), restored_lit)
         idx2 = self.raw_text.find(restored, start_at)
         if idx2 >= 0:
             return (idx2, idx2 + len(restored), restored)
+        for target in (quote, restored):
+            for decoded_str, occs in self.decoded_to_raw_spans.items():
+                d_idx = decoded_str.find(target)
+                while d_idx >= 0:
+                    for inner_start, _, raw_inner in occs:
+                        _, char_spans = _decode_json_string_with_offsets(raw_inner, inner_start)
+                        if d_idx + len(target) <= len(char_spans) and target:
+                            raw_s = char_spans[d_idx][0]
+                            raw_e = char_spans[d_idx + len(target) - 1][1]
+                            if raw_s >= start_at:
+                                return (raw_s, raw_e, self.raw_text[raw_s:raw_e])
+                    d_idx = decoded_str.find(target, d_idx + 1)
         return None
+
+
+def _line_bounds_and_prefix(text: str, start: int, end: int) -> tuple[str, str]:
+    line_start = text.rfind("\n", 0, start) + 1
+    line_end = text.find("\n", end)
+    if line_end == -1:
+        line_end = len(text)
+    return text[line_start:start], text[line_start:line_end]
 
 
 def _is_non_bank_identifier(raw_text: str, start: int, end: int, digits: str) -> bool:
     """Reject labeled document IDs, country-coded phone numbers, and unlabelled 9-digit numbers from bank tokens."""
-    line_start = raw_text.rfind("\n", 0, start) + 1
-    line_end = raw_text.find("\n", end)
-    if line_end == -1:
-        line_end = len(raw_text)
-    prefix = raw_text[line_start:start]
+    prefix, line_text = _line_bounds_and_prefix(raw_text, start, end)
     if _NON_BANK_ID_PREFIX_RE.search(prefix) or re.search(r"\+\d{1,3}[-\s]?$", raw_text[max(0, start - 6):start]):
         return True
-    line_text = raw_text[line_start:line_end]
     return len(digits) == 9 and not _BANK_LINE_CONTEXT_RE.search(line_text)
+
+
+_SIMPLE_JSON_ESCAPES = {'"': '"', "\\": "\\", "/": "/", "b": "\b", "f": "\f", "n": "\n", "r": "\r", "t": "\t"}
+
+
+def _decode_json_string_with_offsets(raw_inner: str, base_offset: int) -> tuple[str, list[tuple[int, int]]]:
+    """Decode RFC 8259 string contents while mapping each decoded char index back to exact raw offsets."""
+    chars: list[str] = []
+    spans: list[tuple[int, int]] = []
+    i = 0
+    n = len(raw_inner)
+    while i < n:
+        ch = raw_inner[i]
+        if ch != "\\":
+            chars.append(ch)
+            spans.append((base_offset + i, base_offset + i + 1))
+            i += 1
+            continue
+        if i + 1 >= n:
+            chars.append(ch)
+            spans.append((base_offset + i, base_offset + i + 1))
+            i += 1
+            continue
+        esc = raw_inner[i + 1]
+        if esc in _SIMPLE_JSON_ESCAPES:
+            chars.append(_SIMPLE_JSON_ESCAPES[esc])
+            spans.append((base_offset + i, base_offset + i + 2))
+            i += 2
+            continue
+        if esc == "u" and i + 6 <= n:
+            hex1 = raw_inner[i + 2:i + 6]
+            try:
+                cu1 = int(hex1, 16)
+            except ValueError:
+                chars.append(ch)
+                spans.append((base_offset + i, base_offset + i + 1))
+                i += 1
+                continue
+            if (
+                0xD800 <= cu1 <= 0xDBFF
+                and i + 12 <= n
+                and raw_inner[i + 6:i + 8] == "\\u"
+            ):
+                try:
+                    cu2 = int(raw_inner[i + 8:i + 12], 16)
+                except ValueError:
+                    cu2 = -1
+                if 0xDC00 <= cu2 <= 0xDFFF:
+                    cp = 0x10000 + ((cu1 - 0xD800) << 10) + (cu2 - 0xDC00)
+                    chars.append(chr(cp))
+                    spans.append((base_offset + i, base_offset + i + 12))
+                    i += 12
+                    continue
+            if 0xD800 <= cu1 <= 0xDFFF:
+                for offset in range(6):
+                    chars.append(raw_inner[i + offset])
+                    spans.append((base_offset + i + offset, base_offset + i + offset + 1))
+                i += 6
+                continue
+            chars.append(chr(cu1))
+            spans.append((base_offset + i, base_offset + i + 6))
+            i += 6
+            continue
+        chars.append(ch)
+        spans.append((base_offset + i, base_offset + i + 1))
+        i += 1
+    return "".join(chars), spans
+
+
+def _parse_edi_json_no_dups(raw_text: str) -> dict | None:
+    if not raw_text.lstrip().startswith("{"):
+        return None
+
+    def _no_dups(pairs: list[tuple[str, object]]) -> dict:
+        obj: dict = {}
+        for k, v in pairs:
+            if k in obj:
+                raise ValueError("duplicate key")
+            obj[k] = v
+        return obj
+
+    try:
+        parsed = json.loads(raw_text, object_pairs_hook=_no_dups)
+    except (ValueError, RecursionError):
+        return None
+    if isinstance(parsed, dict) and parsed.get("schema") == "payproof.edi.invoice.v1":
+        return parsed
+    return None
+
+
+def _iter_edi_json_string_values(raw_text: str) -> list[tuple[str | None, int, int, str]]:
+    """Scan RFC 8259 JSON text and yield (enclosing_key_or_none, inner_start, inner_end, raw_inner) for string values."""
+    out: list[tuple[str | None, int, int, str]] = []
+    n = len(raw_text)
+    i = 0
+    stack: list[list[object]] = []  # [container_kind ('{' | '['), active_key, expecting_value]
+    while i < n:
+        ch = raw_text[i]
+        if ch in " \t\r\n":
+            i += 1
+            continue
+        if ch == "{":
+            stack.append(["{", None, False])
+            i += 1
+            continue
+        if ch == "}":
+            if stack:
+                stack.pop()
+            if stack and stack[-1][0] == "{":
+                stack[-1][1] = None
+                stack[-1][2] = False
+            i += 1
+            continue
+        if ch == "[":
+            cur_key = stack[-1][1] if stack and stack[-1][0] == "{" and stack[-1][2] else None
+            stack.append(["[", cur_key, True])
+            i += 1
+            continue
+        if ch == "]":
+            if stack:
+                stack.pop()
+            if stack and stack[-1][0] == "{":
+                stack[-1][1] = None
+                stack[-1][2] = False
+            i += 1
+            continue
+        if ch == ":":
+            if stack and stack[-1][0] == "{":
+                stack[-1][2] = True
+            i += 1
+            continue
+        if ch == ",":
+            if stack:
+                if stack[-1][0] == "{":
+                    stack[-1][1] = None
+                    stack[-1][2] = False
+                elif stack[-1][0] == "[":
+                    stack[-1][2] = True
+            i += 1
+            continue
+        if ch == '"':
+            q_start = i
+            i += 1
+            while i < n:
+                if raw_text[i] == "\\":
+                    i += 2
+                    continue
+                if raw_text[i] == '"':
+                    break
+                i += 1
+            if i >= n:
+                break
+            inner_start = q_start + 1
+            inner_end = i
+            raw_inner = raw_text[inner_start:inner_end]
+            i += 1
+            look = i
+            while look < n and raw_text[look] in " \t\r\n":
+                look += 1
+            if look < n and raw_text[look] == ":" and stack and stack[-1][0] == "{":
+                try:
+                    decoded_key = json.loads(raw_text[q_start:inner_end + 1])
+                except ValueError:
+                    decoded_key = raw_inner
+                stack[-1][1] = str(decoded_key)
+                stack[-1][2] = False
+            else:
+                key_name = stack[-1][1] if stack else None
+                out.append((str(key_name) if isinstance(key_name, str) else None, inner_start, inner_end, raw_inner))
+                if stack and stack[-1][0] == "{":
+                    stack[-1][1] = None
+                    stack[-1][2] = False
+            continue
+        i += 1
+    return out
+
+
+def _collect_pii_and_directive_spans(
+    text: str, *, force_bank_context: bool = False
+) -> tuple[list[tuple[int, int, str, str, str]], list[tuple[int, int, str, str, str]]]:
+    """Return (pii_candidates, directive_candidates) with tuples (start, end, kind, raw_val, canonical_val)."""
+    pii_candidates: list[tuple[int, int, str, str, str]] = []
+    for kind, pattern in (
+        ("GSTIN", _GSTIN_RE),
+        ("IFSC", _IFSC_RE),
+        ("IFSC_SEP", _IFSC_SEP_RE),
+        ("IBAN", _IBAN_RE),
+        ("IBAN_SEP", _IBAN_SEP_RE),
+        ("EMAIL", _EMAIL_RE),
+        ("PHONE", _PHONE_RE),
+        ("ACCT", _ACCT_RE),
+        ("ACCT_SEP", _ACCT_SEP_RE),
+    ):
+        for m in pattern.finditer(text):
+            s, e, val = m.start(1), m.end(1), m.group(1)
+            prefix, line_text = _line_bounds_and_prefix(text, s, e)
+            has_bank_ctx = force_bank_context or bool(_BANK_LINE_CONTEXT_RE.search(line_text))
+            if kind == "IFSC_SEP":
+                if not has_bank_ctx:
+                    continue
+                norm = normalize_bank_ref(val)
+                if not _IFSC_RE.fullmatch(norm):
+                    continue
+                pii_candidates.append((s, e, "IFSC", val, norm))
+                continue
+            if kind in ("IBAN", "IBAN_SEP"):
+                norm = normalize_bank_ref(val)
+                if not (14 <= len(norm) <= 34):
+                    continue
+                if _NON_BANK_ID_PREFIX_RE.search(prefix) and not has_bank_ctx:
+                    continue
+                digit_count = sum(c.isdigit() for c in norm)
+                if kind == "IBAN_SEP" and not (has_bank_ctx or digit_count >= 8):
+                    continue
+                if kind == "IBAN" and not (has_bank_ctx or digit_count >= 8):
+                    continue
+                pii_candidates.append((s, e, "IBAN", val, norm))
+                continue
+            if kind == "ACCT":
+                if not force_bank_context and _is_non_bank_identifier(text, s, e, val):
+                    continue
+                pii_candidates.append((s, e, "ACCT", val, normalize_bank_ref(val)))
+                continue
+            if kind == "ACCT_SEP":
+                if not has_bank_ctx:
+                    continue
+                digits = normalize_bank_ref(val)
+                if not (9 <= len(digits) <= 18):
+                    continue
+                if _is_non_bank_identifier(text, s, e, digits) or re.search(r"\+\d{1,3}[-\s]?$", text[max(0, s - 6):s]):
+                    continue
+                pii_candidates.append((s, e, "ACCT", val, digits))
+                continue
+            canonical = val.upper() if kind in ("IFSC", "GSTIN") else val
+            pii_candidates.append((s, e, kind, val, canonical))
+
+    directive_candidates: list[tuple[int, int, str, str, str]] = []
+    for pat in _DIRECTIVE_PATTERNS:
+        for m in pat.finditer(text):
+            val = m.group(0).strip()
+            if val:
+                directive_candidates.append((m.start(), m.end(), "DIRECTIVE", m.group(0), m.group(0)))
+    return pii_candidates, directive_candidates
 
 
 _CURRENCY_SYMBOL_MAP = {
@@ -255,55 +562,72 @@ def extract_labeled_totals_minor(raw_text: str) -> list[int]:
 
 
 def scrub_pii(raw_text: str) -> ScrubResult:
-    """Replace sensitive financial/PII sequences and prompt directives pre-LLM."""
-    pii_candidates: list[tuple[int, int, str, str]] = []
-    for kind, pattern in (
-        ("GSTIN", _GSTIN_RE),
-        ("IFSC", _IFSC_RE),
-        ("IBAN", _IBAN_RE),
-        ("EMAIL", _EMAIL_RE),
-        ("PHONE", _PHONE_RE),
-        ("ACCT", _ACCT_RE),
-    ):
-        for m in pattern.finditer(raw_text):
-            if kind == "ACCT" and _is_non_bank_identifier(raw_text, m.start(1), m.end(1), m.group(1)):
+    """Replace sensitive financial/PII sequences and prompt directives pre-LLM (JSON-aware for valid EDI)."""
+    edi_obj = _parse_edi_json_no_dups(raw_text)
+    decoded_to_raw_spans: dict[str, list[tuple[int, int, str]]] = {}
+    edi_tokenized = False
+    pii_candidates: list[tuple[int, int, str, str, str]] = []
+    directive_candidates: list[tuple[int, int, str, str, str]] = []
+    po_scan_chunks: list[str] = [raw_text]
+
+    if edi_obj is not None:
+        edi_tokenized = True
+        for key_name, inner_start, inner_end, raw_inner in _iter_edi_json_string_values(raw_text):
+            decoded_str, char_spans = _decode_json_string_with_offsets(raw_inner, inner_start)
+            decoded_to_raw_spans.setdefault(decoded_str, []).append((inner_start, inner_end, raw_inner))
+            po_scan_chunks.append(decoded_str)
+            stripped = decoded_str.strip()
+            if key_name == "remittance_account" and stripped:
+                pii_candidates.append((inner_start, inner_end, "ACCT", raw_inner, normalize_bank_ref(stripped)))
                 continue
-            pii_candidates.append((m.start(1), m.end(1), kind, m.group(1)))
+            if key_name == "remittance_ifsc" and stripped:
+                pii_candidates.append((inner_start, inner_end, "IFSC", raw_inner, normalize_bank_ref(stripped)))
+                continue
+            if key_name in ("vendor_gstin", "gstin", "buyer_gstin") and _GSTIN_RE.search(stripped):
+                pii_candidates.append((inner_start, inner_end, "GSTIN", raw_inner, stripped.upper()))
+                continue
+            if not char_spans:
+                continue
+            sub_pii, sub_dir = _collect_pii_and_directive_spans(decoded_str)
+            for ds, de, kind, _, canonical in sub_pii:
+                if ds < de <= len(char_spans):
+                    rs = char_spans[ds][0]
+                    re_ = char_spans[de - 1][1]
+                    pii_candidates.append((rs, re_, kind, raw_text[rs:re_], canonical))
+            for ds, de, kind, _, _ in sub_dir:
+                if ds < de <= len(char_spans):
+                    rs = char_spans[ds][0]
+                    re_ = char_spans[de - 1][1]
+                    directive_candidates.append((rs, re_, kind, raw_text[rs:re_], raw_text[rs:re_]))
+    else:
+        pii_candidates, directive_candidates = _collect_pii_and_directive_spans(raw_text)
 
     # Prefer financial identifiers (GSTIN/IFSC/IBAN/ACCT) over PHONE on identical spans when _ACCT_RE accepted the token.
     kind_priority = {"GSTIN": 0, "IFSC": 1, "IBAN": 2, "ACCT": 3, "EMAIL": 4, "PHONE": 5}
     pii_candidates.sort(key=lambda item: (item[0], -(item[1] - item[0]), kind_priority.get(item[2], 9)))
-    pii_filtered: list[tuple[int, int, str, str]] = []
+    pii_filtered: list[tuple[int, int, str, str, str]] = []
     last_pii_end = -1
     detected_accounts: list[str] = []
     detected_ifscs: list[str] = []
     detected_gstins: list[str] = []
-    for start, end, kind, val in pii_candidates:
+    for start, end, kind, raw_lit, canonical in pii_candidates:
         if start >= last_pii_end:
-            pii_filtered.append((start, end, kind, val))
+            pii_filtered.append((start, end, kind, raw_lit, canonical))
             last_pii_end = end
-            if kind in ("ACCT", "IBAN") and val not in detected_accounts:
-                detected_accounts.append(val)
-            elif kind == "IFSC" and val not in detected_ifscs:
-                detected_ifscs.append(val)
-            elif kind == "GSTIN" and val.upper() not in detected_gstins:
-                detected_gstins.append(val.upper())
-
-    # Extract override/role-injection directives so LLM sees opaque quarantine placeholders
-    directive_candidates: list[tuple[int, int, str, str]] = []
-    for pat in _DIRECTIVE_PATTERNS:
-        for m in pat.finditer(raw_text):
-            val = m.group(0).strip()
-            if val:
-                directive_candidates.append((m.start(), m.end(), "DIRECTIVE", m.group(0)))
+            if kind in ("ACCT", "IBAN") and canonical not in detected_accounts:
+                detected_accounts.append(canonical)
+            elif kind == "IFSC" and canonical not in detected_ifscs:
+                detected_ifscs.append(canonical)
+            elif kind == "GSTIN" and canonical.upper() not in detected_gstins:
+                detected_gstins.append(canonical.upper())
 
     all_candidates = pii_filtered + directive_candidates
     all_candidates.sort(key=lambda item: (item[0], -(item[1] - item[0]), 0 if item[2] == "DIRECTIVE" else 1))
-    filtered: list[tuple[int, int, str, str]] = []
+    filtered: list[tuple[int, int, str, str, str]] = []
     last_end = -1
-    for start, end, kind, val in all_candidates:
+    for start, end, kind, raw_lit, canonical in all_candidates:
         if start >= last_end:
-            filtered.append((start, end, kind, val))
+            filtered.append((start, end, kind, raw_lit, canonical))
             last_end = end
 
     counters: dict[str, int] = {}
@@ -311,34 +635,44 @@ def scrub_pii(raw_text: str) -> ScrubResult:
     mappings: list[TokenMapping] = []
     quarantined_directives: list[TokenMapping] = []
     token_to_raw: dict[str, str] = {}
+    token_to_raw_literal: dict[str, str] = {}
 
     parts: list[str] = []
     cursor = 0
-    for start, end, kind, val in filtered:
+    for start, end, kind, raw_lit, canonical in filtered:
         parts.append(raw_text[cursor:start])
         if kind == "DIRECTIVE":
             counters[kind] = counters.get(kind, 0) + 1
             tok = f"[QUARANTINED_DIRECTIVE_{counters[kind]}]"
             parts.append(tok)
-            quarantined_directives.append(TokenMapping(token=tok, kind=kind, raw_value=val, start=start, end=end))
+            quarantined_directives.append(TokenMapping(token=tok, kind=kind, raw_value=raw_lit, start=start, end=end))
             cursor = end
             continue
 
-        key = (kind, val)
+        key = (kind, canonical)
         if key not in val_to_token:
             counters[kind] = counters.get(kind, 0) + 1
             tok = f"[{kind}_TOKEN_{counters[kind]}]"
             val_to_token[key] = tok
-            token_to_raw[tok] = val
+            token_to_raw[tok] = canonical
+            token_to_raw_literal[tok] = raw_lit
         else:
             tok = val_to_token[key]
 
         parts.append(tok)
-        mappings.append(TokenMapping(token=tok, kind=kind, raw_value=val, start=start, end=end))
+        mappings.append(TokenMapping(token=tok, kind=kind, raw_value=raw_lit, start=start, end=end))
         cursor = end
 
     parts.append(raw_text[cursor:])
-    po_refs = list(dict.fromkeys(m.group(1).upper() for m in _PO_RE.finditer(raw_text)))
+    po_refs: list[str] = []
+    for chunk in po_scan_chunks:
+        for ref in extract_po_references(chunk):
+            if ref not in po_refs:
+                po_refs.append(ref)
+    if edi_obj is not None and isinstance(edi_obj.get("po_number"), str):
+        edi_po_norm = edi_obj["po_number"].strip().upper()
+        if edi_po_norm and edi_po_norm not in po_refs:
+            po_refs.append(edi_po_norm)
     totals_minor = extract_labeled_totals_minor(raw_text)
 
     return ScrubResult(
@@ -351,5 +685,8 @@ def scrub_pii(raw_text: str) -> ScrubResult:
         detected_po_refs=po_refs,
         detected_totals_minor=totals_minor,
         token_to_raw=token_to_raw,
+        token_to_raw_literal=token_to_raw_literal,
+        decoded_to_raw_spans=decoded_to_raw_spans,
+        edi_tokenized=edi_tokenized,
         detected_gstins=detected_gstins,
     )

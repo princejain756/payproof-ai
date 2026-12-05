@@ -14,10 +14,13 @@ from payproof.ledger.db import db_conn
 logger = logging.getLogger(__name__)
 
 _SENSITIVE_DIGIT_RE = re.compile(r"\b\d{9,18}\b")
-_SENSITIVE_IFSC_RE = re.compile(r"\b[A-Z]{4}0[A-Z0-9]{6}\b")
+_SENSITIVE_DIGIT_SEP_RE = re.compile(r"\b\d{2,6}(?:[\s-]\d{2,6}){1,5}\b")
+_SENSITIVE_IFSC_RE = re.compile(r"\b[A-Z]{4}0[A-Z0-9]{6}\b", re.I)
+_SENSITIVE_IFSC_SEP_RE = re.compile(r"\b[A-Z]{4}[\s-]0(?:[\s-]?[A-Z0-9]){6}\b", re.I)
 _SENSITIVE_EMAIL_RE = re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b")
 _SENSITIVE_GSTIN_RE = re.compile(r"\b\d{2}[A-Z]{5}\d{4}[A-Z][1-9A-Z]Z[0-9A-Z]\b", re.I)
-_SENSITIVE_IBAN_RE = re.compile(r"\b[A-Z]{2}\d{2}[A-Z0-9]{10,26}\b")
+_SENSITIVE_IBAN_RE = re.compile(r"\b[A-Z]{2}\d{2}[A-Z0-9]{10,26}\b", re.I)
+_SENSITIVE_IBAN_SEP_RE = re.compile(r"\b[A-Z]{2}\d{2}(?:[\s-][A-Z0-9]{2,4}){3,7}(?:[\s-][A-Z0-9]{1,4})?\b", re.I)
 _SENSITIVE_PHONE_RE = re.compile(r"(?<!\d)(?:\+91[-\s]?\d{10}|\b[6-9]\d{9}\b)")
 _SENSITIVE_KEY_RE = re.compile(
     r"(?:raw_text|tokenized_text|account|bank|ifsc|iban|gstin|email|phone|secret|password|authorization)",
@@ -29,11 +32,20 @@ def sanitize_value(val, *, key_name: str | None = None):
     if key_name and _SENSITIVE_KEY_RE.search(key_name):
         return "[REDACTED]"
     if isinstance(val, str):
-        s = _SENSITIVE_DIGIT_RE.sub("[REDACTED_ACCT]", val)
-        s = _SENSITIVE_IFSC_RE.sub("[REDACTED_IFSC]", s)
-        s = _SENSITIVE_EMAIL_RE.sub("[REDACTED_EMAIL]", s)
+        s = _SENSITIVE_EMAIL_RE.sub("[REDACTED_EMAIL]", val)
         s = _SENSITIVE_GSTIN_RE.sub("[REDACTED_GSTIN]", s)
         s = _SENSITIVE_IBAN_RE.sub("[REDACTED_IBAN]", s)
+        s = _SENSITIVE_IBAN_SEP_RE.sub(
+            lambda m: "[REDACTED_IBAN]" if 14 <= len(re.sub(r"[\s-]+", "", m.group(0))) <= 34 else m.group(0),
+            s,
+        )
+        s = _SENSITIVE_IFSC_RE.sub("[REDACTED_IFSC]", s)
+        s = _SENSITIVE_IFSC_SEP_RE.sub("[REDACTED_IFSC]", s)
+        s = _SENSITIVE_DIGIT_RE.sub("[REDACTED_ACCT]", s)
+        s = _SENSITIVE_DIGIT_SEP_RE.sub(
+            lambda m: "[REDACTED_ACCT]" if 9 <= len(re.sub(r"[\s-]+", "", m.group(0))) <= 18 else m.group(0),
+            s,
+        )
         s = _SENSITIVE_PHONE_RE.sub("[REDACTED_PHONE]", s)
         return s
     if isinstance(val, dict):
@@ -80,42 +92,44 @@ def record_local_span(
         "otlp_delivery_status": otlp_delivery_status,
     }
     params = {**span, "attributes": Jsonb(span["attributes"])}
-    if fencing_token is None:
-        sql = """
-            INSERT INTO ops_trace_spans (
-                span_id, trace_id, job_id, tenant_id, stage_name, status,
-                duration_ms, start_time_ns, end_time_ns, attributes, otlp_delivery_status
-            ) VALUES (
-                %(span_id)s, %(trace_id)s, %(job_id)s, %(tenant_id)s, %(stage_name)s, %(status)s,
-                %(duration_ms)s, %(start_time_ns)s, %(end_time_ns)s, %(attributes)s, %(otlp_delivery_status)s
-            )
-        """
-    else:
-        params["fencing_token"] = int(fencing_token)
-        sql = """
-            INSERT INTO ops_trace_spans (
-                span_id, trace_id, job_id, tenant_id, stage_name, status,
-                duration_ms, start_time_ns, end_time_ns, attributes, otlp_delivery_status
-            )
-            SELECT
-                %(span_id)s, %(trace_id)s, %(job_id)s, %(tenant_id)s, %(stage_name)s, %(status)s,
-                %(duration_ms)s, %(start_time_ns)s, %(end_time_ns)s, %(attributes)s, %(otlp_delivery_status)s
-            FROM verification_jobs
-            WHERE job_id = %(job_id)s
-              AND fencing_token = %(fencing_token)s
-              AND status = 'PROCESSING'
-              AND lease_until IS NOT NULL
-              AND lease_until > clock_timestamp()
-        """
+    insert_sql = """
+        INSERT INTO ops_trace_spans (
+            span_id, trace_id, job_id, tenant_id, stage_name, status,
+            duration_ms, start_time_ns, end_time_ns, attributes, otlp_delivery_status
+        ) VALUES (
+            %(span_id)s, %(trace_id)s, %(job_id)s, %(tenant_id)s, %(stage_name)s, %(status)s,
+            %(duration_ms)s, %(start_time_ns)s, %(end_time_ns)s, %(attributes)s, %(otlp_delivery_status)s
+        )
+    """
+    lock_sql = """
+        SELECT 1
+        FROM verification_jobs
+        WHERE job_id = %(job_id)s
+          AND fencing_token = %(fencing_token)s
+          AND status = 'PROCESSING'
+          AND lease_until IS NOT NULL
+          AND lease_until > clock_timestamp()
+        FOR UPDATE
+    """
+
+    def _write_locked(target_cur) -> bool:
+        if fencing_token is not None:
+            params["fencing_token"] = int(fencing_token)
+            target_cur.execute(lock_sql, params)
+            if target_cur.fetchone() is None:
+                return False
+        target_cur.execute(insert_sql, params)
+        return True
+
     if cur is None:
         with db_conn() as conn:
             with conn.cursor() as span_cur:
-                span_cur.execute(sql, params)
-                if fencing_token is not None and span_cur.rowcount == 0:
+                if not _write_locked(span_cur):
+                    conn.rollback()
                     return None
+                conn.commit()
     else:
-        cur.execute(sql, params)
-        if fencing_token is not None and cur.rowcount == 0:
+        if not _write_locked(cur):
             return None
     return span
 

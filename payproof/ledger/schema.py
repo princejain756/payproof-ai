@@ -196,4 +196,18 @@ CREATE TABLE IF NOT EXISTS provider_usage_ledger (
 
 CREATE INDEX IF NOT EXISTS idx_provider_usage_recorded_at ON provider_usage_ledger (recorded_at);
 CREATE INDEX IF NOT EXISTS idx_provider_usage_tenant_recorded ON provider_usage_ledger (tenant_id, recorded_at);
+
+CREATE TABLE IF NOT EXISTS provider_token_usage_events (
+    event_id BIGSERIAL PRIMARY KEY,
+    job_id UUID,
+    tenant_id TEXT NOT NULL,
+    is_demo BOOLEAN NOT NULL DEFAULT TRUE,
+    fencing_token BIGINT NOT NULL DEFAULT 0,
+    prompt_tokens INT NOT NULL DEFAULT 0 CHECK (prompt_tokens >= 0),
+    completion_tokens INT NOT NULL DEFAULT 0 CHECK (completion_tokens >= 0),
+    recorded_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_provider_token_usage_job ON provider_token_usage_events (job_id, recorded_at);
+CREATE INDEX IF NOT EXISTS idx_provider_token_usage_tenant ON provider_token_usage_events (tenant_id, recorded_at);
 """

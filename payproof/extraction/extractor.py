@@ -11,7 +11,7 @@ from dataclasses import dataclass, field
 import httpx
 
 from payproof.extraction.retrieval import fetch_all_catalog_skus, retrieve_top_k_skus
-from payproof.extraction.scrubber import ScrubResult, has_embedded_adjustment, has_unresolved_adjustment
+from payproof.extraction.scrubber import ScrubResult, has_embedded_adjustment, has_unresolved_adjustment, scrub_pii
 from payproof.fixtures_data import FRAUDULENT_INVOICE_TEXT, FRAUDULENT_PREVIEW_EXTRACTION
 from payproof.ledger.db import db_conn
 
@@ -435,8 +435,14 @@ async def extract_invoice(
             upstream_error="SIMULATED_UPSTREAM_TIMEOUT_504",
         )
 
+    scrub_for_prompt = (
+        scrub_pii(scrub.raw_text)
+        if early_edi is not None and not getattr(scrub, "edi_tokenized", False)
+        else scrub
+    )
+
     if use_top5:
-        candidates, ret_engine = retrieve_top_k_skus(scrub.tokenized_text, k=5, tenant_id=tenant_id)
+        candidates, ret_engine = retrieve_top_k_skus(scrub_for_prompt.tokenized_text, k=5, tenant_id=tenant_id)
     else:
         candidates = fetch_all_catalog_skus(tenant_id=tenant_id)
         ret_engine = "full_catalog_250"
@@ -474,7 +480,7 @@ async def extract_invoice(
 
     user_prompt = (
         f"CANDIDATE SKUS ({len(candidates)} items):\n{sku_lines}\n\n"
-        f"TOKENIZED INVOICE TEXT:\n{scrub.tokenized_text}"
+        f"TOKENIZED INVOICE TEXT:\n{scrub_for_prompt.tokenized_text}"
     )
 
     api_key = os.getenv("OPENAI_API_KEY", "").strip()

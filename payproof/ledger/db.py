@@ -5,6 +5,7 @@ import logging
 import os
 import psycopg
 from psycopg import sql
+from psycopg.errors import CheckViolation, ForeignKeyViolation
 from psycopg.rows import dict_row
 from psycopg_pool import ConnectionPool
 
@@ -194,39 +195,32 @@ def init_db() -> bool:
             cur.execute("SELECT current_schema() AS sch")
             schema_name = str(cur.fetchone()["sch"])
             sch_id = sql.Identifier(schema_name)
-            try:
-                api_pw = os.getenv("API_DB_PASSWORD", "payproof_api_local")
-                worker_pw = os.getenv("WORKER_DB_PASSWORD", "payproof_worker_local")
-                cur.execute("SELECT set_config('payproof.api_pw', %s, true)", (api_pw,))
-                cur.execute("SELECT set_config('payproof.worker_pw', %s, true)", (worker_pw,))
-                cur.execute("""
-                    DO $$
-                    DECLARE
-                        api_pw TEXT := current_setting('payproof.api_pw', true);
-                        worker_pw TEXT := current_setting('payproof.worker_pw', true);
-                    BEGIN
-                        IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'payproof_api') THEN
-                            EXECUTE format('CREATE ROLE payproof_api LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOREPLICATION NOBYPASSRLS PASSWORD %L', api_pw);
-                        ELSE
-                            EXECUTE format('ALTER ROLE payproof_api WITH LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOREPLICATION NOBYPASSRLS PASSWORD %L', api_pw);
-                        END IF;
-                        IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'payproof_worker') THEN
-                            EXECUTE format('CREATE ROLE payproof_worker LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOREPLICATION NOBYPASSRLS PASSWORD %L', worker_pw);
-                        ELSE
-                            EXECUTE format('ALTER ROLE payproof_worker WITH LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOREPLICATION NOBYPASSRLS PASSWORD %L', worker_pw);
-                        END IF;
-                    EXCEPTION WHEN insufficient_privilege THEN
-                        NULL;
-                    END $$;
-                """)
-                conn.commit()
-            except Exception as exc:
-                logger.warning("RPC/privilege initialization rolled back: %s", exc)
-                conn.rollback()
-            try:
-                cur.execute(
-                    sql.SQL("""
-                    CREATE OR REPLACE FUNCTION {sch}.enqueue_sandbox_verification(
+            api_pw = os.getenv("API_DB_PASSWORD", "payproof_api_local")
+            worker_pw = os.getenv("WORKER_DB_PASSWORD", "payproof_worker_local")
+            cur.execute("SELECT set_config('payproof.api_pw', %s, true)", (api_pw,))
+            cur.execute("SELECT set_config('payproof.worker_pw', %s, true)", (worker_pw,))
+            cur.execute("""
+                DO $$
+                DECLARE
+                    api_pw TEXT := current_setting('payproof.api_pw', true);
+                    worker_pw TEXT := current_setting('payproof.worker_pw', true);
+                BEGIN
+                    IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'payproof_api') THEN
+                        EXECUTE format('CREATE ROLE payproof_api LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOREPLICATION NOBYPASSRLS PASSWORD %L', api_pw);
+                    ELSE
+                        EXECUTE format('ALTER ROLE payproof_api WITH LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOREPLICATION NOBYPASSRLS PASSWORD %L', api_pw);
+                    END IF;
+                    IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'payproof_worker') THEN
+                        EXECUTE format('CREATE ROLE payproof_worker LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOREPLICATION NOBYPASSRLS PASSWORD %L', worker_pw);
+                    ELSE
+                        EXECUTE format('ALTER ROLE payproof_worker WITH LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOREPLICATION NOBYPASSRLS PASSWORD %L', worker_pw);
+                    END IF;
+                END $$;
+            """)
+            conn.commit()
+            cur.execute(
+                sql.SQL("""
+                CREATE OR REPLACE FUNCTION {sch}.enqueue_sandbox_verification(
                         p_tenant_id TEXT,
                         p_job_id UUID,
                         p_payload_sha256 TEXT,
@@ -644,7 +638,7 @@ def init_db() -> bool:
                         FROM {sch}.tenant_catalog_skus
                         WHERE tenant_id = NEW.tenant_id AND sku_id = NEW.sku_id;
                         IF FOUND THEN
-                            IF v_is_demo IS FALSE AND TG_TABLE_NAME = 'po_lines' THEN
+                            IF v_is_demo IS FALSE AND TG_TABLE_NAME IN ('po_lines', 'grn_lines') THEN
                                 SELECT vendor_id INTO v_po_vendor
                                 FROM {sch}.purchase_orders
                                 WHERE tenant_id = NEW.tenant_id AND po_id = NEW.po_id;
@@ -669,59 +663,115 @@ def init_db() -> bool:
                     END;
                     $fn$;
 
+                    CREATE OR REPLACE FUNCTION {sch}.enforce_reference_vendor_consistency()
+                    RETURNS TRIGGER
+                    LANGUAGE plpgsql
+                    SET search_path = pg_catalog, {sch}, pg_temp
+                    AS $fn$
+                    DECLARE
+                        v_is_demo BOOLEAN;
+                    BEGIN
+                        SELECT is_demo INTO v_is_demo
+                        FROM {sch}.sandbox_tenants
+                        WHERE tenant_id = NEW.tenant_id;
+                        IF v_is_demo IS NOT FALSE THEN
+                            RETURN NEW;
+                        END IF;
+
+                        IF TG_TABLE_NAME = 'purchase_orders' THEN
+                            IF EXISTS (
+                                SELECT 1
+                                FROM {sch}.po_lines pl
+                                JOIN {sch}.tenant_catalog_skus tcs
+                                  ON tcs.tenant_id = pl.tenant_id AND tcs.sku_id = pl.sku_id
+                                WHERE pl.tenant_id = NEW.tenant_id
+                                  AND pl.po_id = NEW.po_id
+                                  AND tcs.vendor_id <> NEW.vendor_id
+                            ) THEN
+                                RAISE EXCEPTION 'PO % vendor % conflicts with enrolled line SKU vendor',
+                                    NEW.po_id, NEW.vendor_id
+                                    USING ERRCODE = '23503';
+                            END IF;
+                        ELSIF TG_TABLE_NAME = 'tenant_catalog_skus' THEN
+                            IF EXISTS (
+                                SELECT 1
+                                FROM {sch}.po_lines pl
+                                JOIN {sch}.purchase_orders po
+                                  ON po.tenant_id = pl.tenant_id AND po.po_id = pl.po_id
+                                WHERE pl.tenant_id = NEW.tenant_id
+                                  AND pl.sku_id = NEW.sku_id
+                                  AND po.vendor_id <> NEW.vendor_id
+                            ) THEN
+                                RAISE EXCEPTION 'SKU % vendor % conflicts with enrolled PO vendor',
+                                    NEW.sku_id, NEW.vendor_id
+                                    USING ERRCODE = '23503';
+                            END IF;
+                        END IF;
+                        RETURN NEW;
+                    END;
+                    $fn$;
+
                     DROP TRIGGER IF EXISTS trg_enforce_po_lines_sku_ownership ON {sch}.po_lines;
                     CREATE TRIGGER trg_enforce_po_lines_sku_ownership
-                        BEFORE INSERT OR UPDATE OF tenant_id, sku_id ON {sch}.po_lines
+                        BEFORE INSERT OR UPDATE OF tenant_id, po_id, sku_id ON {sch}.po_lines
                         FOR EACH ROW EXECUTE FUNCTION {sch}.enforce_sku_tenant_ownership();
 
                     DROP TRIGGER IF EXISTS trg_enforce_grn_lines_sku_ownership ON {sch}.grn_lines;
                     CREATE TRIGGER trg_enforce_grn_lines_sku_ownership
-                        BEFORE INSERT OR UPDATE OF tenant_id, sku_id ON {sch}.grn_lines
+                        BEFORE INSERT OR UPDATE OF tenant_id, po_id, sku_id ON {sch}.grn_lines
                         FOR EACH ROW EXECUTE FUNCTION {sch}.enforce_sku_tenant_ownership();
-                    """).format(sch=sch_id)
-                )
-                cur.execute(
-                    sql.SQL("""
-                    DO $$
-                    BEGIN
-                        REVOKE ALL ON ALL TABLES IN SCHEMA {sch} FROM payproof_api;
-                        REVOKE ALL ON ALL SEQUENCES IN SCHEMA {sch} FROM payproof_api;
-                        REVOKE CREATE ON SCHEMA {sch} FROM payproof_api;
-                        REVOKE CREATE ON SCHEMA public FROM payproof_api;
-                        REVOKE EXECUTE ON FUNCTION {sch}.enqueue_sandbox_verification(
-                            TEXT, UUID, TEXT, TEXT, TEXT, BOOLEAN, BOOLEAN, TEXT, TEXT, TEXT, TEXT, UUID, DOUBLE PRECISION, BIGINT, BIGINT
-                        ) FROM PUBLIC;
-                        REVOKE EXECUTE ON FUNCTION {sch}.get_sandbox_job_bundle(TEXT, UUID) FROM PUBLIC;
-                        REVOKE EXECUTE ON FUNCTION {sch}.get_api_health_and_metrics() FROM PUBLIC;
-                        GRANT USAGE ON SCHEMA {sch} TO payproof_api;
-                        GRANT EXECUTE ON FUNCTION {sch}.enqueue_sandbox_verification(
-                            TEXT, UUID, TEXT, TEXT, TEXT, BOOLEAN, BOOLEAN, TEXT, TEXT, TEXT, TEXT, UUID, DOUBLE PRECISION, BIGINT, BIGINT
-                        ) TO payproof_api;
-                        GRANT EXECUTE ON FUNCTION {sch}.get_sandbox_job_bundle(TEXT, UUID) TO payproof_api;
-                        GRANT EXECUTE ON FUNCTION {sch}.get_api_health_and_metrics() TO payproof_api;
 
-                        REVOKE ALL ON ALL TABLES IN SCHEMA {sch} FROM payproof_worker;
-                        REVOKE ALL ON ALL SEQUENCES IN SCHEMA {sch} FROM payproof_worker;
-                        REVOKE CREATE ON SCHEMA {sch} FROM payproof_worker;
-                        REVOKE CREATE ON SCHEMA public FROM payproof_worker;
-                        GRANT USAGE ON SCHEMA {sch} TO payproof_worker;
-                        GRANT SELECT ON {sch}.catalog_skus, {sch}.tenant_catalog_skus TO payproof_worker;
-                        GRANT SELECT, INSERT, UPDATE, DELETE ON {sch}.sandbox_tenants TO payproof_worker;
-                        GRANT SELECT, INSERT ON {sch}.vendors, {sch}.purchase_orders, {sch}.goods_receipts, {sch}.grn_lines TO payproof_worker;
-                        GRANT SELECT, INSERT ON {sch}.po_lines TO payproof_worker;
-                        GRANT UPDATE (paid_base_units) ON {sch}.po_lines TO payproof_worker;
-                        GRANT SELECT, INSERT, UPDATE ON {sch}.verification_jobs, {sch}.ops_trace_spans, {sch}.worker_heartbeats TO payproof_worker;
-                        GRANT SELECT, INSERT ON {sch}.payment_authorizations, {sch}.provider_usage_ledger TO payproof_worker;
-                        GRANT USAGE, SELECT ON SEQUENCE {sch}.provider_usage_ledger_usage_id_seq TO payproof_worker;
-                    EXCEPTION WHEN undefined_object OR insufficient_privilege THEN
-                        NULL;
-                    END $$;
+                    DROP TRIGGER IF EXISTS trg_enforce_po_vendor_consistency ON {sch}.purchase_orders;
+                    CREATE TRIGGER trg_enforce_po_vendor_consistency
+                        BEFORE UPDATE OF vendor_id ON {sch}.purchase_orders
+                        FOR EACH ROW EXECUTE FUNCTION {sch}.enforce_reference_vendor_consistency();
+
+                    DROP TRIGGER IF EXISTS trg_enforce_tcs_vendor_consistency ON {sch}.tenant_catalog_skus;
+                    CREATE TRIGGER trg_enforce_tcs_vendor_consistency
+                        BEFORE UPDATE OF vendor_id ON {sch}.tenant_catalog_skus
+                        FOR EACH ROW EXECUTE FUNCTION {sch}.enforce_reference_vendor_consistency();
                     """).format(sch=sch_id)
-                )
-                conn.commit()
-            except Exception as exc:
-                logger.warning("RPC/privilege initialization rolled back: %s", exc)
-                conn.rollback()
+            )
+            cur.execute(
+                sql.SQL("""
+                DO $$
+                BEGIN
+                    REVOKE ALL ON ALL TABLES IN SCHEMA {sch} FROM payproof_api;
+                    REVOKE ALL ON ALL SEQUENCES IN SCHEMA {sch} FROM payproof_api;
+                    REVOKE CREATE ON SCHEMA {sch} FROM payproof_api;
+                    REVOKE CREATE ON SCHEMA public FROM payproof_api;
+                    REVOKE EXECUTE ON FUNCTION {sch}.enqueue_sandbox_verification(
+                        TEXT, UUID, TEXT, TEXT, TEXT, BOOLEAN, BOOLEAN, TEXT, TEXT, TEXT, TEXT, UUID, DOUBLE PRECISION, BIGINT, BIGINT
+                    ) FROM PUBLIC;
+                    REVOKE EXECUTE ON FUNCTION {sch}.get_sandbox_job_bundle(TEXT, UUID) FROM PUBLIC;
+                    REVOKE EXECUTE ON FUNCTION {sch}.get_api_health_and_metrics() FROM PUBLIC;
+                    GRANT USAGE ON SCHEMA {sch} TO payproof_api;
+                    GRANT EXECUTE ON FUNCTION {sch}.enqueue_sandbox_verification(
+                        TEXT, UUID, TEXT, TEXT, TEXT, BOOLEAN, BOOLEAN, TEXT, TEXT, TEXT, TEXT, UUID, DOUBLE PRECISION, BIGINT, BIGINT
+                    ) TO payproof_api;
+                    GRANT EXECUTE ON FUNCTION {sch}.get_sandbox_job_bundle(TEXT, UUID) TO payproof_api;
+                    GRANT EXECUTE ON FUNCTION {sch}.get_api_health_and_metrics() TO payproof_api;
+
+                    REVOKE ALL ON ALL TABLES IN SCHEMA {sch} FROM payproof_worker;
+                    REVOKE ALL ON ALL SEQUENCES IN SCHEMA {sch} FROM payproof_worker;
+                    REVOKE CREATE ON SCHEMA {sch} FROM payproof_worker;
+                    REVOKE CREATE ON SCHEMA public FROM payproof_worker;
+                    GRANT USAGE ON SCHEMA {sch} TO payproof_worker;
+                    GRANT SELECT ON {sch}.catalog_skus, {sch}.tenant_catalog_skus TO payproof_worker;
+                    GRANT SELECT, INSERT, UPDATE, DELETE ON {sch}.sandbox_tenants TO payproof_worker;
+                    GRANT SELECT, INSERT ON {sch}.vendors, {sch}.purchase_orders, {sch}.goods_receipts, {sch}.grn_lines TO payproof_worker;
+                    GRANT SELECT, INSERT ON {sch}.po_lines TO payproof_worker;
+                    GRANT UPDATE (paid_base_units) ON {sch}.po_lines TO payproof_worker;
+                    GRANT SELECT, INSERT, UPDATE ON {sch}.verification_jobs, {sch}.ops_trace_spans, {sch}.worker_heartbeats TO payproof_worker;
+                    GRANT SELECT, INSERT ON {sch}.payment_authorizations, {sch}.provider_usage_ledger, {sch}.provider_token_usage_events TO payproof_worker;
+                    GRANT USAGE, SELECT ON SEQUENCE {sch}.provider_usage_ledger_usage_id_seq TO payproof_worker;
+                    GRANT USAGE, SELECT ON SEQUENCE {sch}.provider_token_usage_events_event_id_seq TO payproof_worker;
+                END $$;
+                """).format(sch=sch_id)
+            )
+            _assert_runtime_privileges(cur, schema_name)
+            _validate_unvalidated_constraints(cur, schema_name, strict=False)
+            conn.commit()
             try:
                 cur.execute("CREATE EXTENSION IF NOT EXISTS pg_trgm")
                 cur.execute("CREATE INDEX IF NOT EXISTS idx_catalog_skus_name_trgm ON catalog_skus USING gin (name gin_trgm_ops)")
@@ -736,3 +786,131 @@ def init_db() -> bool:
                 row = cur.fetchone()
                 _pg_trgm_available = bool(row and row["ok"])
     return bool(_pg_trgm_available)
+
+
+def _validate_unvalidated_constraints(cur, schema_name: str, *, strict: bool) -> list[str]:
+    """Validate NOT VALID constraints in schema; in non-strict mode log dirty legacy constraints for remediation."""
+    cur.execute(
+        """
+        SELECT c.conname, cls.relname AS table_name
+        FROM pg_constraint c
+        JOIN pg_class cls ON cls.oid = c.conrelid
+        JOIN pg_namespace n ON n.oid = c.connamespace
+        WHERE n.nspname = %s
+          AND NOT c.convalidated
+        ORDER BY cls.relname, c.conname
+        """,
+        (schema_name,),
+    )
+    rows = cur.fetchall()
+    remaining: list[str] = []
+    sch_id = sql.Identifier(schema_name)
+    for idx, row in enumerate(rows):
+        conname = str(row["conname"])
+        table_name = str(row["table_name"])
+        stmt = sql.SQL("ALTER TABLE {sch}.{tbl} VALIDATE CONSTRAINT {con}").format(
+            sch=sch_id,
+            tbl=sql.Identifier(table_name),
+            con=sql.Identifier(conname),
+        )
+        if strict:
+            cur.execute(stmt)
+            continue
+        sp_name = sql.Identifier(f"val_con_{idx}")
+        cur.execute(sql.SQL("SAVEPOINT {sp}").format(sp=sp_name))
+        try:
+            cur.execute(stmt)
+            cur.execute(sql.SQL("RELEASE SAVEPOINT {sp}").format(sp=sp_name))
+        except (CheckViolation, ForeignKeyViolation) as exc:
+            cur.execute(sql.SQL("ROLLBACK TO SAVEPOINT {sp}").format(sp=sp_name))
+            cur.execute(sql.SQL("RELEASE SAVEPOINT {sp}").format(sp=sp_name))
+            logger.warning(
+                "Constraint %s.%s.%s remains NOT VALID due to legacy data; remediate rows and run python -m payproof.ledger.migrate --validate-constraints (%s)",
+                schema_name, table_name, conname, type(exc).__name__,
+            )
+            remaining.append(f"{table_name}.{conname}")
+    return remaining
+
+
+def validate_migrated_constraints(*, strict: bool = True) -> list[str]:
+    """Validate any unvalidated constraints in the current schema."""
+    with db_conn() as conn:
+        with conn.cursor() as cur:
+            cur.execute("SELECT current_schema() AS sch")
+            schema_name = str(cur.fetchone()["sch"])
+            remaining = _validate_unvalidated_constraints(cur, schema_name, strict=strict)
+            conn.commit()
+            return remaining
+
+
+def _assert_runtime_privileges(cur, schema_name: str) -> None:
+    """Assert mandatory least-privilege role flags, table grants, and RPC execute privileges."""
+    cur.execute(
+        """
+        SELECT rolname, rolcanlogin, rolsuper, rolcreaterole, rolcreatedb, rolbypassrls
+        FROM pg_roles
+        WHERE rolname IN ('payproof_api', 'payproof_worker')
+        ORDER BY rolname
+        """
+    )
+    roles = {r["rolname"]: r for r in cur.fetchall()}
+    for name in ("payproof_api", "payproof_worker"):
+        role = roles.get(name)
+        if (
+            not role
+            or not role["rolcanlogin"]
+            or role["rolsuper"]
+            or role["rolcreaterole"]
+            or role["rolcreatedb"]
+            or role["rolbypassrls"]
+        ):
+            raise RuntimeError(f"Mandatory runtime role {name} failed least-privilege verification")
+
+    api_forbidden_tables = (
+        "payment_authorizations",
+        "verification_jobs",
+        "vendors",
+        "po_lines",
+        "provider_usage_ledger",
+        "provider_token_usage_events",
+    )
+    for tbl in api_forbidden_tables:
+        qname = f"{schema_name}.{tbl}"
+        for priv in ("SELECT", "INSERT", "UPDATE", "DELETE"):
+            cur.execute("SELECT has_table_privilege('payproof_api', %s, %s) AS ok", (qname, priv))
+            if cur.fetchone()["ok"]:
+                raise RuntimeError(f"payproof_api unexpectedly holds {priv} on {qname}")
+
+    for fn_sig in (
+        f"{schema_name}.enqueue_sandbox_verification(text,uuid,text,text,text,boolean,boolean,text,text,text,text,uuid,double precision,bigint,bigint)",
+        f"{schema_name}.get_sandbox_job_bundle(text,uuid)",
+        f"{schema_name}.get_api_health_and_metrics()",
+    ):
+        cur.execute("SELECT has_function_privilege('payproof_api', %s, 'EXECUTE') AS ok", (fn_sig,))
+        if not cur.fetchone()["ok"]:
+            raise RuntimeError(f"payproof_api missing EXECUTE on {fn_sig}")
+
+    checks = (
+        ("payment_authorizations", "INSERT", True),
+        ("payment_authorizations", "UPDATE", False),
+        ("payment_authorizations", "DELETE", False),
+        ("provider_usage_ledger", "INSERT", True),
+        ("provider_usage_ledger", "DELETE", False),
+        ("provider_token_usage_events", "INSERT", True),
+        ("provider_token_usage_events", "UPDATE", False),
+        ("provider_token_usage_events", "DELETE", False),
+    )
+    for tbl, priv, expected in checks:
+        qname = f"{schema_name}.{tbl}"
+        cur.execute("SELECT has_table_privilege('payproof_worker', %s, %s) AS ok", (qname, priv))
+        if bool(cur.fetchone()["ok"]) is not expected:
+            raise RuntimeError(f"payproof_worker privilege mismatch for {priv} on {qname}")
+
+    cur.execute(
+        "SELECT has_column_privilege('payproof_worker', %s, 'unit_price_minor', 'UPDATE') AS price_upd, "
+        "has_column_privilege('payproof_worker', %s, 'paid_base_units', 'UPDATE') AS paid_upd",
+        (f"{schema_name}.po_lines", f"{schema_name}.po_lines"),
+    )
+    col_priv = cur.fetchone()
+    if col_priv["price_upd"] or not col_priv["paid_upd"]:
+        raise RuntimeError("payproof_worker po_lines column privilege verification failed")

@@ -115,6 +115,26 @@ def test_init_db_migrates_existing_ledger_in_place(monkeypatch):
                     INSERT INTO po_lines (tenant_id, po_id, line_no, sku_id, ordered_base_units, unit_price_minor)
                     VALUES ('existing', 'PO-OLD', 2, 'old-sku', 20, 100)
                 """)
+            # Clean constraints are automatically validated during init_db; dirty legacy row keeps chk_positive_auth_amount NOT VALID.
+            unval = [
+                r["conname"]
+                for r in conn.execute(
+                    "SELECT c.conname FROM pg_constraint c JOIN pg_namespace n ON n.oid = c.connamespace WHERE n.nspname = %s AND NOT c.convalidated",
+                    (schema,),
+                ).fetchall()
+            ]
+            assert unval == ["chk_positive_auth_amount"]
+            with monkeypatch.context() as patch:
+                patch.setattr(db, "db_conn", legacy_connection)
+                with pytest.raises(CheckViolation):
+                    db.validate_migrated_constraints(strict=True)
+                conn.execute("DELETE FROM payment_authorizations WHERE authorized_amount_minor <= 0")
+                conn.commit()
+                assert db.validate_migrated_constraints(strict=True) == []
+            assert conn.execute(
+                "SELECT c.conname FROM pg_constraint c JOIN pg_namespace n ON n.oid = c.connamespace WHERE n.nspname = %s AND NOT c.convalidated",
+                (schema,),
+            ).fetchall() == []
     finally:
         with db.db_conn() as conn:
             conn.execute(sql.SQL("DROP SCHEMA {} CASCADE").format(sql.Identifier(schema)))

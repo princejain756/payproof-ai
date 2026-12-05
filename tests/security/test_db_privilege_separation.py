@@ -145,6 +145,8 @@ def test_worker_role_is_non_superuser_and_least_privilege(monkeypatch):
             "UPDATE po_lines SET unit_price_minor = 1",
             "DELETE FROM po_lines",
             "DELETE FROM provider_usage_ledger",
+            "UPDATE provider_token_usage_events SET prompt_tokens = 0",
+            "DELETE FROM provider_token_usage_events",
             "INSERT INTO tenant_catalog_skus (tenant_id, sku_id, vendor_id, name, base_unit, pack_conversions, contract_unit_price_minor) VALUES ('x', 'SKU-X', 'V', 'N', 'case', '{}'::jsonb, 10)",
             "DELETE FROM catalog_skus",
         ):
@@ -280,93 +282,17 @@ def test_payproof_api_temp_table_shadowing_and_digest_binding():
         admin_conn.commit()
 
 
-def test_worker_role_is_non_superuser_and_least_privilege(monkeypatch):
-    import asyncio
-    from payproof import worker as worker_mod
-    from payproof.fixtures_data import STRUCTURED_EDI_JSON
-    from payproof.ledger import seed as seed_mod
+def test_init_db_fails_loudly_under_unprivileged_role(monkeypatch):
+    from contextlib import contextmanager
+    from payproof.ledger import db as db_mod
 
     init_db()
-    seed_mod.ensure_catalog_seeded()
 
-    with psycopg.connect(_worker_dsn(), autocommit=False, row_factory=dict_row) as w_conn:
-        role_row = w_conn.execute(
-            "SELECT current_user AS u, rolsuper, rolcreaterole, rolcreatedb, rolbypassrls FROM pg_roles WHERE rolname = current_user"
-        ).fetchone()
-        assert role_row["u"] == "payproof_worker"
-        assert role_row["rolsuper"] is False
-        assert role_row["rolcreaterole"] is False
-        assert role_row["rolcreatedb"] is False
-        assert role_row["rolbypassrls"] is False
+    @contextmanager
+    def worker_conn():
+        with psycopg.connect(_worker_dsn(), autocommit=False, row_factory=dict_row) as conn:
+            yield conn
 
-        for forbidden_stmt in (
-            "CREATE TABLE evil_worker_tbl (id INT)",
-            "ALTER TABLE payment_authorizations ADD COLUMN evil TEXT",
-            "ALTER TABLE payment_authorizations DISABLE TRIGGER trg_prevent_payment_auth_mutation",
-            "DROP TRIGGER trg_prevent_payment_auth_mutation ON payment_authorizations",
-            "UPDATE payment_authorizations SET authorized_amount_minor = 1",
-            "DELETE FROM payment_authorizations",
-            "UPDATE po_lines SET unit_price_minor = 1",
-            "DELETE FROM po_lines",
-            "DELETE FROM provider_usage_ledger",
-            "INSERT INTO tenant_catalog_skus (tenant_id, sku_id, vendor_id, name, base_unit, pack_conversions, contract_unit_price_minor) VALUES ('x', 'SKU-X', 'V', 'N', 'case', '{}'::jsonb, 10)",
-            "DELETE FROM catalog_skus",
-        ):
-            with pytest.raises(InsufficientPrivilege):
-                w_conn.execute(forbidden_stmt)
-            w_conn.rollback()
-
-    # Worker runtime path (enqueue -> claim -> reserve -> settle -> cleanup) runs cleanly as payproof_worker.
-    tid = f"worker-lp-{uuid.uuid4().hex[:8]}"
-    with psycopg.connect(_api_dsn(), autocommit=False, row_factory=dict_row) as api_conn:
-        jid = str(uuid.uuid4())
-        sha = hashlib.sha256(STRUCTURED_EDI_JSON.encode("utf-8")).hexdigest()
-        now_ns = time.time_ns()
-        api_conn.execute(
-            "SELECT enqueue_sandbox_verification(%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
-            (tid, jid, sha, "operated", "structured_fastpath", False, True, STRUCTURED_EDI_JSON, "w" * 32, "sha", "v1", str(uuid.uuid4()), 0.5, now_ns, now_ns + 500_000),
-        )
-        api_conn.commit()
-
-    worker_pool = None
-    try:
-        from psycopg_pool import ConnectionPool
-        from contextlib import contextmanager
-
-        worker_pool = ConnectionPool(
-            conninfo=_worker_dsn(), min_size=1, max_size=4, kwargs={"row_factory": dict_row, "autocommit": False}
-        )
-
-        @contextmanager
-        def worker_db_conn():
-            with worker_pool.connection() as conn:
-                yield conn
-
-        for mod in (
-            __import__("payproof.worker", fromlist=["worker"]),
-            __import__("payproof.verification.kernel", fromlist=["kernel"]),
-            __import__("payproof.telemetry.otlp", fromlist=["otlp"]),
-            __import__("payproof.extraction.extractor", fromlist=["extractor"]),
-            __import__("payproof.ledger.seed", fromlist=["seed"]),
-            __import__("payproof.extraction.retrieval", fromlist=["retrieval"]),
-        ):
-            if hasattr(mod, "db_conn"):
-                monkeypatch.setattr(mod, "db_conn", worker_db_conn)
-
-        claimed = worker_mod.claim_next_job("lp-worker", target_job_id=jid)
-        assert claimed is not None
-        assert worker_mod._reserve_provider_attempt(jid, claimed["fencing_token"]) is True
-        res = asyncio.run(worker_mod.execute_claimed_job(claimed, defer_otlp=True))
-        assert res["status"] == "AUTHORIZED"
-
-        with worker_db_conn() as wc:
-            wc.execute("UPDATE sandbox_tenants SET expires_at = clock_timestamp() - INTERVAL '1 minute' WHERE tenant_id = %s", (tid,))
-            wc.commit()
-        assert worker_mod._cleanup_expired_sandboxes() >= 1
-    finally:
-        if worker_pool is not None:
-            worker_pool.close()
-        with db_conn() as admin_conn:
-            admin_conn.execute("DELETE FROM provider_usage_ledger WHERE job_id = %s", (jid,))
-            admin_conn.execute("DELETE FROM sandbox_tenants WHERE tenant_id = %s", (tid,))
-            admin_conn.commit()
+    monkeypatch.setattr(db_mod, "db_conn", worker_conn)
+    with pytest.raises(InsufficientPrivilege):
+        db_mod.init_db()
