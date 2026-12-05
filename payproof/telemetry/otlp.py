@@ -1,6 +1,7 @@
 """Sanitized OpenTelemetry trace dual-writer (Postgres ops_trace_spans + Infriqa OTLP JSON)."""
 
 import asyncio
+import logging
 import os
 import re
 import time
@@ -9,6 +10,8 @@ import httpx
 from psycopg.types.json import Jsonb
 
 from payproof.ledger.db import db_conn
+
+logger = logging.getLogger(__name__)
 
 _SENSITIVE_DIGIT_RE = re.compile(r"\b\d{9,18}\b")
 _SENSITIVE_IFSC_RE = re.compile(r"\b[A-Z]{4}0[A-Z0-9]{6}\b")
@@ -147,8 +150,8 @@ async def export_otlp_trace(
                     r_row = cur.fetchone()
                     if r_row and r_row.get("span_id"):
                         root_span_id = str(r_row["span_id"]).replace("-", "")[:16].ljust(16, "0")
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.warning("OTLP parent span lookup failed for job %s: %s", job_id, exc)
 
     otlp_spans = []
     for sp in spans:
@@ -194,6 +197,14 @@ async def export_otlp_trace(
             try:
                 r = await client.post(endpoint, json=payload)
                 raw_status = f"http_{r.status_code}"
+                if r.status_code in (200, 201, 202):
+                    try:
+                        body = r.json()
+                        partial = body.get("partialSuccess") if isinstance(body, dict) else None
+                        if isinstance(partial, dict) and int(partial.get("rejectedSpans") or 0) > 0:
+                            raw_status = "err_partial_rejected"
+                    except ValueError:
+                        pass
                 if r.status_code not in (429, 500, 502, 503, 504):
                     break
             except httpx.HTTPError as exc:

@@ -1,6 +1,7 @@
 """Database pool, schema initialization, and pg_trgm discovery."""
 
 from contextlib import contextmanager
+import logging
 import os
 import psycopg
 from psycopg import sql
@@ -8,6 +9,8 @@ from psycopg.rows import dict_row
 from psycopg_pool import ConnectionPool
 
 from payproof.ledger.schema import SCHEMA_SQL
+
+logger = logging.getLogger(__name__)
 
 _pool: ConnectionPool | None = None
 _pg_trgm_available: bool | None = None
@@ -125,7 +128,8 @@ def init_db() -> bool:
                     END $$;
                 """)
                 conn.commit()
-            except Exception:
+            except Exception as exc:
+                logger.warning("RPC/privilege initialization rolled back: %s", exc)
                 conn.rollback()
             try:
                 cur.execute(
@@ -399,7 +403,8 @@ def init_db() -> bool:
                     """).format(sch=sch_id)
                 )
                 conn.commit()
-            except Exception:
+            except Exception as exc:
+                logger.warning("RPC/privilege initialization rolled back: %s", exc)
                 conn.rollback()
             try:
                 cur.execute("CREATE EXTENSION IF NOT EXISTS pg_trgm")

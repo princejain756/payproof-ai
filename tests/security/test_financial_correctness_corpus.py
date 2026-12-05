@@ -576,3 +576,291 @@ async def test_otlp_retry_batch_without_enqueue_span_preserves_parent_span_id(mo
     with db_conn() as conn:
         conn.execute("DELETE FROM sandbox_tenants WHERE tenant_id = %s", (tid,))
         conn.commit()
+
+
+@pytest.mark.parametrize(
+    "desc,sku_id,po_id,vid,vname,qty,unit,price,sub,tax,tot,acct,ifsc",
+    [
+        (
+            "Industrial Brass Valve 1.5-inch",
+            "SKU-VALVE-204", "PO-7790", "VND-SHARMA", "Sharma Industrial Supplies Pvt. Ltd.",
+            "2", "pallet", 438750, 21060000, 3790800, 24850800, "409281734201", "HDFC0001428",
+        ),
+        (
+            "Industrial Brass Valve 1.5 inch",
+            "SKU-VALVE-204", "PO-7790", "VND-SHARMA", "Sharma Industrial Supplies Pvt. Ltd.",
+            "2", "pallet", 438750, 21060000, 3790800, 24850800, "409281734201", "HDFC0001428",
+        ),
+        (
+            "Industrial Brass Valve 1-1/2 inch",
+            "SKU-VALVE-204", "PO-7790", "VND-SHARMA", "Sharma Industrial Supplies Pvt. Ltd.",
+            "2", "pallet", 438750, 21060000, 3790800, 24850800, "409281734201", "HDFC0001428",
+        ),
+        (
+            "Forged Steel Pipe Flange 25.5mm",
+            "SKU-FLANGE-118", "PO-7791", "VND-SHARMA", "Sharma Industrial Supplies Pvt. Ltd.",
+            "2", "pallet", 312000, 12480000, 2246400, 14726400, "409281734201", "HDFC0001428",
+        ),
+    ],
+)
+@pytest.mark.asyncio
+async def test_decimal_and_mixed_number_dimensions_block_contradictions(
+    monkeypatch, desc, sku_id, po_id, vid, vname, qty, unit, price, sub, tax, tot, acct, ifsc
+):
+    tid = f"corpus-decdim-{uuid.uuid4().hex[:6]}"
+    doc = {
+        "schema": "payproof.edi.invoice.v1",
+        "vendor_id": vid,
+        "vendor_name": vname,
+        "invoice_no": f"INV-DEC-{uuid.uuid4().hex[:5].upper()}",
+        "po_number": po_id,
+        "currency": "INR",
+        "lines": [
+            {
+                "sku_id": sku_id,
+                "description": desc,
+                "billed_qty": qty,
+                "billed_unit": unit,
+                "unit_price_minor": price,
+            }
+        ],
+        "subtotal_minor": sub,
+        "tax_minor": tax,
+        "total_minor": tot,
+        "remittance_account": acct,
+        "remittance_ifsc": ifsc,
+    }
+    monkeypatch.setenv("DISABLE_REMOTE_OTLP", "true")
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    monkeypatch.delenv("GROQ_API_KEY", raising=False)
+    try:
+        job_id = _enqueue_job(
+            tenant_id=tid,
+            raw_text=json.dumps(doc, indent=2),
+            preset="custom",
+            mode="operated",
+            simulate_upstream_timeout=False,
+        )
+        claimed = worker.claim_next_job("corpus-decdim-worker", target_job_id=job_id)
+        res = await worker.execute_claimed_job(claimed)
+        assert res["status"] == "BLOCKED"
+        assert res["verdict"]["authorized_amount_minor"] == 0
+        _assert_zero_disbursement(tid, po_id)
+    finally:
+        with db_conn() as conn:
+            conn.execute("DELETE FROM sandbox_tenants WHERE tenant_id = %s", (tid,))
+            conn.commit()
+
+
+@pytest.mark.asyncio
+async def test_equivalent_decimal_dimensions_and_item_grounded_equivalents(monkeypatch):
+    from payproof.verification.kernel import _item_grounded
+
+    valve_po = {
+        "sku_name": "Industrial Brass Valve 2-inch",
+        "sku_aliases": ["2-inch brass gate valve", "Brass Valve 2in", "IBV-204"],
+    }
+    hose_po = {
+        "sku_name": "Hydraulic Braided Hose 3/4-inch",
+        "sku_aliases": ["Hydraulic Hose 0.75in", "SAE 100R2 Hose"],
+    }
+    assert _item_grounded("Industrial Brass Valve 2.0-inch", "SKU-VALVE-204", valve_po) is True
+    assert _item_grounded('Hydraulic Braided Hose 0.75"', "SKU-HOSE-505", hose_po) is True
+    assert _item_grounded("Industrial Brass Valve 1.5-inch", "SKU-VALVE-204", valve_po) is False
+    assert _item_grounded("Industrial Brass Valve 1-1/2 inch", "SKU-VALVE-204", valve_po) is False
+
+    tid = f"corpus-equivdim-{uuid.uuid4().hex[:6]}"
+    doc = json.loads(STRUCTURED_EDI_JSON)
+    doc["invoice_no"] = f"INV-EQ-{uuid.uuid4().hex[:5].upper()}"
+    doc["lines"][0]["description"] = "Industrial Brass Valve 2.0-inch"
+    monkeypatch.setenv("DISABLE_REMOTE_OTLP", "true")
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    monkeypatch.delenv("GROQ_API_KEY", raising=False)
+    try:
+        job_id = _enqueue_job(
+            tenant_id=tid,
+            raw_text=json.dumps(doc, indent=2),
+            preset="custom",
+            mode="operated",
+            simulate_upstream_timeout=False,
+        )
+        claimed = worker.claim_next_job("corpus-equivdim-worker", target_job_id=job_id)
+        res = await worker.execute_claimed_job(claimed)
+        assert res["status"] == "AUTHORIZED"
+        assert res["verdict"]["authorized_amount_minor"] == 24850800
+    finally:
+        with db_conn() as conn:
+            conn.execute("DELETE FROM sandbox_tenants WHERE tenant_id = %s", (tid,))
+            conn.commit()
+
+
+def test_closed_currency_policy_case_insensitive_and_iso4217_coverage():
+    from payproof.verification.kernel import _currency_grounded
+
+    # Lowercase unsupported / non-matching ISO currencies and newly covered ISO codes like KES must fail.
+    assert _currency_grounded("Grand Total: aed 248508.00", "INR") is False
+    assert _currency_grounded('{"currency": "aed", "total": "INR 248508.00"}', "INR") is False
+    assert _currency_grounded("Freight fee: kes 5000\nGrand Total: INR 248508.00", "INR") is False
+    assert _currency_grounded("Grand Total: KES 248508.00", "INR") is False
+    assert _currency_grounded("Grand Total: AED 248508.00", "AED") is False
+    # Natural English homograph words like lowercase "all" must not trigger false rejection.
+    assert _currency_grounded("Includes all 48 cases. Grand Total: INR 248508.00", "INR") is True
+
+
+@pytest.mark.asyncio
+async def test_json_aware_edi_object_span_binding_handles_escaped_keys_and_blocks_unbound_citations(monkeypatch):
+    monkeypatch.setenv("DISABLE_REMOTE_OTLP", "true")
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    monkeypatch.delenv("GROQ_API_KEY", raising=False)
+
+    # 1) Unicode-escaped "lines" key (\u006cines) still binds exact object span cleanly and authorizes.
+    tid_ok = f"corpus-escok-{uuid.uuid4().hex[:6]}"
+    escaped_ok = STRUCTURED_EDI_JSON.replace('"lines"', '"\\u006cines"').replace("INV-2026-9104", f"INV-ESCOK-{uuid.uuid4().hex[:5].upper()}")
+    try:
+        job_ok = _enqueue_job(
+            tenant_id=tid_ok,
+            raw_text=escaped_ok,
+            preset="custom",
+            mode="operated",
+            simulate_upstream_timeout=False,
+        )
+        claimed_ok = worker.claim_next_job("corpus-escok-worker", target_job_id=job_ok)
+        res_ok = await worker.execute_claimed_job(claimed_ok)
+        assert res_ok["status"] == "AUTHORIZED"
+        assert res_ok["verdict"]["authorized_amount_minor"] == 24850800
+    finally:
+        with db_conn() as conn:
+            conn.execute("DELETE FROM sandbox_tenants WHERE tenant_id = %s", (tid_ok,))
+            conn.commit()
+
+    # 2) Citation pointing ONLY outside the JSON lines[0] object (header fields instead of lines[0]) must block on Invariant E.
+    tid_bad = f"corpus-escbad-{uuid.uuid4().hex[:6]}"
+    unbound_text = STRUCTURED_EDI_JSON.replace(
+        '"INV-2026-9104"', f'"INV-UNBOUND-{uuid.uuid4().hex[:5].upper()}"'
+    )
+    scrub_bad = scrub_pii(unbound_text)
+    ext_bad = try_parse_structured_edi(unbound_text, scrub_bad)
+    ext_bad["evidence_spans"] = [sp for sp in ext_bad["evidence_spans"] if sp.get("field") != "line_item"]
+    ext_bad["evidence_spans"].append({"field": "line_item", "quote": "Sharma Industrial Supplies Pvt. Ltd."})
+    try:
+        job_bad = _enqueue_job(
+            tenant_id=tid_bad,
+            raw_text=unbound_text,
+            preset="custom",
+            mode="operated",
+            simulate_upstream_timeout=False,
+        )
+        claimed_bad = worker.claim_next_job("corpus-escbad-worker", target_job_id=job_bad)
+        verdict_bad = evaluate_and_commit(
+            job_id=job_bad,
+            tenant_id=tid_bad,
+            fencing_token=claimed_bad["fencing_token"],
+            scrub=scrub_bad,
+            extraction=ext_bad,
+        )
+        assert verdict_bad.status == "BLOCKED"
+        assert verdict_bad.reason_code == "INSUFFICIENT_EVIDENCE"
+        assert verdict_bad.authorized_amount_minor == 0
+        _assert_zero_disbursement(tid_bad, "PO-7790")
+    finally:
+        with db_conn() as conn:
+            conn.execute("DELETE FROM sandbox_tenants WHERE tenant_id = %s", (tid_bad,))
+            conn.commit()
+
+
+@pytest.mark.asyncio
+async def test_otlp_partial_success_rejection_marks_retry_pending(monkeypatch):
+    tid = f"corpus-otlp-part-{uuid.uuid4().hex[:6]}"
+    job_id = _enqueue_job(
+        tenant_id=tid,
+        raw_text=STRUCTURED_EDI_JSON,
+        preset="structured_fastpath",
+        mode="operated",
+        simulate_upstream_timeout=False,
+    )
+    try:
+        monkeypatch.setenv("DISABLE_REMOTE_OTLP", "true")
+        claimed = worker.claim_next_job("partial-otlp-worker", target_job_id=job_id)
+        await worker.execute_claimed_job(claimed)
+
+        def partial_handler(request):
+            return httpx.Response(200, json={"partialSuccess": {"rejectedSpans": 2}})
+
+        factory = lambda **kwargs: httpx.AsyncClient(transport=httpx.MockTransport(partial_handler), **kwargs)
+        monkeypatch.setenv("DISABLE_REMOTE_OTLP", "false")
+        monkeypatch.setenv("INFRIQA_OTLP_ENDPOINT", "https://telemetry.invalid/otel-json")
+        monkeypatch.setattr(otlp, "httpx", SimpleNamespace(AsyncClient=factory, HTTPError=httpx.HTTPError))
+
+        with db_conn() as conn:
+            spans = conn.execute("SELECT * FROM ops_trace_spans WHERE job_id = %s", (job_id,)).fetchall()
+        status = await otlp.export_otlp_trace(claimed["trace_id"], job_id, spans, keep_retry_pending=True)
+        assert status == "retry_pending"
+        with db_conn() as conn:
+            statuses = {
+                r["otlp_delivery_status"]
+                for r in conn.execute("SELECT otlp_delivery_status FROM ops_trace_spans WHERE job_id = %s", (job_id,)).fetchall()
+            }
+        assert statuses == {"retry_pending"}
+    finally:
+        with db_conn() as conn:
+            conn.execute("DELETE FROM sandbox_tenants WHERE tenant_id = %s", (tid,))
+            conn.commit()
+
+
+def test_expired_lease_blocked_after_unique_authorization_insert_contention():
+    import psycopg
+    import threading
+    from payproof.ledger.db import get_dsn
+
+    tid = f"corpus-uniq-contend-{uuid.uuid4().hex[:6]}"
+    try:
+        inv_text = json.dumps({
+            **json.loads(STRUCTURED_EDI_JSON),
+            "invoice_no": "INV-CONTEND-UNIQUE-1",
+        }, indent=2)
+        job_a = _enqueue_job(tenant_id=tid, raw_text=inv_text, preset="custom", mode="operated", simulate_upstream_timeout=False)
+        job_b = _enqueue_job(tenant_id=tid, raw_text=inv_text, preset="custom", mode="operated", simulate_upstream_timeout=False)
+        claim_b = worker.claim_next_job("contend-worker-b", target_job_id=job_b, lease_seconds=1)
+        scrub = scrub_pii(inv_text)
+        ext = try_parse_structured_edi(inv_text, scrub)
+
+        # Hold uncommitted duplicate invoice row on job_a while holding po_lines lock until job_b's lease expires.
+        lock_ready = threading.Event()
+        release = threading.Event()
+
+        def blocker():
+            with psycopg.connect(get_dsn(), autocommit=False) as conn_a:
+                with conn_a.cursor() as cur_a:
+                    cur_a.execute(
+                        "SELECT 1 FROM po_lines WHERE tenant_id = %s AND po_id = 'PO-7790' FOR UPDATE",
+                        (tid,),
+                    )
+                    lock_ready.set()
+                    release.wait(timeout=3.0)
+                conn_a.rollback()
+
+        t_block = threading.Thread(target=blocker, daemon=True)
+        t_block.start()
+        assert lock_ready.wait(timeout=2.0)
+
+        def unblocker():
+            time.sleep(1.3)
+            release.set()
+
+        threading.Thread(target=unblocker, daemon=True).start()
+
+        verdict_b = evaluate_and_commit(
+            job_id=job_b,
+            tenant_id=tid,
+            fencing_token=claim_b["fencing_token"],
+            scrub=scrub,
+            extraction=ext,
+        )
+        t_block.join(timeout=3.0)
+        assert verdict_b.stale_rejected is True
+        assert verdict_b.reason_code == "STALE_FENCING_TOKEN"
+        _assert_zero_disbursement(tid, "PO-7790")
+    finally:
+        with db_conn() as conn:
+            conn.execute("DELETE FROM sandbox_tenants WHERE tenant_id = %s", (tid,))
+            conn.commit()

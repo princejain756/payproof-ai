@@ -13,6 +13,8 @@ from psycopg.types.json import Jsonb
 
 from payproof.extraction.extractor import _edi_payload, try_parse_structured_edi
 from payproof.extraction.scrubber import (
+    ENGLISH_HOMOGRAPH_CURRENCIES,
+    ISO_4217_CURRENCY_CODES,
     ScrubResult,
     _GSTIN_RE,
     _UNRESOLVED_ADJUSTMENT_RE,
@@ -417,13 +419,7 @@ _MONETARY_CURRENCY_PATTERNS = {
 }
 
 
-_EXTRA_CURRENCY_CODES = (
-    "INR", "USD", "EUR", "GBP", "JPY", "CAD", "AUD", "SGD", "CHF", "AED", "SAR",
-    "CNY", "HKD", "NZD", "SEK", "NOK", "DKK", "ZAR", "BRL", "MXN", "KRW", "THB",
-    "MYR", "IDR", "PHP", "VND", "PLN", "CZK", "TRY", "ILS", "QAR", "KWD", "OMR",
-    "BHD", "PKR", "BDT", "LKR", "NPR",
-)
-_EXTRA_CURRENCY_CODE_SET = set(_EXTRA_CURRENCY_CODES)
+_SUPPORTED_SETTLEMENT_CURRENCIES = frozenset({"INR", "USD", "EUR", "GBP"})
 _EXTRA_CURRENCY_SYMBOLS = {
     "¥": "JPY",
     "₩": "KRW",
@@ -447,16 +443,21 @@ def _detect_monetary_currencies(raw_text: str) -> set[str]:
         if re.search(rf"{re.escape(sym)}\s*[0-9]", raw_text):
             detected.add(code)
     for m in re.finditer(
-        r'["\']?currency["\']?\s*[:\-=]\s*["\']?([A-Z]{3})["\']?',
+        r'["\']?currency["\']?\s*[:\-=]\s*["\']?([A-Za-z]{3})["\']?',
         raw_text,
+        re.I,
     ):
         detected.add(m.group(1).upper())
     for m in re.finditer(
-        r"(?<![A-Za-z0-9_-])([A-Z]{3})\s+[0-9][\d,]*(?:\.\d{1,2})?|(?<![A-Za-z0-9_-])[0-9][\d,]*(?:\.\d{1,2})?\s+([A-Z]{3})\b",
+        r"(?<![A-Za-z0-9_-])([A-Za-z]{3})\s+[0-9][\d,]*(?:\.\d{1,2})?|(?<![A-Za-z0-9_-])[0-9][\d,]*(?:\.\d{1,2})?\s+([A-Za-z]{3})\b",
         raw_text,
+        re.I,
     ):
-        tok = (m.group(1) or m.group(2) or "").upper()
-        if tok in _EXTRA_CURRENCY_CODE_SET:
+        raw_tok = m.group(1) or m.group(2) or ""
+        tok = raw_tok.upper()
+        if tok in ISO_4217_CURRENCY_CODES:
+            if tok in ENGLISH_HOMOGRAPH_CURRENCIES and raw_tok != tok:
+                continue
             detected.add(tok)
     return detected
 
@@ -467,7 +468,7 @@ def _currency_grounded(
     labeled_totals: list[tuple[int, str | None]] | None = None,
 ) -> bool:
     currency = po_currency.upper()
-    if currency not in _EXTRA_CURRENCY_CODE_SET:
+    if currency not in _SUPPORTED_SETTLEMENT_CURRENCIES:
         return False
     detected = _detect_monetary_currencies(raw_text)
     if detected != {currency}:
@@ -478,14 +479,22 @@ def _currency_grounded(
     return True
 
 
-_SPEC_DIM_INCH_RE = re.compile(r'(?<![\w./-])(\d+(?:/\d+)?(?:\.\d+)?)\s*(?:-?\s*inch(?:es)?\b|\s*in\b|")', re.I)
-_SPEC_DN_MM_RE = re.compile(r"\b(?:dn\s*(\d+)|(\d+(?:\.\d+)?)\s*mm)\b", re.I)
+_SPEC_DIM_INCH_RE = re.compile(
+    r'(?<![\w./-])(?:(\d+)\s*[-\s]\s*(\d+/\d+)|(\d+(?:/\d+)?(?:\.\d+)?))\s*(?:-?\s*inch(?:es)?\b|\s*in\b|")',
+    re.I,
+)
+_SPEC_DN_MM_RE = re.compile(r"\b(?:dn\s*(\d+(?:\.\d+)?)|(\d+(?:\.\d+)?)\s*mm)\b", re.I)
 _SPEC_MODEL_RE = re.compile(r"(?<![\w-])(\d{4,})(?:-([a-z0-9]+))?\b", re.I)
 _SPEC_MATERIALS = {
     "brass", "bronze", "steel", "stainless", "ptfe", "aluminum", "aluminium",
     "copper", "plastic", "pvc", "nylon", "rubber", "iron", "titanium", "ceramic",
 }
 _SKU_SPEC_STRIP_RE = re.compile(r"\b(?:[a-z0-9/.-]*\d[a-z0-9/.-]*|inch|inches)\b", re.I)
+_MONETARY_AMOUNT_STRIP_RE = re.compile(
+    r"(?:₹|rs\.?|\binr\b|\busd\b|\beur\b|\bgbp\b|\$|€|£)\s*[0-9][\d,]*(?:\.\d+)?|"
+    r"@\s*[0-9][\d,]*(?:\.\d+)?",
+    re.I,
+)
 _SPEC_NOISE_RE = re.compile(
     r"(?:₹|rs\.?|\binr\b|\busd\b|\beur\b|\bgbp\b|\$|€|£)\s*[0-9][\d,]*(?:\.\d+)?|"
     r"@\s*[0-9][\d,]*(?:\.\d+)?|"
@@ -498,9 +507,24 @@ def _parse_inch_specs(text: str) -> set[Fraction]:
     out: set[Fraction] = set()
     for m in _SPEC_DIM_INCH_RE.finditer(text):
         try:
-            out.add(Fraction(m.group(1)))
+            if m.group(1) and m.group(2):
+                out.add(Fraction(int(m.group(1))) + Fraction(m.group(2)))
+            elif m.group(3):
+                out.add(Fraction(m.group(3)))
         except (ValueError, ZeroDivisionError):
             continue
+    return out
+
+
+def _parse_dn_mm_specs(text: str) -> set[Fraction]:
+    out: set[Fraction] = set()
+    for m in _SPEC_DN_MM_RE.finditer(text):
+        val = m.group(1) or m.group(2)
+        if val:
+            try:
+                out.add(Fraction(val))
+            except (ValueError, ZeroDivisionError):
+                continue
     return out
 
 
@@ -508,21 +532,22 @@ def _item_grounded(text: str, sku_id: str, po_line: dict) -> bool:
     lower_name = po_line["sku_name"].casefold()
     allowed_catalog = " ".join([lower_name, *(a.casefold() for a in po_line["sku_aliases"])])
     lower_text = text.casefold()
-    clean_spec_text = re.sub(rf"(?<![\w-]){re.escape(sku_id.casefold())}(?![\w-])", " ", lower_text)
-    clean_spec_text = _SPEC_NOISE_RE.sub(" ", clean_spec_text)
+    clean_dim_text = re.sub(rf"(?<![\w-]){re.escape(sku_id.casefold())}(?![\w-])", " ", lower_text)
+    clean_dim_text = _MONETARY_AMOUNT_STRIP_RE.sub(" ", clean_dim_text)
+    clean_model_text = _SPEC_NOISE_RE.sub(" ", clean_dim_text)
 
     name_inches = _parse_inch_specs(lower_name)
-    text_inches = _parse_inch_specs(clean_spec_text)
+    text_inches = _parse_inch_specs(clean_dim_text)
     if name_inches and text_inches and not (text_inches <= name_inches):
         return False
 
-    name_dn_mm = {m.group(1) or m.group(2) for m in _SPEC_DN_MM_RE.finditer(lower_name)}
-    text_dn_mm = {m.group(1) or m.group(2) for m in _SPEC_DN_MM_RE.finditer(clean_spec_text)}
+    name_dn_mm = _parse_dn_mm_specs(lower_name)
+    text_dn_mm = _parse_dn_mm_specs(clean_dim_text)
     if name_dn_mm and text_dn_mm and not (text_dn_mm <= name_dn_mm):
         return False
 
     name_models = [(m.group(1), (m.group(2) or "").lower()) for m in _SPEC_MODEL_RE.finditer(lower_name)]
-    text_models = [(m.group(1), (m.group(2) or "").lower()) for m in _SPEC_MODEL_RE.finditer(clean_spec_text)]
+    text_models = [(m.group(1), (m.group(2) or "").lower()) for m in _SPEC_MODEL_RE.finditer(clean_model_text)]
     if name_models and text_models:
         name_bases = {base for base, _ in name_models}
         text_bases = {base for base, _ in text_models}
@@ -535,7 +560,7 @@ def _item_grounded(text: str, sku_id: str, po_line: dict) -> bool:
 
     name_materials = {w for w in re.findall(r"[a-z]+", lower_name) if w in _SPEC_MATERIALS}
     allowed_materials = {w for w in re.findall(r"[a-z]+", allowed_catalog) if w in _SPEC_MATERIALS}
-    text_materials = {w for w in re.findall(r"[a-z]+", clean_spec_text) if w in _SPEC_MATERIALS}
+    text_materials = {w for w in re.findall(r"[a-z]+", clean_dim_text) if w in _SPEC_MATERIALS}
     if name_materials and text_materials and not (text_materials <= allowed_materials):
         return False
 
@@ -596,48 +621,63 @@ def _extract_line_monetary_amounts(block_text: str) -> tuple[list[Decimal], list
 
 
 def _edi_line_object_ranges(raw_text: str) -> list[tuple[int, int, dict]]:
-    """Locate raw character spans for each object inside the JSON lines array."""
-    lines_key = re.search(r'"lines"\s*:\s*\[', raw_text)
-    if not lines_key:
-        return []
-    pos = lines_key.end()
+    """Locate exact raw character [start, end) spans for each object in top-level JSON 'lines'."""
+    decoder = json.JSONDecoder()
     n = len(raw_text)
-    ranges: list[tuple[int, int, dict]] = []
-    in_str = False
-    esc = False
-    obj_depth = 0
-    obj_start = -1
-    while pos < n:
-        ch = raw_text[pos]
-        if in_str:
-            if esc:
-                esc = False
-            elif ch == "\\":
-                esc = True
-            elif ch == '"':
-                in_str = False
+
+    def _skip_ws(idx: int) -> int:
+        while idx < n and raw_text[idx].isspace():
+            idx += 1
+        return idx
+
+    pos = _skip_ws(0)
+    if pos >= n or raw_text[pos] != "{":
+        return []
+    pos = _skip_ws(pos + 1)
+    while pos < n and raw_text[pos] != "}":
+        if raw_text[pos] != '"':
+            return []
+        try:
+            key, pos = decoder.raw_decode(raw_text, pos)
+        except ValueError:
+            return []
+        pos = _skip_ws(pos)
+        if pos >= n or raw_text[pos] != ":":
+            return []
+        pos = _skip_ws(pos + 1)
+        if key == "lines":
+            if pos >= n or raw_text[pos] != "[":
+                return []
+            pos = _skip_ws(pos + 1)
+            ranges: list[tuple[int, int, dict]] = []
+            while pos < n and raw_text[pos] != "]":
+                try:
+                    elem, next_pos = decoder.raw_decode(raw_text, pos)
+                except ValueError:
+                    return []
+                if not isinstance(elem, dict):
+                    return []
+                ranges.append((pos, next_pos, elem))
+                pos = _skip_ws(next_pos)
+                if pos < n and raw_text[pos] == ",":
+                    pos = _skip_ws(pos + 1)
+                elif pos < n and raw_text[pos] == "]":
+                    break
+                else:
+                    return []
+            return ranges
+        try:
+            _, pos = decoder.raw_decode(raw_text, pos)
+        except ValueError:
+            return []
+        pos = _skip_ws(pos)
+        if pos < n and raw_text[pos] == ",":
+            pos = _skip_ws(pos + 1)
+        elif pos < n and raw_text[pos] == "}":
+            break
         else:
-            if ch == '"':
-                in_str = True
-            elif ch == "{":
-                if obj_depth == 0:
-                    obj_start = pos
-                obj_depth += 1
-            elif ch == "}":
-                obj_depth -= 1
-                if obj_depth == 0 and obj_start >= 0:
-                    snippet = raw_text[obj_start : pos + 1]
-                    try:
-                        parsed = json.loads(snippet)
-                        if isinstance(parsed, dict):
-                            ranges.append((obj_start, pos + 1, parsed))
-                    except ValueError:
-                        pass
-                    obj_start = -1
-            elif ch == "]" and obj_depth == 0:
-                break
-        pos += 1
-    return ranges
+            return []
+    return []
 
 
 def _ground_line_item_rows(
@@ -645,7 +685,9 @@ def _ground_line_item_rows(
 ) -> list[tuple[int, int]] | None:
     if source_edi is not None:
         raw_objs = _edi_line_object_ranges(raw_text)
-        source_entries: list[tuple[tuple[str, Fraction, int], tuple[int, int] | None]] = []
+        if len(raw_objs) != len(source_edi["lines"]):
+            return None
+        source_entries: list[tuple[tuple[str, Fraction, int], tuple[int, int]]] = []
         for idx, item in enumerate(source_edi["lines"]):
             sku_id = item["sku_id"].strip().upper()
             if sku_id not in po_lines:
@@ -661,15 +703,13 @@ def _ground_line_item_rows(
             if factor is None:
                 return None
             base = Fraction(str(item["billed_qty"])) * Fraction(str(factor))
-            span_range: tuple[int, int] | None = None
-            if idx < len(raw_objs):
-                obj_start, obj_end, obj_parsed = raw_objs[idx]
-                if (
-                    str(obj_parsed.get("sku_id", "")).strip().upper() == sku_id
-                    and obj_parsed.get("unit_price_minor") == item["unit_price_minor"]
-                ):
-                    span_range = (obj_start, obj_end)
-            source_entries.append(((sku_id, base, item["unit_price_minor"]), span_range))
+            obj_start, obj_end, obj_parsed = raw_objs[idx]
+            if (
+                str(obj_parsed.get("sku_id", "")).strip().upper() != sku_id
+                or obj_parsed.get("unit_price_minor") != item["unit_price_minor"]
+            ):
+                return None
+            source_entries.append(((sku_id, base, item["unit_price_minor"]), (obj_start, obj_end)))
 
         if not lines_ext or len(source_entries) != len(lines_ext):
             return None
@@ -684,10 +724,8 @@ def _ground_line_item_rows(
             if match_idx is None:
                 return None
             used_entries.add(match_idx)
-            sr = source_entries[match_idx][1]
-            if sr is not None:
-                matched_ranges.append(sr)
-        return matched_ranges if len(matched_ranges) == len(lines_ext) else []
+            matched_ranges.append(source_entries[match_idx][1])
+        return matched_ranges
 
     raw_rows = raw_text.splitlines(keepends=True)
     row_offsets: list[tuple[int, int, str]] = []
@@ -1190,24 +1228,6 @@ def _evaluate_in_tx(cur, job_id, tenant_id, fencing_token, scrub, extraction, co
     ]
     if not source_lines:
         all_lines_cited = False
-    elif source_edi is not None and (grounded_line_ranges is None or not grounded_line_ranges):
-        used_edi_spans: set[int] = set()
-        all_lines_cited = True
-        for line in source_lines:
-            matched_idx = None
-            for idx, span in enumerate(valid_span_objs):
-                if idx in used_edi_spans:
-                    continue
-                if (
-                    _item_grounded(span["quote"], line[0], po_lines[line[0]])
-                    or bool(_source_quantities(span["quote"]) & _billed_quantities(line, po_lines[line[0]]))
-                ):
-                    matched_idx = idx
-                    break
-            if matched_idx is None:
-                all_lines_cited = False
-                break
-            used_edi_spans.add(matched_idx)
     elif grounded_line_ranges is None or len(grounded_line_ranges) != len(source_lines):
         all_lines_cited = False
     else:

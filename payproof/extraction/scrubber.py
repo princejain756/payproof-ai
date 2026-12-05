@@ -12,6 +12,26 @@ _NON_BANK_ID_PREFIX_RE = re.compile(
     r"(?:no\.?|number|id|#)?\s*[:#\-]?\s*(?:\+\d{1,3}[-\s]?)?$",
     re.I,
 )
+ISO_4217_CURRENCY_CODES = frozenset({
+    "AED", "AFN", "ALL", "AMD", "ANG", "AOA", "ARS", "AUD", "AWG", "AZN",
+    "BAM", "BBD", "BDT", "BGN", "BHD", "BIF", "BMD", "BND", "BOB", "BRL",
+    "BSD", "BTN", "BWP", "BYN", "BZD", "CAD", "CDF", "CHF", "CLP", "CNY",
+    "COP", "CRC", "CUP", "CVE", "CZK", "DJF", "DKK", "DOP", "DZD", "EGP",
+    "ERN", "ETB", "EUR", "FJD", "FKP", "GBP", "GEL", "GHS", "GIP", "GMD",
+    "GNF", "GTQ", "GYD", "HKD", "HNL", "HRK", "HTG", "HUF", "IDR", "ILS",
+    "INR", "IQD", "IRR", "ISK", "JMD", "JOD", "JPY", "KES", "KGS", "KHR",
+    "KMF", "KPW", "KRW", "KWD", "KYD", "KZT", "LAK", "LBP", "LKR", "LRD",
+    "LSL", "LYD", "MAD", "MDL", "MGA", "MKD", "MMK", "MNT", "MOP", "MRU",
+    "MUR", "MVR", "MWK", "MXN", "MYR", "MZN", "NAD", "NGN", "NIO", "NOK",
+    "NPR", "NZD", "OMR", "PAB", "PEN", "PGK", "PHP", "PKR", "PLN", "PYG",
+    "QAR", "RON", "RSD", "RUB", "RWF", "SAR", "SBD", "SCR", "SDG", "SEK",
+    "SGD", "SHP", "SLE", "SLL", "SOS", "SRD", "SSP", "STN", "SVC", "SYP",
+    "SZL", "THB", "TJS", "TMT", "TND", "TOP", "TRY", "TTD", "TWD", "TZS",
+    "UAH", "UGX", "USD", "UYU", "UZS", "VES", "VND", "VUV", "WST", "XAF",
+    "XCD", "XOF", "XPF", "XXX", "YER", "ZAR", "ZMW", "ZWL",
+    "BTC", "ETH", "USDT", "USDC",
+})
+ENGLISH_HOMOGRAPH_CURRENCIES = frozenset({"ALL", "BAM", "BOB", "CUP", "GEL", "PEN", "SOS", "TOP", "TRY"})
 _BANK_LINE_CONTEXT_RE = re.compile(
     r"\b(?:account|acct|bank|remit|remittance|beneficiary|ifsc|iban|wire|neft|rtgs|imps)\b",
     re.I,
@@ -26,9 +46,9 @@ _PAYABLE_TOTAL_RE = re.compile(
     r"|Totals?(?:\s+(?:Amount|Due|Payable|Owed|Outstanding|Remaining))?"
     r"|(?:Amount|Balance)(?:\s+(?:Total|Due|Payable|Owed|Outstanding|Remaining))+"
     r"|Payable(?:\s+(?:Amount|Balance))?"
-    r")\s*(?:\([^)\n]{1,40}\)\s*)?(?:[:\-]\s*(?:(INR|Rs\.?|USD|EUR|GBP|₹|\$|€|£)\s*)?|\s+(INR|Rs\.?|USD|EUR|GBP|₹|\$|€|£)\s*)"
+    r")\s*(?:\([^)\n]{1,40}\)\s*)?(?:[:\-]\s*(?:(Rs\.?|[A-Za-z]{3}|[₹$€£¥₩₽₪₫₱฿₺₴₦])\s*)?|\s+(Rs\.?|[A-Za-z]{3}|[₹$€£¥₩₽₪₫₱฿₺₴₦])\s*)"
     r"([0-9][0-9,]*(?:\.\d{1,2})?)(?![\d.,])"
-    r"(?:\s*(INR|Rs\.?|USD|EUR|GBP)\b)?",
+    r"(?:\s*(Rs\.?|[A-Za-z]{3})\b)?",
     re.I | re.M,
 )
 _GRAND_TOTAL_RE = _PAYABLE_TOTAL_RE
@@ -111,19 +131,41 @@ def _is_non_bank_identifier(raw_text: str, start: int, end: int, digits: str) ->
     return len(digits) == 9 and not _BANK_LINE_CONTEXT_RE.search(line_text)
 
 
+_CURRENCY_SYMBOL_MAP = {
+    "₹": "INR",
+    "RS": "INR",
+    "INR": "INR",
+    "$": "USD",
+    "USD": "USD",
+    "€": "EUR",
+    "EUR": "EUR",
+    "£": "GBP",
+    "GBP": "GBP",
+    "¥": "JPY",
+    "₩": "KRW",
+    "₽": "RUB",
+    "₪": "ILS",
+    "₫": "VND",
+    "₱": "PHP",
+    "฿": "THB",
+    "₺": "TRY",
+    "₴": "UAH",
+    "₦": "NGN",
+}
+
+
 def _normalize_currency_marker(marker: str | None) -> str | None:
     if not marker:
         return None
-    m = marker.strip().upper().rstrip(".")
-    if m in ("₹", "RS", "INR"):
-        return "INR"
-    if m in ("$", "USD"):
-        return "USD"
-    if m in ("€", "EUR"):
-        return "EUR"
-    if m in ("£", "GBP"):
-        return "GBP"
-    return m
+    raw = marker.strip()
+    m = raw.upper().rstrip(".")
+    if m in _CURRENCY_SYMBOL_MAP:
+        return _CURRENCY_SYMBOL_MAP[m]
+    if m in ISO_4217_CURRENCY_CODES:
+        if m in ENGLISH_HOMOGRAPH_CURRENCIES and raw != raw.upper():
+            return None
+        return m
+    return None
 
 
 def extract_labeled_totals_with_currency(raw_text: str) -> list[tuple[int, str | None]]:
