@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { CheckCircle2, Lock, ShieldAlert, XCircle } from "lucide-react";
 import type { InvariantItem, KernelVerdict } from "../lib/api";
-import { formatINRFromMinor } from "../lib/displayLabels";
+import { formatMoneyFromMinor } from "../lib/displayLabels";
 
 interface ReconciliationTapeProps {
   verdict: KernelVerdict | null;
@@ -36,7 +36,8 @@ export function ReconciliationTape({
   const supOk = invByCode.S ? invByCode.S.passed : verdict?.status === "AUTHORIZED";
   const qtyOk = invByCode.R ? invByCode.R.passed : verdict?.status === "AUTHORIZED";
   const mathOk = invByCode.M ? invByCode.M.passed : verdict?.status === "AUTHORIZED";
-  const bankOk = invByCode.B ? invByCode.B.passed : Boolean(inv?.bank_matches_registry);
+  const bankCheck = invByCode.B?.passed;
+  const bankComparable = Boolean(po && inv);
 
   const failedInvariants = invariants.filter((i) => !i.passed);
   const activeInvariant =
@@ -48,10 +49,7 @@ export function ReconciliationTape({
   const deliveredTotalMinor = grn?.delivered_value_minor;
   const billedQuantity = inv?.billed_qty_raw ?? inv?.billed_display;
   const currency = verdict?.currency ?? "INR";
-  const formatMoney = (minor: number) =>
-    currency === "INR"
-      ? formatINRFromMinor(minor, { decimals: 2 })
-      : new Intl.NumberFormat("en-IN", { style: "currency", currency }).format(minor / 100);
+  const formatMoney = (minor: number) => formatMoneyFromMinor(minor, currency);
 
   const rows = [
     {
@@ -98,12 +96,12 @@ export function ReconciliationTape({
     },
     {
       field: "Beneficiary Bank",
-      poVal: po?.verified_bank ?? "HDFC ••4201 (HDFC0001428)",
-      grnVal: "Locked to PO vendor registry",
-      invVal: inv ? `${inv.requested_bank_masked} (${inv.requested_ifsc})` : "Pending",
-      ok: Boolean(bankOk),
-      statusLabel: bankOk ? "Matches Registry" : "Account Swap",
-      quote: !bankOk && inv ? inv.requested_ifsc : null,
+      poVal: po?.verified_bank ?? "Unavailable",
+      grnVal: po && bankCheck != null ? "Locked to PO vendor registry" : "Unavailable",
+      invVal: inv ? `${inv.requested_bank_masked} (${inv.requested_ifsc})` : "Unavailable",
+      ok: bankComparable ? bankCheck : undefined,
+      statusLabel: bankCheck == null ? "Unverified" : !bankComparable ? "Unavailable" : bankCheck ? "Matches Registry" : "Account Swap",
+      quote: bankComparable && bankCheck === false ? inv?.requested_ifsc ?? null : null,
     },
   ];
 
@@ -143,7 +141,7 @@ export function ReconciliationTape({
                   key={row.field}
                   onClick={() => row.quote && onSelectQuote?.(row.quote)}
                   className={`transition-colors ${
-                    !row.ok
+                    row.ok === false
                       ? "bg-rose-50/55 dark:bg-rose-950/20 hover:bg-rose-50/85 dark:hover:bg-rose-950/30"
                       : "hover:bg-subtle/35"
                   } ${row.quote ? "cursor-pointer" : ""}`}
@@ -154,7 +152,7 @@ export function ReconciliationTape({
                   <td className="py-1.5 px-3 text-ink numeral">{row.poVal}</td>
                   <td
                     className={`py-1.5 px-3 numeral ${
-                      !row.ok && row.field.startsWith("Quantity")
+                      row.ok === false && row.field.startsWith("Quantity")
                         ? "font-semibold text-rose-700 dark:text-rose-300"
                         : "text-ink"
                     }`}
@@ -163,7 +161,7 @@ export function ReconciliationTape({
                   </td>
                   <td
                     className={`py-1.5 px-3 numeral ${
-                      !row.ok && row.field.startsWith("Beneficiary")
+                      row.ok === false && row.field.startsWith("Beneficiary")
                         ? "font-semibold text-rose-700 dark:text-rose-300"
                         : "text-ink font-medium"
                     }`}
@@ -171,7 +169,9 @@ export function ReconciliationTape({
                     {row.invVal}
                   </td>
                   <td className="py-1.5 px-4 text-right whitespace-nowrap">
-                    {row.ok ? (
+                    {row.ok == null ? (
+                      <span className="text-xs text-muted">{row.statusLabel}</span>
+                    ) : row.ok ? (
                       <span className="inline-flex items-center gap-1 rounded-md border border-emerald-700/20 bg-emerald-50 dark:bg-emerald-950/60 px-2 py-0.5 text-xs font-semibold text-emerald-800 dark:text-emerald-200">
                         <CheckCircle2 className="h-3 w-3 shrink-0" />
                         {row.statusLabel}
@@ -192,20 +192,22 @@ export function ReconciliationTape({
         {/* Mobile Stacked Cards (failed checks prioritized first on 390px) */}
         <div className="md:hidden divide-y divide-line">
           {[...rows]
-            .sort((a, b) => Number(a.ok) - Number(b.ok))
+            .sort((a, b) => Number(a.ok !== false) - Number(b.ok !== false))
             .map((row) => (
             <div
               key={row.field}
               onClick={() => row.quote && onSelectQuote?.(row.quote)}
               className={`p-3.5 space-y-2 ${
-                !row.ok ? "bg-rose-50/50 dark:bg-rose-950/20" : ""
+                row.ok === false ? "bg-rose-50/50 dark:bg-rose-950/20" : ""
               }`}
             >
               <div className="flex items-center justify-between gap-2">
                 <span className="text-xs font-semibold text-ink">{row.field}</span>
                 <span
                   className={`rounded-md border px-2 py-0.5 text-[11px] font-semibold whitespace-nowrap ${
-                    row.ok
+                    row.ok == null
+                      ? "border-line text-muted"
+                      : row.ok
                       ? "border-emerald-700/20 bg-emerald-50 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-200"
                       : "border-rose-700/25 bg-rose-50 text-rose-800 dark:bg-rose-950/70 dark:text-rose-200"
                   }`}

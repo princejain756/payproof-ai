@@ -36,6 +36,24 @@ jobs:
           DATABASE_URL: postgresql://payproof:payproof_ci_password@127.0.0.1:5432/payproof
           DISABLE_REMOTE_OTLP: "true"
         run: pytest -v tests/
+      - name: Build images and verify release metadata
+        shell: bash
+        env:
+          DATABASE_URL: postgresql://payproof:payproof_ci_password@127.0.0.1:5432/payproof
+        run: |
+          set -euo pipefail
+          docker build -t payproof-api:ci .
+          docker build --build-arg GIT_SHA="$GITHUB_SHA" -t payproof-api:commit .
+          docker build --build-arg GIT_SHA="$GITHUB_SHA" -f Dockerfile.worker -t payproof-worker:ci .
+          smoke_test() {
+            docker run --rm -d --name payproof-smoke --network host -e DATABASE_URL "$1"
+            curl --fail --silent --show-error --retry 15 --retry-connrefused --retry-delay 1 "$2" |
+              jq -e --arg sha "$3" '.commit_sha == $sha'
+            docker stop payproof-smoke
+          }
+          smoke_test payproof-api:ci http://127.0.0.1:8000/health/live dev
+          smoke_test payproof-api:commit http://127.0.0.1:8000/health/live "$GITHUB_SHA"
+          smoke_test payproof-worker:ci http://127.0.0.1:8001/health/live "$GITHUB_SHA"
 
   frontend-build:
     runs-on: ubuntu-latest
@@ -51,5 +69,6 @@ jobs:
         run: |
           npm ci
           npm run typecheck
+          node --test ../../tests/frontend/*.test.mjs
           npm run build
           test -z "$(git status --porcelain ../../static/)"

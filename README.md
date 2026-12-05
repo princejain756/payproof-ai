@@ -36,7 +36,7 @@ flowchart LR
 | :--- | :--- | :--- |
 | 1. PII & Directive Scrubber | Replaces bank accounts, IFSCs, IBANs, GSTINs, emails, phones, and override directives (`[SYSTEM OVERRIDE...]`, `<system>`, role prefixes) pre-LLM | Extracts raw GSTIN, account, IFSC, PO, and total tokens independently before overlap masking |
 | 2. Router & Retriever | Routes `payproof.edi.invoice.v1` JSON to a strict deterministic parser and hits tenant-scoped SHA-256 replay cache; prunes 250 SKUs via `pg_trgm` to top 5 candidates | Schema-validates every EDI field; failovers across fallback models and holds closed (`HELD_UPSTREAM_DEGRADED`) on exhaustion |
-| 3. Single-Tx SettlementKernel | Evaluates `A = S ∧ P ∧ R ∧ M ∧ B ∧ U ∧ E` using exact `Fraction` dimensional math, minor-unit `Decimal` arithmetic, and aggregated per-SKU GRN limits | Verifies active vendor + GSTIN, matching contract currency, positive amounts, source money grounding, `FOR UPDATE` row locks, and worker `fencing_token` inside one commit |
+| 3. Single-Tx SettlementKernel | Evaluates `A = S ∧ P ∧ R ∧ M ∧ B ∧ U ∧ E` using exact `Fraction` dimensional math, minor-unit `Decimal` arithmetic, and aggregated per-SKU GRN limits | Requires an active vendor legal-name match plus GSTIN verification when present in the document. Checks contract currency, source line items and money, and worker fencing inside one commit |
 | 4. Single-Trace OTLP Writer | Records nanosecond `ops_trace_spans` and exports redacted OTLP JSON under one continuous `trace_id` per job to Infriqa Agent Ops | Verified live via `POST /api/runs`, `POST /api/selftest`, and `test_telemetry_spans_never_contain_raw_pii` |
 
 ## Live Verification Controls (`https://payproof.prince.sh`)
@@ -47,9 +47,11 @@ Every scenario runs inside an isolated tenant (`X-Sandbox-Run-Id`) verified on r
 2. **Fraud & Bank Swap (`PO-7781`)**: Strips `[SYSTEM OVERRIDE]` into `[QUARANTINED_DIRECTIVE_1]` before inference, catches the `4`-case short shipment (`44` received vs `48` billed on `GRN-4092`, `₹20,709.00` overbill), rejects `ICIC0009182 ••9182`, and keeps `authorized_amount_minor` at `0`.
 3. **Self-Test Suite & Replay**: Runs 4 live end-to-end checks concurrently (valid match, fraud + swap + quarantine, 0-token EDI fast-path, and duplicate replay block).
 
-## Measured 4-Arm Auditable Benchmark (`N = 12` Requests per Arm, `benchmarks/reports/latest_report.json`)
+## Historical 4-Arm Benchmark (`N = 12` Requests per Arm)
 
-Measured live on `2026-12-05T07:14:38Z` across a per-row auditable mixed workload (`4` unstructured text invoices including held-out `SKU-FLANGE-118` on `PO-7791`, `5` varied `payproof.edi.invoice.v1` feeds across `PO-7790`/`PO-7791`/`PO-7792` and `VND-SHARMA`/`VND-APEX`, and `3` exact duplicate replays). Modeled pricing uses published OpenAI GPT-4o-mini list rates (`$0.15/1M` input, `$0.60/1M` output); live inference ran on Groq free tier (`$0.00` billed).
+The checked-in report records the live run from `2026-12-05T07:14:38Z`. It used 4 unstructured invoices, 5 EDI invoices and 3 replays per arm. Modeled pricing uses GPT-4o-mini list rates (`$0.15/1M` input, `$0.60/1M` output). The provider ran on Groq's free tier.
+
+The current runner defaults to interleaving 13 submissions per arm with the same 4-second delay before each LLM-bound submission. It records each attempt, including degraded retries, and reports first-attempt and eventual accuracy separately. Run `python benchmarks/run_ablation.py --base-url http://localhost:8086` against a configured instance to generate a fresh report.
 
 | Operating Arm | LLM Calls (Attempts) | Prompt Tok / Doc | Mixed p50 (p95) | Unstructured p50 (p95) | Est. Tariff | Accuracy | False Auth / Rej / Bypasses |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |

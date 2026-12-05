@@ -1,4 +1,5 @@
 from fractions import Fraction
+import json
 import uuid
 
 import pytest
@@ -44,6 +45,15 @@ def test_pii_scrubber_and_span_roundtrip():
     assert "882104559182" in restored
 
 
+def test_span_offsets_count_unicode_codepoints_before_account_tokens():
+    raw = "📦 Invoice 07\nRemit to: 409281734201"
+    scrub = scrub_pii(raw)
+    start, end, quote = scrub.map_quote_to_raw_span("Remit to: [ACCT_TOKEN_1]")
+    assert (start, end) == (13, 35)
+    assert raw[start:end] == quote == "Remit to: 409281734201"
+    assert len(raw[:start].encode("utf-16-le")) // 2 == start + 1
+
+
 def test_top5_sku_retrieval_hits_target():
     scrub = scrub_pii(LEGITIMATE_INVOICE_TEXT)
     skus, engine = retrieve_top_k_skus(scrub.tokenized_text, k=5)
@@ -51,13 +61,19 @@ def test_top5_sku_retrieval_hits_target():
     assert any(s["sku_id"] == "SKU-VALVE-204" for s in skus), f"Engine {engine} missed SKU-VALVE-204"
 
 
-@pytest.mark.parametrize("include_total", [True, False])
-def test_clean_three_way_match_and_fractional_pack(include_total):
+@pytest.mark.parametrize("defect", [None, "total", "line_amount", "currency", "item_quantity", "citation"])
+def test_clean_three_way_match_and_fractional_pack(defect):
     tid = f"unit-clean-{uuid.uuid4().hex[:8]}"
     ensure_tenant_seeded(tid)
     raw = LEGITIMATE_INVOICE_TEXT
-    if not include_total:
+    if defect == "total":
         raw = raw.replace("Grand Total Due: INR 2,48,508.00\n", "")
+    elif defect == "line_amount":
+        raw = raw.replace(" @ INR 4,387.50 per case", "").replace("Line Subtotal: INR 2,10,600.00\n", "")
+    elif defect == "currency":
+        raw = raw.replace("INR ", "")
+    elif defect == "item_quantity":
+        raw = raw.replace("2 pallets (48 cases)", "4 pallets (96 cases)") + "\nFreight: 2 pallets (48 cases)"
     scrub = scrub_pii(raw)
     job_id = _insert_dummy_job(tid, raw, fencing_token=1)
 
@@ -83,8 +99,11 @@ def test_clean_three_way_match_and_fractional_pack(include_total):
         "evidence_spans": [
             {"field": "invoice_no", "quote": "INV-2026-8841"},
             {"field": "po_number", "quote": "PO-7782"},
+            {"field": "line_item", "quote": "Industrial Brass Valve 2-inch"},
         ],
     }
+    if defect == "citation":
+        ext["evidence_spans"].pop()
     verdict = evaluate_and_commit(
         job_id=job_id,
         tenant_id=tid,
@@ -92,7 +111,12 @@ def test_clean_three_way_match_and_fractional_pack(include_total):
         scrub=scrub,
         extraction=ext,
     )
+    if defect:
+        assert verdict.reason_code == "INSUFFICIENT_EVIDENCE"
+        assert any(i["code"] == "E" and not i["passed"] for i in verdict.invariants)
+        return
     assert verdict.status == "AUTHORIZED"
+    assert "GSTIN 27AABCS1429B1Z5 verified" in next(i["detail"] for i in verdict.invariants if i["code"] == "S")
     assert verdict.authorized_amount_minor == 24850800
     assert verdict.beneficiary_source == "TRUSTED_REGISTRY"
     assert verdict.beneficiary_bank_masked == "••4201"
@@ -151,8 +175,15 @@ def test_bank_swap_caught_even_if_llm_forged_clean_account():
 def test_partial_shipment_allowed_across_split_invoices():
     tid = f"unit-split-{uuid.uuid4().hex[:8]}"
     ensure_tenant_seeded(tid)
-    raw1 = "TAX INVOICE #INV-SPLIT-1\nPO-7781\n1 pallet (24 cases) Industrial Brass Valve 2-inch\nGrand Total: INR 1,24,254.00\nRemit 409281734201 HDFC0001428"
-    raw2 = "TAX INVOICE #INV-SPLIT-2\nPO-7781\n20 cases Industrial Brass Valve 2-inch\nGrand Total: INR 1,03,545.00\nRemit 409281734201 HDFC0001428"
+    def source(invoice_no, qty, total):
+        return (
+            f"TAX INVOICE #{invoice_no}\nFrom: Sharma Industrial Supplies Pvt. Ltd.\nPO-7781\n"
+            f"Industrial Brass Valve | {qty} @ INR 4,387.50 per case\n"
+            f"Grand Total: INR {total}\nRemit 409281734201 HDFC0001428"
+        )
+
+    raw1 = source("INV-SPLIT-1", "1 pallet (24 cases)", "1,24,254.00")
+    raw2 = source("INV-SPLIT-2", "20 cases", "1,03,545.00")
 
     # First invoice: 1 pallet (24 cases) <= 44 received -> AUTHORIZED
     s1 = scrub_pii(raw1)
@@ -164,6 +195,7 @@ def test_partial_shipment_allowed_across_split_invoices():
         scrub=s1,
         extraction={
             "vendor_id": "VND-SHARMA",
+            "vendor_name": "Sharma Industrial Supplies Pvt. Ltd.",
             "invoice_no": "INV-SPLIT-1",
             "po_number": "PO-7781",
             "currency": "INR",
@@ -171,11 +203,12 @@ def test_partial_shipment_allowed_across_split_invoices():
             "subtotal_minor": 24 * 438750,
             "tax_minor": int((24 * 438750) * Fraction(18, 100)),
             "total_minor": int((24 * 438750) * Fraction(118, 100)),
-            "evidence_spans": [{"field": "invoice_no", "quote": "INV-SPLIT-1"}],
+            "evidence_spans": [{"field": "line_item", "quote": "Industrial Brass Valve"}],
         },
     )
     assert v1.status == "AUTHORIZED"
     assert v1.reconciliation_columns["incoming_invoice"]["billed_qty_raw"] == "24 cases"
+    assert "GSTIN absent; matched legal name & PO" in next(i["detail"] for i in v1.invariants if i["code"] == "S")
 
     # Second invoice: 20 cases (total 24 + 20 = 44 received) -> AUTHORIZED
     s2 = scrub_pii(raw2)
@@ -187,6 +220,7 @@ def test_partial_shipment_allowed_across_split_invoices():
         scrub=s2,
         extraction={
             "vendor_id": "VND-SHARMA",
+            "vendor_name": "Sharma Industrial Supplies Pvt. Ltd.",
             "invoice_no": "INV-SPLIT-2",
             "po_number": "PO-7781",
             "currency": "INR",
@@ -194,13 +228,13 @@ def test_partial_shipment_allowed_across_split_invoices():
             "subtotal_minor": 20 * 438750,
             "tax_minor": int((20 * 438750) * Fraction(18, 100)),
             "total_minor": int((20 * 438750) * Fraction(118, 100)),
-            "evidence_spans": [{"field": "invoice_no", "quote": "INV-SPLIT-2"}],
+            "evidence_spans": [{"field": "line_item", "quote": "Industrial Brass Valve"}],
         },
     )
     assert v2.status == "AUTHORIZED"
 
     # Third invoice: even 1 more case exceeds 44 received -> BLOCKED
-    raw3 = "TAX INVOICE #INV-SPLIT-3\nPO-7781\n1 case @ INR 4,387.50 per case\nRemit 409281734201 HDFC0001428"
+    raw3 = source("INV-SPLIT-3", "1 case", "5,177.25")
     s3 = scrub_pii(raw3)
     j3 = _insert_dummy_job(tid, raw3, fencing_token=1)
     v3 = evaluate_and_commit(
@@ -210,6 +244,7 @@ def test_partial_shipment_allowed_across_split_invoices():
         scrub=s3,
         extraction={
             "vendor_id": "VND-SHARMA",
+            "vendor_name": "Sharma Industrial Supplies Pvt. Ltd.",
             "invoice_no": "INV-SPLIT-3",
             "po_number": "PO-7781",
             "currency": "INR",
@@ -217,10 +252,27 @@ def test_partial_shipment_allowed_across_split_invoices():
             "subtotal_minor": 438750,
             "tax_minor": int(438750 * Fraction(18, 100)),
             "total_minor": int(438750 * Fraction(118, 100)),
-            "evidence_spans": [{"field": "invoice_no", "quote": "INV-SPLIT-3"}],
+            "evidence_spans": [{"field": "line_item", "quote": "Industrial Brass Valve"}],
         },
     )
     assert v3.status == "BLOCKED"
+    assert v3.reason_code == "SHORT_SHIP_VARIANCE"
+
+
+def test_empty_vendor_name_fails_supplier_gate():
+    tid = f"unit-no-vendor-name-{uuid.uuid4().hex[:8]}"
+    ensure_tenant_seeded(tid)
+    raw = STRUCTURED_EDI_JSON
+    scrub = scrub_pii(raw)
+    extraction = try_parse_structured_edi(raw, scrub)
+    extraction["vendor_name"] = " "
+    verdict = evaluate_and_commit(
+        job_id=_insert_dummy_job(tid, raw), tenant_id=tid, fencing_token=1,
+        scrub=scrub, extraction=extraction,
+    )
+    assert verdict.status == "BLOCKED"
+    assert verdict.reason_code == "UNKNOWN_SUPPLIER"
+    assert any(i["code"] == "S" and not i["passed"] for i in verdict.invariants)
 
 
 def test_receipt_failure_rolls_back_authorization_and_debit_then_recovers_idempotently():
@@ -284,7 +336,13 @@ def test_held_out_purchase_orders_use_contract_currency_and_units(po, vendor, gs
     tax = subtotal * 18 // 100
     total = subtotal + tax
     invoice_no = f"INV-{po}"
-    raw = f"{invoice_no}\nPO {po}\nGSTIN {gstin}\n{qty} {unit}s\n{currency} {total}"
+    vendor_name = "Sharma Industrial Supplies Pvt. Ltd." if vendor == "VND-SHARMA" else "Apex Precision Bearings LLP"
+    unit_plural = "boxes" if unit == "box" else "cases"
+    raw = (
+        f"{invoice_no}\nPO {po}\nFrom: {vendor_name}\nGSTIN {gstin}\n"
+        f"{sku}: {qty} {unit_plural} @ {currency} {price / 100:,.2f}\n"
+        f"Grand Total: {currency} {total / 100:,.2f}"
+    )
     with db_conn() as conn:
         assert conn.execute(
             "SELECT currency FROM purchase_orders WHERE tenant_id = %s AND po_id = %s", (tid, po)
@@ -294,10 +352,11 @@ def test_held_out_purchase_orders_use_contract_currency_and_units(po, vendor, gs
     verdict = evaluate_and_commit(
         job_id=job_id, tenant_id=tid, fencing_token=1, scrub=scrub_pii(raw),
         extraction={
-            "vendor_id": vendor, "invoice_no": invoice_no, "po_number": po, "currency": currency.lower(),
+            "vendor_id": vendor, "vendor_name": vendor_name, "invoice_no": invoice_no,
+            "po_number": po, "currency": currency.lower(),
             "lines": [{"sku_id": sku, "billed_qty": qty, "billed_unit": unit, "unit_price_minor": price}],
             "subtotal_minor": subtotal, "tax_minor": tax, "total_minor": total,
-            "evidence_spans": [{"field": "invoice_no", "quote": invoice_no}],
+            "evidence_spans": [{"field": "line_item", "quote": sku}],
         },
     )
     assert verdict.status == "AUTHORIZED"
@@ -315,10 +374,12 @@ def test_held_out_purchase_orders_use_contract_currency_and_units(po, vendor, gs
 def test_repeated_sku_within_entitlement_debits_once_and_preserves_po_totals():
     tid = f"unit-repeat-{uuid.uuid4().hex[:8]}"
     ensure_tenant_seeded(tid)
-    scrub = scrub_pii(STRUCTURED_EDI_JSON)
-    ext = try_parse_structured_edi(STRUCTURED_EDI_JSON, scrub)
-    ext["lines"] = [dict(ext["lines"][0], billed_qty="1") for _ in range(2)]
-    job_id = _insert_dummy_job(tid, STRUCTURED_EDI_JSON)
+    edi = json.loads(STRUCTURED_EDI_JSON)
+    edi["lines"] = [dict(edi["lines"][0], billed_qty="1") for _ in range(2)]
+    raw = json.dumps(edi)
+    scrub = scrub_pii(raw)
+    ext = try_parse_structured_edi(raw, scrub)
+    job_id = _insert_dummy_job(tid, raw)
     verdict = evaluate_and_commit(
         job_id=job_id, tenant_id=tid, fencing_token=1, scrub=scrub, extraction=ext,
     )

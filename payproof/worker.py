@@ -1,6 +1,7 @@
 """Durable PostgreSQL lease worker (FOR UPDATE SKIP LOCKED + fencing tokens)."""
 
 import asyncio
+import json
 import os
 import socket
 import threading
@@ -37,7 +38,9 @@ class HealthHandler(BaseHTTPRequestHandler):
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
             self.end_headers()
-            self.wfile.write(b'{"status":"ok","service":"payproof-verify-worker"}')
+            self.wfile.write(json.dumps({
+                "status": "ok", "service": "payproof-verify-worker", "commit_sha": GIT_SHA,
+            }).encode())
         else:
             self.send_response(404)
             self.end_headers()
@@ -236,14 +239,16 @@ def _persist_worker_failure(cur, job_id, fencing_token, usage):
     )
 
 
-async def execute_claimed_job(job: dict, allow_cache: bool = True, commit_entitlement: bool = True) -> dict:
+async def execute_claimed_job(job: dict, commit_entitlement: bool = True) -> dict:
     """Run the pipeline under a renewable lease and export the job's complete trace."""
     trace_id = str(job.get("trace_id") or "") or uuid.uuid4().hex
     job_id = str(job["job_id"])
     fencing_token = int(job["fencing_token"])
     heartbeat = asyncio.create_task(_heartbeat(job))
     try:
-        verdict_dict, stale_rejected = await _process_job(job, trace_id, allow_cache, commit_entitlement)
+        verdict_dict, stale_rejected = await _process_job(
+            job, trace_id, bool(job.get("allow_cache", True)), commit_entitlement
+        )
     except Exception as exc:
         terminal = _worker_failure(job)
         if not terminal:
@@ -307,6 +312,7 @@ async def _process_job(job, trace_id, allow_cache, commit_entitlement):
         allow_cache=allow_cache,
         reserve_provider_attempt=partial(_reserve_provider_attempt, job_id, fencing_token),
         record_provider_usage=partial(_record_provider_usage, job_id, fencing_token),
+        preset=job["preset"],
     )
     ext_ms = (time.perf_counter() - t1) * 1000.0
     record_local_span(

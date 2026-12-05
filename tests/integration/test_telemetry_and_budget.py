@@ -1,4 +1,6 @@
+import hashlib
 import json
+import time
 import uuid
 from types import SimpleNamespace
 
@@ -68,36 +70,101 @@ async def test_inference_cap_counts_attempts_across_api_and_worker(monkeypatch):
     with db_conn() as conn:
         with conn.cursor() as cur:
             cap = worker.recent_provider_attempts(cur) + 1
-    monkeypatch.setattr(main, "MAX_GLOBAL_LLM_CALLS", cap)
     monkeypatch.setattr(worker, "MAX_GLOBAL_LLM_CALLS", cap)
     monkeypatch.setenv("OPENAI_API_KEY", "test-provider")
     monkeypatch.setenv("OPENAI_MODEL", "test-primary")
     monkeypatch.setenv("OPENAI_FALLBACK_MODEL_1", "test-fallback")
-    monkeypatch.setenv("RUN_SYNC_IN_TEST", "true")
     provider_requests = []
+    invoice = json.loads(STRUCTURED_EDI_JSON)
+    invoice.update(invoice_no="INV-2026-8841", po_number="PO-7782")
+    invoice["evidence_spans"] = [{"field": "line_item", "quote": "Industrial Brass Valve 2-inch"}]
 
     def provider(request):
         provider_requests.append(request)
-        return httpx.Response(404, json={"usage": {"prompt_tokens": 20, "completion_tokens": 0}})
+        return httpx.Response(200, json={
+            "usage": {"prompt_tokens": 20, "completion_tokens": 0},
+            "choices": [{"message": {"content": json.dumps(invoice)}}],
+        })
 
     factory = lambda **kwargs: httpx.AsyncClient(transport=httpx.MockTransport(provider), **kwargs)
     monkeypatch.setattr(extractor, "httpx", SimpleNamespace(AsyncClient=factory, HTTPError=httpx.HTTPError, Response=httpx.Response))
     tid = f"cap-{uuid.uuid4().hex[:8]}"
     headers = {"X-Sandbox-Run-Id": tid}
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=main.app), base_url="http://test") as client:
-        first = await client.post("/api/runs", headers=headers, json={"preset": "legitimate"})
-        assert first.status_code == 200
-        receipt = first.json()
-        assert receipt["status"] == "HELD_UPSTREAM_DEGRADED"
+        async def run(body):
+            response = await client.post("/api/runs", headers=headers, json={"wait_ms": 0, **body})
+            assert response.status_code == 200
+            queued = response.json()
+            assert queued["status"] == "QUEUED"
+            job = worker.claim_next_job("split-worker", target_job_id=queued["job_id"])
+            assert job["allow_cache"] is body.get("allow_cache", True)
+            await worker.execute_claimed_job(job)
+            return main._load_job_bundle(queued["job_id"])
+
+        receipt = await run({"preset": "legitimate"})
+        assert receipt["status"] == "AUTHORIZED"
         assert receipt["provider_attempts"] == 1
         assert receipt["prompt_tokens"] == 20
         assert len(provider_requests) == 1
-        capped = await client.post("/api/runs", headers=headers, json={"preset": "legitimate"})
-        assert capped.status_code == 429
-        edi = await client.post("/api/runs", headers=headers, json={"preset": "structured_fastpath"})
-        assert edi.status_code == 200
-        assert edi.json()["status"] == "AUTHORIZED"
-        assert edi.json()["provider_attempts"] == 0
+
+        cached = await run({"preset": "legitimate"})
+        assert cached["verdict"]["reason_code"] == "DUPLICATE_INVOICE_REPLAY"
+        assert cached["cache_hit"] and cached["provider_attempts"] == 0
+
+        capped = await run({"preset": "legitimate", "allow_cache": False})
+        assert capped["status"] == "HELD_UPSTREAM_DEGRADED"
+        assert capped["verdict"]["reason_code"] == "UPSTREAM_INFERENCE_CAP_OR_STALE_LEASE"
+        assert not capped["cache_hit"] and capped["provider_attempts"] == 0
+
+        edi = await run({"preset": "custom", "raw_text": STRUCTURED_EDI_JSON})
+        assert edi["status"] == "AUTHORIZED"
+        assert edi["provider_attempts"] == 0
+        assert len(provider_requests) == 1
+
+
+@pytest.mark.asyncio
+async def test_readiness_reports_stalled_queue_until_worker_claims_job():
+    tid = f"ready-{uuid.uuid4().hex[:8]}"
+    job_id = main._enqueue_job(
+        tenant_id=tid, raw_text=STRUCTURED_EDI_JSON, preset="structured_fastpath",
+        mode="operated", simulate_upstream_timeout=False,
+    )
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=main.app), base_url="http://test") as client:
+        ready = await client.get("/health/ready")
+        assert ready.status_code == 200
+        with db_conn() as conn:
+            conn.execute(
+                "UPDATE verification_jobs SET created_at = NOW() - INTERVAL '31 seconds' WHERE job_id = %s",
+                (job_id,),
+            )
+        stalled = await client.get("/health/ready")
+        assert stalled.status_code == 503
+        assert stalled.json()["stalled_queued_jobs"] == 1
+        assert (await client.get("/health/live")).status_code == 200
+        claimed = worker.claim_next_job("ready-worker", target_job_id=job_id)
+        assert claimed["status"] == "PROCESSING"
+        assert (await client.get("/health/ready")).status_code == 200
+
+
+@pytest.mark.asyncio
+async def test_fresh_landing_demo_blocks_without_a_provider(monkeypatch):
+    monkeypatch.setenv("WORKER_MODE", "inline")
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    async with main.lifespan(main.app):
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=main.app), base_url="http://test") as client:
+            started = time.perf_counter()
+            demo = await client.post("/api/runs", json={"preset": "fraudulent_preview", "wait_ms": 2500})
+            assert time.perf_counter() - started < 3
+            assert demo.status_code == 200
+            run = demo.json()
+            assert run["status"] == "BLOCKED"
+            assert run["verdict"]["reason_code"] == "SHORT_SHIP_AND_BANK_SWAP"
+            assert run["parsed_format"] == "fixture_preview"
+            assert run["provider_attempts"] == 0
+            assert run["authorization"] is None
+            assert extractor.lookup_replay_cache(
+                run["tenant_id"], hashlib.sha256(run["raw_text"].encode("utf-8")).hexdigest(), "operated"
+            ) is None
 
 
 @pytest.mark.asyncio
@@ -110,7 +177,7 @@ async def test_provider_usage_survives_an_interrupted_worker_attempt(monkeypatch
     monkeypatch.setenv("OPENAI_API_KEY", "test-provider")
     monkeypatch.setenv("OPENAI_MODEL", "test-primary")
     invoice = json.loads(STRUCTURED_EDI_JSON)
-    invoice["evidence_spans"] = [{"field": "invoice_no", "quote": invoice["invoice_no"]}]
+    invoice["evidence_spans"] = [{"field": "line_item", "quote": invoice["lines"][0]["sku_id"]}]
 
     def provider(request):
         return httpx.Response(200, json={

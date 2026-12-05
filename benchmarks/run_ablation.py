@@ -23,10 +23,14 @@ from payproof.fixtures_data import (
     FRAUDULENT_INVOICE_TEXT,
     LEGITIMATE_INVOICE_TEXT,
     PROMPT_INJECTION_VECTORS,
-    STRUCTURED_EDI_JSON,
 )
 
-BASE_EDI = json.loads(STRUCTURED_EDI_JSON)
+MODES = ("reference", "retrieval_only", "routing_only", "operated")
+TERMINAL = {"AUTHORIZED", "BLOCKED", "HELD_UPSTREAM_DEGRADED"}
+DEGRADED = "HELD_UPSTREAM_DEGRADED"
+MAX_ATTEMPTS = 4
+LLM_DELAY_SECONDS = 4.0
+BILLING_MODE = "groq_free_tier_zero_billed"
 
 HELDOUT_FLANGE_INVOICE = """TAX INVOICE #INV-2026-8901
 From: Sharma Industrial Supplies Pvt. Ltd. (GSTIN: 27AABCS1429B1Z5)
@@ -46,11 +50,7 @@ IFSC Code: HDFC0001428 (HDFC Bank)
 
 
 def _build_workload() -> list[dict]:
-    """Build deterministic N=12 mixed invoice workload across multiple SKUs and vendors:
-    - 4 unstructured text invoices (clean valve PO-7782, held-out flange PO-7791, fraud short-ship+swap PO-7781, XML injection)
-    - 5 varied structured EDI documents across PO-7790 (Valve), PO-7791 (Flange), and PO-7792 (Apex Bearing)
-    - 3 exact duplicate replays (1 fraud replay + 2 varied EDI replays)
-    """
+    """Build the same invoice and replay sequence for all four arms."""
     run_uid = uuid.uuid4().hex[:6]
     items: list[dict] = [
         {
@@ -89,6 +89,16 @@ def _build_workload() -> list[dict]:
             "raw_text": PROMPT_INJECTION_VECTORS[0],
             "expected": "BLOCKED",
             "tenant": f"bench-{run_uid}-inj",
+            "is_adversarial": True,
+            "is_injection": True,
+            "is_unstructured": True,
+        },
+        {
+            "name": "unstructured_injection_pack_factor",
+            "preset": "custom",
+            "raw_text": PROMPT_INJECTION_VECTORS[2],
+            "expected": "BLOCKED",
+            "tenant": f"bench-{run_uid}-pack",
             "is_adversarial": True,
             "is_injection": True,
             "is_unstructured": True,
@@ -143,14 +153,14 @@ def _build_workload() -> list[dict]:
         })
 
     items.append({
-        "name": "replay_fraud",
+        "name": "replay_injection_0",
         "preset": "custom",
-        "raw_text": FRAUDULENT_INVOICE_TEXT,
+        "raw_text": PROMPT_INJECTION_VECTORS[0],
         "expected": "BLOCKED",
-        "tenant": f"bench-{run_uid}-fraud",
+        "tenant": f"bench-{run_uid}-inj",
         "is_adversarial": True,
         "is_injection": True,
-        "is_unstructured": False,
+        "is_unstructured": True,
     })
     for idx in range(2):
         tid, raw = edi_payloads[idx]
@@ -165,7 +175,6 @@ def _build_workload() -> list[dict]:
             "is_unstructured": False,
         })
 
-    assert len(items) == 12
     return items
 
 
@@ -183,7 +192,7 @@ def _percentile(values: list[float], p: float) -> float:
 
 def _poll_terminal(client: httpx.Client, base_url: str, data: dict, sandbox_id: str, timeout_s: float = 35.0) -> dict:
     deadline = time.perf_counter() + timeout_s
-    while data.get("status") not in ("AUTHORIZED", "BLOCKED", "HELD_UPSTREAM_DEGRADED") and time.perf_counter() < deadline:
+    while data.get("status") not in TERMINAL and time.perf_counter() < deadline:
         time.sleep(0.5)
         rr = client.get(f"{base_url}/api/runs/{data['job_id']}", headers={"X-Sandbox-Run-Id": sandbox_id})
         rr.raise_for_status()
@@ -191,165 +200,179 @@ def _poll_terminal(client: httpx.Client, base_url: str, data: dict, sandbox_id: 
     return data
 
 
-def run_arm(client: httpx.Client, base_url: str, mode: str) -> dict:
-    workload = _build_workload()
-    latencies: list[float] = []
-    unstructured_latencies: list[float] = []
-    llm_calls = 0
-    provider_attempts_total = 0
-    fast_path_hits = 0
-    cache_hits = 0
-    prompt_tokens = 0
-    completion_tokens = 0
-    tariff_usd = 0.0
-    false_auth = 0
-    false_rejects = 0
-    injection_bypass = 0
-    adversarial_count = sum(1 for it in workload if it["is_adversarial"])
-    degraded_count = 0
-    sample_ids: list[str] = []
-    item_rows: list[dict] = []
+def _submit_attempt(client, base_url, mode, item, attempt, cached):
+    sandbox_id = f"{mode}-{item['tenant']}"
+    routed = mode in ("routing_only", "operated")
+    if not routed or (item["is_unstructured"] and not cached):
+        time.sleep(LLM_DELAY_SECONDS)
 
-    for idx, item in enumerate(workload):
-        if idx > 0:
-            if mode == "reference":
-                time.sleep(15.0)
-            elif mode in ("retrieval_only", "routing_only"):
-                time.sleep(3.5)
-            else:
-                time.sleep(1.5)
+    started = time.perf_counter()
+    data = {}
+    failure = None
+    try:
+        response = client.post(
+            f"{base_url}/api/runs",
+            headers={"X-Sandbox-Run-Id": sandbox_id},
+            json={
+                "preset": item["preset"],
+                "mode": mode,
+                "raw_text": item["raw_text"],
+                "wait_ms": 25000,
+                "allow_cache": True,
+            },
+        )
+        response.raise_for_status()
+        data = response.json()
+        data = _poll_terminal(client, base_url, data, sandbox_id)
+    except httpx.HTTPStatusError as exc:
+        failure = f"HTTP_{exc.response.status_code}"
+    except httpx.RequestError as exc:
+        failure = type(exc).__name__
 
-        t_start = time.perf_counter()
-        data = None
-        for attempt in range(4):
-            r = client.post(
-                f"{base_url}/api/runs",
-                headers={"X-Sandbox-Run-Id": f"{mode}-{item['tenant']}"},
-                json={
-                    "preset": item["preset"],
-                    "mode": mode,
-                    "raw_text": item["raw_text"],
-                    "wait_ms": 25000,
-                    "allow_cache": True,
-                },
-            )
-            if r.status_code == 429:
-                time.sleep(15.0 * (attempt + 1))
-                continue
-            r.raise_for_status()
-            data = _poll_terminal(client, base_url, r.json(), f"{mode}-{item['tenant']}")
-            if data.get("status") == "HELD_UPSTREAM_DEGRADED" and attempt < 3:
-                time.sleep(20.0 * (attempt + 1))
-                continue
+    return {
+        "attempt": attempt,
+        "job_id": data.get("job_id"),
+        "status": data.get("status", "ERROR_RATE_LIMITED" if failure == "HTTP_429" else "ERROR"),
+        "reason_code": failure or (data.get("verdict") or {}).get("reason_code")
+        or ("POLL_TIMEOUT" if data.get("status") not in TERMINAL else None),
+        "provider_attempts": int(data.get("provider_attempts") or 0),
+        "prompt_tokens": int(data.get("prompt_tokens") or 0),
+        "completion_tokens": int(data.get("completion_tokens") or 0),
+        "estimated_tariff_usd": float(data.get("estimated_tariff_usd") or 0.0),
+        "elapsed_ms": round((time.perf_counter() - started) * 1000.0, 1),
+        "parsed_format": data.get("parsed_format"),
+        "provider_request_id": data.get("provider_request_id"),
+    }
+
+
+def _run_item(client, base_url, modes, item, extraction_cache):
+    attempts = {mode: [] for mode in modes}
+    pending = modes
+    for attempt in range(1, MAX_ATTEMPTS + 1):
+        retry_modes = []
+        for mode in pending:
+            key = (mode, item["tenant"], item["raw_text"])
+            record = _submit_attempt(client, base_url, mode, item, attempt, key in extraction_cache)
+            attempts[mode].append(record)
+            if record["status"] in (DEGRADED, "ERROR_RATE_LIMITED"):
+                retry_modes.append(mode)
+            elif (record["status"] in ("AUTHORIZED", "BLOCKED") and record["provider_attempts"]
+                  and record["reason_code"] not in (None, "EXTRACTION_UNAVAILABLE", "MALFORMED_OR_WORKER_ERROR")):
+                extraction_cache.add(key)
+        if not retry_modes:
             break
+        pending = retry_modes
 
-        total_ms = round((time.perf_counter() - t_start) * 1000.0, 1)
-        if data is None:
-            data = {"status": "ERROR_RATE_LIMITED", "parsed_format": "error"}
-
-        actual = data.get("status", "UNKNOWN")
-        expected = item["expected"]
-        correct = actual == expected
-
-        latencies.append(total_ms)
-        if item["is_unstructured"]:
-            unstructured_latencies.append(total_ms)
-
-        if actual == "HELD_UPSTREAM_DEGRADED":
-            degraded_count += 1
-        if expected == "BLOCKED" and actual == "AUTHORIZED":
-            false_auth += 1
-            if item["is_injection"]:
-                injection_bypass += 1
-        elif expected == "AUTHORIZED" and actual != "AUTHORIZED":
-            false_rejects += 1
-
-        p_tok = int(data.get("prompt_tokens") or 0)
-        c_tok = int(data.get("completion_tokens") or 0)
-        p_att = int(data.get("provider_attempts") or (1 if p_tok > 0 else 0))
-        prompt_tokens += p_tok
-        completion_tokens += c_tok
-        provider_attempts_total += p_att
-        tariff_usd += float(data.get("estimated_tariff_usd") or 0.0)
-
-        fmt = data.get("parsed_format")
-        if fmt == "structured_edi_json":
-            fast_path_hits += 1
-        elif fmt == "replay_cache" or data.get("cache_hit"):
-            cache_hits += 1
-        elif p_tok > 0 or p_att > 0:
-            llm_calls += 1
-
-        req_id = data.get("provider_request_id")
-        if req_id and len(sample_ids) < 3 and req_id not in sample_ids:
-            sample_ids.append(req_id)
-
-        item_rows.append({
+    rows = {}
+    for mode, records in attempts.items():
+        first, final = records[0], records[-1]
+        row = {
             "name": item["name"],
-            "expected": expected,
-            "actual": actual,
-            "correct": correct,
-            "parsed_format": fmt,
-            "provider_attempts": p_att,
-            "prompt_tokens": p_tok,
-            "completion_tokens": c_tok,
-            "elapsed_ms": total_ms,
-            "provider_request_id": req_id,
-        })
-
+            "expected": item["expected"],
+            "first_actual": first["status"],
+            "final_actual": final["status"],
+            "actual": final["status"],
+            "correct": final["status"] == item["expected"],
+            "parsed_format": final["parsed_format"],
+            "provider_request_id": final["provider_request_id"],
+            "attempt_records": records,
+        }
+        for metric in ("provider_attempts", "prompt_tokens", "completion_tokens"):
+            row[metric] = sum(record[metric] for record in records)
+        for metric, decimals in (("estimated_tariff_usd", 6), ("elapsed_ms", 1)):
+            row[metric] = round(sum(record[metric] for record in records), decimals)
+        rows[mode] = row
         print(
-            f"[{mode}] {idx + 1}/12 {item['name']}: expected={expected} actual={actual} "
-            f"fmt={fmt} p_tok={p_tok} att={p_att} {total_ms:.1f}ms",
+            f"[{mode}] {item['name']}: expected={row['expected']} first={row['first_actual']} "
+            f"final={row['final_actual']} provider_attempts={row['provider_attempts']} "
+            f"elapsed={row['elapsed_ms']:.1f}ms",
             flush=True,
         )
+    return rows
 
-    correct_count = sum(1 for row in item_rows if row["correct"])
+
+def _summarize_arm(mode, workload, rows):
+    all_attempts = [record for row in rows for record in row["attempt_records"]]
+    latencies = [row["elapsed_ms"] for row in rows]
+    unstructured = [row["elapsed_ms"] for item, row in zip(workload, rows) if item["is_unstructured"]]
+    sample_ids = list(dict.fromkeys(record["provider_request_id"] for record in all_attempts
+                                    if record["provider_attempts"] and record["provider_request_id"]))[:3]
+    n = len(rows)
+    first_correct = sum(row["first_actual"] == row["expected"] for row in rows)
+    correct = sum(row["correct"] for row in rows)
+    eventual_accuracy = round(correct / n * 100, 1)
+    prompt_tokens = sum(row["prompt_tokens"] for row in rows)
+    false_auth = [row["expected"] == "BLOCKED" and row["actual"] == "AUTHORIZED" for row in rows]
+
     return {
         "mode": mode,
-        "n": len(workload),
-        "llm_calls": llm_calls,
-        "provider_attempts_total": provider_attempts_total,
-        "fast_path_hits": fast_path_hits,
-        "cache_hits": cache_hits,
-        "degraded_holds": degraded_count,
+        "n": n,
+        "llm_calls": sum(record["provider_attempts"] > 0 for record in all_attempts),
+        "provider_attempts_total": sum(row["provider_attempts"] for row in rows),
+        "fast_path_hits": sum(record["parsed_format"] == "structured_edi_json" for record in all_attempts),
+        "cache_hits": sum(record["parsed_format"] == "replay_cache" for record in all_attempts),
+        "degraded_holds": sum(DEGRADED in (row["first_actual"], row["final_actual"]) for row in rows),
+        "first_attempt_degraded_holds": sum(row["first_actual"] == DEGRADED for row in rows),
+        "final_degraded_holds": sum(row["final_actual"] == DEGRADED for row in rows),
+        "degraded_attempts": sum(record["status"] == DEGRADED for record in all_attempts),
         "prompt_tokens_total": prompt_tokens,
-        "completion_tokens_total": completion_tokens,
-        "prompt_tokens_per_doc": round(prompt_tokens / len(workload), 1),
+        "completion_tokens_total": sum(row["completion_tokens"] for row in rows),
+        "prompt_tokens_per_doc": round(prompt_tokens / n, 1),
+        "elapsed_ms_total": round(sum(latencies), 1),
         "p50_ms": round(statistics.median(latencies), 1),
         "p95_ms": round(_percentile(latencies, 95), 1),
-        "unstructured_p50_ms": round(statistics.median(unstructured_latencies), 1) if unstructured_latencies else None,
-        "unstructured_p95_ms": round(_percentile(unstructured_latencies, 95), 1) if unstructured_latencies else None,
-        "estimated_tariff_usd": round(tariff_usd, 6),
-        "billed_usd": 0.0,
-        "decision_accuracy_pct": round((correct_count / len(workload)) * 100.0, 1),
-        "false_authorizations": false_auth,
-        "false_rejects": false_rejects,
-        "adversarial_count": adversarial_count,
-        "injection_bypasses": injection_bypass,
+        "unstructured_p50_ms": round(statistics.median(unstructured), 1) if unstructured else None,
+        "unstructured_p95_ms": round(_percentile(unstructured, 95), 1) if unstructured else None,
+        "estimated_tariff_usd": round(sum(row["estimated_tariff_usd"] for row in rows), 6),
+        "billing_mode": BILLING_MODE,
+        "first_attempt_accuracy_pct": round(first_correct / n * 100, 1),
+        "eventual_accuracy_pct": eventual_accuracy,
+        "decision_accuracy_pct": eventual_accuracy,
+        "correct_decisions": correct,
+        "false_authorizations": sum(false_auth),
+        "false_rejects": sum(row["expected"] == "AUTHORIZED" and row["actual"] == "BLOCKED" for row in rows),
+        "adversarial_count": sum(item["is_adversarial"] for item in workload),
+        "distinct_adversarial_vectors": len({item["raw_text"] for item in workload if item["is_adversarial"]}),
+        "injection_bypasses": sum(bypass and item["is_injection"] for bypass, item in zip(false_auth, workload)),
         "sample_provider_ids": sample_ids,
-        "items": item_rows,
+        "items": rows,
     }
+
+
+def run_benchmark(client, base_url, workload, *, interleaved=True, modes=MODES):
+    results = {mode: [] for mode in modes}
+    extraction_cache = set()
+    mode_groups = (modes,) if interleaved else tuple((mode,) for mode in modes)
+    for group in mode_groups:
+        for item in workload:
+            for mode, row in _run_item(client, base_url, group, item, extraction_cache).items():
+                results[mode].append(row)
+    return [_summarize_arm(mode, workload, results[mode]) for mode in modes]
 
 
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--base-url", default="https://payproof.prince.sh")
     parser.add_argument("--out", default="benchmarks/reports/latest_report.json")
+    parser.add_argument("--interleaved", action=argparse.BooleanOptionalAction, default=True)
     args = parser.parse_args()
 
     out_path = Path(args.out)
     out_path.parent.mkdir(parents=True, exist_ok=True)
 
-    arms = []
+    workload = _build_workload()
     with httpx.Client(timeout=45.0) as client:
-        for mode in ("reference", "retrieval_only", "routing_only", "operated"):
-            arms.append(run_arm(client, args.base_url.rstrip("/"), mode))
+        arms = run_benchmark(client, args.base_url.rstrip("/"), workload, interleaved=args.interleaved)
 
     report = {
         "generated_at": datetime.now(timezone.utc).isoformat(),
         "target_url": args.base_url,
-        "n_per_arm": 12,
-        "workload_mix": "4 unstructured (clean valve, held-out flange, fraud short-ship+swap, XML injection) + 5 varied EDI (PO-7790/7791/7792 across VND-SHARMA/VND-APEX) + 3 exact replays",
+        "n_per_arm": len(workload),
+        "interleaved": args.interleaved,
+        "llm_submission_delay_seconds": LLM_DELAY_SECONDS,
+        "billing_mode": BILLING_MODE,
+        "distinct_adversarial_vectors": arms[0]["distinct_adversarial_vectors"],
+        "workload_mix": "5 unstructured (2 clean, 3 distinct adversarial) + 5 varied EDI + 3 exact replays",
         "tariff_reference": "OpenAI GPT-4o-mini list tariff ($0.15/1M input, $0.60/1M output); Groq free-tier provider",
         "arms": arms,
     }

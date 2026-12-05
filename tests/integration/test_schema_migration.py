@@ -18,7 +18,7 @@ def test_init_db_migrates_existing_ledger_in_place(monkeypatch):
     )
     legacy_columns = (
         "gstin", "trace_id TEXT NOT NULL DEFAULT", "commit_sha", "policy_version",
-        "attempt_count", "provider_attempts", "start_time_ns", "end_time_ns",
+        "attempt_count", "provider_attempts", "allow_cache", "start_time_ns", "end_time_ns",
         "CONSTRAINT uq_po_lines_sku",
     )
     legacy_schema = "\n".join(
@@ -79,9 +79,12 @@ def test_init_db_migrates_existing_ledger_in_place(monkeypatch):
                 {"vendor_id": "VND-SHARMA", "gstin": "27AABCS1429B1Z5"},
             ]
             job = conn.execute(
-                "SELECT trace_id, commit_sha, policy_version, attempt_count, provider_attempts FROM verification_jobs"
+                "SELECT trace_id, commit_sha, policy_version, attempt_count, provider_attempts, allow_cache FROM verification_jobs"
             ).fetchone()
-            assert job == {"trace_id": "", "commit_sha": "", "policy_version": "", "attempt_count": 0, "provider_attempts": 0}
+            assert job == {
+                "trace_id": "", "commit_sha": "", "policy_version": "",
+                "attempt_count": 0, "provider_attempts": 0, "allow_cache": True,
+            }
             span = conn.execute("SELECT start_time_ns, end_time_ns FROM ops_trace_spans").fetchone()
             assert span["end_time_ns"] - span["start_time_ns"] == 3_125_000
             assert conn.execute(

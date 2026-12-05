@@ -18,8 +18,8 @@ def _git_sha() -> str:
             timeout=2,
         ).strip()
     except (OSError, subprocess.SubprocessError):
-        return "unknown"
+        return "dev"
 
 
 GIT_SHA = _git_sha()
-POLICY_VERSION = "2026.12.three-way-v1"
+POLICY_VERSION = "2026.12.three-way-v2"

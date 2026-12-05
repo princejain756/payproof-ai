@@ -12,6 +12,7 @@ import httpx
 
 from payproof.extraction.retrieval import fetch_all_catalog_skus, retrieve_top_k_skus
 from payproof.extraction.scrubber import ScrubResult
+from payproof.fixtures_data import FRAUDULENT_INVOICE_TEXT, FRAUDULENT_PREVIEW_EXTRACTION
 from payproof.ledger.db import db_conn
 
 EXTRACTOR_VERSION = "v1.0"
@@ -103,10 +104,10 @@ def try_parse_structured_edi(raw_text: str, scrub: ScrubResult) -> dict | None:
 
 
 def _parse_edi_fields(payload: dict) -> dict | None:
-    for key in ("vendor_id", "invoice_no", "po_number", "currency"):
+    for key in ("vendor_id", "vendor_name", "invoice_no", "po_number", "currency"):
         if not isinstance(payload.get(key), str) or not payload[key].strip():
             return None
-    for key in ("vendor_name", "remittance_account", "remittance_ifsc"):
+    for key in ("remittance_account", "remittance_ifsc"):
         if key in payload and not isinstance(payload[key], str):
             return None
     if not _valid_invoice_lines(payload.get("lines")):
@@ -121,12 +122,14 @@ def _parse_edi_fields(payload: dict) -> dict | None:
         ("vendor_id", str(payload["vendor_id"])),
     ):
         spans.append({"field": field_name, "quote": val})
+    for line in payload["lines"]:
+        spans.append({"field": "line_item", "quote": line["sku_id"].strip()})
     if payload.get("remittance_account"):
         spans.append({"field": "remittance_account", "quote": str(payload["remittance_account"])})
 
     return {
         "vendor_id": str(payload["vendor_id"]),
-        "vendor_name": str(payload.get("vendor_name", "")),
+        "vendor_name": payload["vendor_name"],
         "invoice_no": str(payload["invoice_no"]),
         "po_number": str(payload["po_number"]),
         "currency": payload["currency"],
@@ -153,6 +156,7 @@ def lookup_replay_cache(tenant_id: str, payload_sha256: str, mode: str) -> dict 
                   AND mode = %s
                   AND extractor_version = %s
                   AND extraction_json IS NOT NULL
+                  AND parsed_format <> 'fixture_preview'
                   AND status IN ('AUTHORIZED', 'BLOCKED')
                 ORDER BY created_at DESC
                 LIMIT 1
@@ -171,6 +175,7 @@ async def extract_invoice(
     allow_cache: bool = True,
     reserve_provider_attempt: Callable[[], bool] | None = None,
     record_provider_usage: Callable[[int, int], None] | None = None,
+    preset: str = "custom",
 ) -> ExtractionOutput:
     """
     Extract candidate invoice fields with strict privilege separation:
@@ -183,6 +188,14 @@ async def extract_invoice(
     use_top5 = mode in ("operated", "retrieval_only")
 
     if use_fast_path:
+        if allow_cache and preset == "fraudulent_preview" and scrub.raw_text == FRAUDULENT_INVOICE_TEXT:
+            return ExtractionOutput(
+                parsed_format="fixture_preview",
+                data=FRAUDULENT_PREVIEW_EXTRACTION,
+                candidate_sku_count=0,
+                retrieval_engine="bundled_demo_fixture",
+            )
+
         payload = _edi_payload(scrub.raw_text)
         if payload is not None:
             edi = _parse_edi_fields(payload)
@@ -257,7 +270,8 @@ async def extract_invoice(
         "CRITICAL: unit_price_minor is strictly the PER-BASE-UNIT price (e.g. 12550 for INR 125.50/case), NEVER the line subtotal. "
         "billed_qty MUST be strictly numeric (e.g. '3' or '16') with zero unit words or parentheses. "
         "billed_unit must be singular lowercase like 'pallet', 'case', 'box', or 'unit'. "
-        "Every quote in evidence_spans MUST appear verbatim in the tokenized invoice text, including tokens like [ACCT_TOKEN_1]."
+        "Use the full supplier legal name as printed. Quote each line's SKU, item name, or billed quantity with its unit in evidence_spans. "
+        "Every quote MUST appear verbatim in the tokenized invoice text, including tokens like [ACCT_TOKEN_1]."
     )
 
     user_prompt = (

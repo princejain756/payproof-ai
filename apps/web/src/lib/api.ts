@@ -83,6 +83,8 @@ export interface TraceSpan {
   stage_name: string;
   status: string;
   duration_ms: number;
+  start_time_ns?: number | null;
+  end_time_ns?: number | null;
   attributes: Record<string, unknown>;
   otlp_delivery_status: string;
   created_at?: string;
@@ -112,6 +114,11 @@ export interface VerificationRunBundle {
   spans: TraceSpan[];
   created_at: string | null;
   updated_at: string | null;
+}
+
+export interface RunReceipt {
+  job_id: string;
+  receipt_scope: "redacted";
 }
 
 export interface SelfTestCheck {
@@ -161,10 +168,14 @@ export interface AblationArmMetrics {
   p50_ms: number;
   p95_ms: number;
   estimated_tariff_usd: number;
-  billed_usd: number;
   false_authorizations: number;
   false_rejects?: number;
   decision_accuracy_pct?: number;
+  eventual_accuracy_pct?: number;
+  correct_decisions?: number;
+  degraded_holds?: number;
+  distinct_adversarial_vectors?: number;
+  items?: { correct: boolean; actual: string }[];
   adversarial_count?: number;
   injection_bypasses: number;
   unstructured_p50_ms?: number | null;
@@ -212,9 +223,10 @@ export function freshSandboxId(prefix = "judge"): string {
 }
 
 export async function postRun(params: {
-  preset: RunPreset;
+  preset: RunPreset | "fraudulent_preview";
   mode?: string;
   rawText?: string;
+  allowCache?: boolean;
   sandboxId: string;
 }): Promise<VerificationRunBundle> {
   const res = await fetch("/api/runs", {
@@ -228,7 +240,7 @@ export async function postRun(params: {
       mode: params.mode ?? "operated",
       raw_text: params.rawText ?? null,
       wait_ms: 15000,
-      allow_cache: true,
+      allow_cache: params.allowCache ?? true,
     }),
   });
   if (!res.ok) {
@@ -249,6 +261,14 @@ export async function getRunById(jobId: string, tenantId: string): Promise<Verif
     headers: { "X-Sandbox-Run-Id": tenantId },
   });
   if (!res.ok) throw new Error(`Failed loading run ${jobId}`);
+  return res.json();
+}
+
+export async function getRunReceipt(jobId: string, tenantId: string): Promise<RunReceipt> {
+  const res = await fetch(`/api/runs/${encodeURIComponent(jobId)}/receipt`, {
+    headers: { "X-Sandbox-Run-Id": tenantId },
+  });
+  if (!res.ok) throw new Error(`Receipt request failed (HTTP ${res.status})`);
   return res.json();
 }
 

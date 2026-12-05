@@ -18,6 +18,8 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
+      args:
+        GIT_SHA: ${PAYPROOF_GIT_SHA:-dev}
     ports:
       - "127.0.0.1:8086:8000"
     environment:
@@ -28,7 +30,6 @@ services:
       INFRIQA_OTLP_ENDPOINT: ${INFRIQA_OTLP_ENDPOINT:-https://infriqa.ai/api/agent-ops/traces/ingest/otel-json}
       WORKER_MODE: ${WORKER_MODE:-split}
       WORKER_HEALTH_URL: http://verify-worker:8001/healthz
-      PAYPROOF_GIT_SHA: ${PAYPROOF_GIT_SHA:-dev}
     depends_on:
       postgres:
         condition: service_healthy
@@ -43,6 +44,8 @@ services:
     build:
       context: .
       dockerfile: Dockerfile.worker
+      args:
+        GIT_SHA: ${PAYPROOF_GIT_SHA:-dev}
     expose:
       - "8001"
     environment:
@@ -52,7 +55,6 @@ services:
       OPENAI_MODEL: ${OPENAI_MODEL:-openai/gpt-oss-20b}
       INFRIQA_OTLP_ENDPOINT: ${INFRIQA_OTLP_ENDPOINT:-https://infriqa.ai/api/agent-ops/traces/ingest/otel-json}
       WORKER_HEALTH_PORT: "8001"
-      PAYPROOF_GIT_SHA: ${PAYPROOF_GIT_SHA:-dev}
     depends_on:
       postgres:
         condition: service_healthy

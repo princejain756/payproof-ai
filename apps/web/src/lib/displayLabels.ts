@@ -18,6 +18,15 @@ export function formatINRFromMinor(
   return `${sign}₹${formatter.format(Math.abs(safeRupees))}`;
 }
 
+export function formatMoneyFromMinor(minor: number, currency: string): string {
+  return new Intl.NumberFormat(currency === "INR" ? "en-IN" : "en-US", {
+    style: "currency",
+    currency,
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  }).format(minor / 100);
+}
+
 export function formatUSD(value: number | null | undefined): string {
   const safe = Number.isFinite(Number(value)) ? Number(value) : 0;
   if (safe === 0) return "$0.00";
@@ -89,6 +98,7 @@ export function formatReasonCode(code: string | null | undefined): string {
 }
 
 export const PARSED_FORMAT_LABELS: Readonly<Record<string, string>> = {
+  fixture_preview: "Bundled Demo Extraction (0 LLM Tokens)",
   unstructured_text: "Unstructured Invoice (LLM)",
   structured_edi_json: "Structured EDI (0 LLM Tokens)",
   replay_cache: "Replay Cache (0 LLM Tokens)",

@@ -13,6 +13,7 @@ from payproof.fixtures_data import STRUCTURED_EDI_JSON
     "field,value",
     [
         ("vendor_id", 17), ("invoice_no", None), ("po_number", ""), ("currency", {}),
+        ("vendor_name", 17), ("vendor_name", " "), ("vendor_name", None),
         ("subtotal_minor", None), ("tax_minor", 3.0), ("total_minor", "24850800"),
         ("lines", []), ("lines", [None]), ("lines", [{"sku_id": 12}]),
     ],

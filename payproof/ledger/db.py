@@ -72,7 +72,8 @@ def init_db() -> bool:
                     ADD COLUMN IF NOT EXISTS commit_sha TEXT NOT NULL DEFAULT '',
                     ADD COLUMN IF NOT EXISTS policy_version TEXT NOT NULL DEFAULT '',
                     ADD COLUMN IF NOT EXISTS attempt_count INT NOT NULL DEFAULT 0,
-                    ADD COLUMN IF NOT EXISTS provider_attempts INT NOT NULL DEFAULT 0;
+                    ADD COLUMN IF NOT EXISTS provider_attempts INT NOT NULL DEFAULT 0,
+                    ADD COLUMN IF NOT EXISTS allow_cache BOOLEAN NOT NULL DEFAULT TRUE;
                 ALTER TABLE ops_trace_spans
                     ADD COLUMN IF NOT EXISTS start_time_ns BIGINT,
                     ADD COLUMN IF NOT EXISTS end_time_ns BIGINT;

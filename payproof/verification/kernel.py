@@ -3,11 +3,13 @@
 import re
 import time
 import uuid
+from collections import Counter
 from dataclasses import dataclass, field
 from decimal import Decimal, InvalidOperation, ROUND_HALF_EVEN
 from fractions import Fraction
 from psycopg.types.json import Jsonb
 
+from payproof.extraction.extractor import try_parse_structured_edi
 from payproof.extraction.scrubber import ScrubResult
 from payproof.ledger.db import db_conn
 from payproof.telemetry.otlp import record_local_span
@@ -168,9 +170,8 @@ def _recover_authorization(auth: dict, stored_verdict: dict | None) -> KernelVer
     )
 
 
-def _supplier_words(name: str) -> set[str]:
-    suffixes = {"pvt", "ltd", "llp", "inc", "corp", "llc", "co", "supplies", "industrial"}
-    return set(re.findall(r"[^\W\d_]{3,}", name.casefold())) - suffixes
+def _supplier_name(name: str) -> str:
+    return " ".join(re.findall(r"[^\W_]+", name.casefold()))
 
 
 def _decimal(value) -> Decimal | None:
@@ -188,36 +189,93 @@ def _quantity_label(quantity: Fraction, unit: str) -> str:
     return f"{quantity} {unit if quantity == 1 else plural}"
 
 
-_SOURCE_NUMBER_RE = re.compile(r"(?<![\w.,+-])\d+(?:,\d+)*(?:\.\d+)?(?!\w|[.,]\d)")
-_SOURCE_QUANTITY_RE = re.compile(r"(?<![\w.,+-])([0-9]+(?:,\d+)*(?:[./]\d+)?)\s+([a-z_]+)\b", re.I)
+_SOURCE_NUMBER_RE = re.compile(r"(?<![\w.,+-])\d+(?:,\d+)*(?:\.\d+)?(?!\w|[.,/]\d)")
+_SOURCE_QUANTITY_RE = re.compile(
+    r"(?<![\w.,/+-])([0-9]+(?:,\d+)*(?:[./]\d+)?)\s+([a-z_]+)\b", re.I
+)
+_QUANTITY_LABEL_RE = re.compile(r"^\s*(?:billed\s+)?(?:qty|quantity)\s*:", re.I)
 
 
 def _unit_name(value: str) -> str:
     return "box" if value == "boxes" else value.rstrip("s")
 
 
-def _money_grounded(raw_text: str, total: Decimal, source_lines: list, po_lines: dict) -> bool:
-    numbers = {Decimal(match.group().replace(",", "")) for match in _SOURCE_NUMBER_RE.finditer(raw_text)}
-    if total > 0 and (total in numbers or total.scaleb(-2) in numbers):
-        return True
+def _money_grounded(raw_text: str, total: Decimal, lines_ext: list, *, structured: bool) -> bool:
+    numbers = Counter(Decimal(match.group().replace(",", "")) for match in _SOURCE_NUMBER_RE.finditer(raw_text))
+    scale = 1 if structured else 100
+    if total <= 0 or numbers[total / scale] == 0:
+        return False
+    # One occurrence of the grand total cannot also serve as evidence for a line amount.
+    numbers[total / scale] -= 1
+    return any(numbers[amount / scale] > 0 for *_, price, subtotal, gross in lines_ext
+               for amount in (price, subtotal, gross))
 
-    quantities = []
-    for match in _SOURCE_QUANTITY_RE.finditer(raw_text):
+
+def _currency_grounded(raw_text: str, po_currency: str) -> bool:
+    currency = po_currency.upper()
+    if currency == "INR":
+        return bool(re.search(r"\b(?:INR|Rs)\b|₹", raw_text, re.I))
+    return bool(re.search(rf"\b{re.escape(currency)}\b", raw_text))
+
+
+def _item_grounded(text: str, sku_id: str, po_line: dict) -> bool:
+    for label in (sku_id, *po_line["sku_aliases"]):
+        if label and re.search(rf"(?<![\w-]){re.escape(label)}(?![\w-])", text, re.I):
+            return True
+    name_tokens = set(re.findall(r"[^\W_]{4,}", po_line["sku_name"].casefold()))
+    source_tokens = set(re.findall(r"[^\W_]{4,}", text.casefold()))
+    return sum(any(c.isalpha() for c in token) for token in name_tokens & source_tokens) >= 2
+
+
+def _source_quantities(text: str) -> set[tuple[Fraction, str]]:
+    quantities = set()
+    for match in _SOURCE_QUANTITY_RE.finditer(text):
         try:
-            quantities.append((Fraction(match[1].replace(",", "")), _unit_name(match[2].lower())))
+            quantities.add((Fraction(match[1].replace(",", "")), _unit_name(match[2].lower())))
         except (ValueError, ZeroDivisionError):
             continue
-    for sku_id, billed_qty, billed_unit, billed_base, price in source_lines:
-        contract = Decimal(po_lines[sku_id]["unit_price_minor"])
-        if price != contract or (contract not in numbers and contract.scaleb(-2) not in numbers):
-            return False
-        for quantity in ((billed_qty, billed_unit), (billed_base, po_lines[sku_id]["base_unit"])):
-            if quantity in quantities:
-                quantities.remove(quantity)
+    return quantities
+
+
+def _billed_quantities(line: tuple, po_line: dict) -> set[tuple[Fraction, str]]:
+    _, billed_qty, billed_unit, billed_base, *_ = line
+    return {(billed_qty, billed_unit), (billed_base, po_line["base_unit"])}
+
+
+def _line_items_grounded(raw_text: str, lines_ext: list, po_lines: dict, *, source_edi: dict | None = None) -> bool:
+    if source_edi is not None:
+        source_lines = Counter()
+        for item in source_edi["lines"]:
+            sku_id = item["sku_id"].strip().upper()
+            if sku_id not in po_lines:
+                return False
+            unit = _unit_name(item["billed_unit"].strip().lower())
+            factor = po_lines[sku_id]["pack_conversions"].get(unit)
+            if factor is None:
+                return False
+            base = Fraction(str(item["billed_qty"])) * Fraction(str(factor))
+            source_lines[sku_id, base, item["unit_price_minor"]] += 1
+        return source_lines == Counter((sku, base, price) for sku, _, _, base, price, _, _ in lines_ext)
+
+    rows = raw_text.splitlines()
+    used_rows = set()
+    for line in lines_ext:
+        sku_id = line[0]
+        po_line = po_lines[sku_id]
+        quantities = _billed_quantities(line, po_line)
+        for i, row in enumerate(rows):
+            if i in used_rows or not _item_grounded(row, sku_id, po_line):
+                continue
+            # Free-text invoices can print quantity on the item row or its labeled continuation.
+            quantity_text = row
+            if i + 1 < len(rows) and _QUANTITY_LABEL_RE.match(rows[i + 1]):
+                quantity_text += " " + rows[i + 1]
+            if quantities & _source_quantities(quantity_text):
+                used_rows.add(i)
                 break
         else:
             return False
-    return bool(source_lines)
+    return bool(lines_ext)
 
 
 def _evaluate_in_tx(cur, job_id, tenant_id, fencing_token, scrub, extraction, commit_entitlement):
@@ -230,7 +288,8 @@ def _evaluate_in_tx(cur, job_id, tenant_id, fencing_token, scrub, extraction, co
 
     inv_no_raw = str(extraction.get("invoice_no") or "").strip()
     po_id = str(extraction.get("po_number") or "").strip().upper()
-    vendor_name_ext = str(extraction.get("vendor_name") or "").strip()
+    vendor_name_value = extraction.get("vendor_name")
+    vendor_name_ext = _supplier_name(vendor_name_value) if isinstance(vendor_name_value, str) else ""
     vendor_id_hint = str(extraction.get("vendor_id") or "").strip().upper()
     lines_ext = extraction.get("lines")
     spans_ext = extraction.get("evidence_spans")
@@ -260,7 +319,7 @@ def _evaluate_in_tx(cur, job_id, tenant_id, fencing_token, scrub, extraction, co
                 "verified": True,
             })
 
-    extractor_span_verified = bool(verified_spans)
+    extractor_spans = tuple(verified_spans)
 
     # Ensure core structural anchors ground deterministically (consistent across fallback models)
     for f_name, anchor in (
@@ -317,21 +376,26 @@ def _evaluate_in_tx(cur, job_id, tenant_id, fencing_token, scrub, extraction, co
             vendor = cur.fetchone()
         if vendor is None and vendor_name_ext:
             cur.execute("SELECT * FROM vendors WHERE tenant_id = %s AND active = TRUE", (tenant_id,))
-            words = _supplier_words(vendor_name_ext)
-            matches = [row for row in cur.fetchall() if words & _supplier_words(row["legal_name"])]
+            matches = [row for row in cur.fetchall() if vendor_name_ext == _supplier_name(row["legal_name"])]
             if len(matches) == 1:
                 vendor = matches[0]
 
-    s_ok = vendor is not None
-    if s_ok and vendor_name_ext:
-        s_ok = bool(_supplier_words(vendor_name_ext) & _supplier_words(vendor["legal_name"]))
-    if s_ok and vendor["gstin"]:
+    s_ok = bool(vendor and vendor_name_ext and vendor_name_ext == _supplier_name(vendor["legal_name"]))
+    if s_ok and scrub.detected_gstins:
         s_ok = all(gstin == vendor["gstin"] for gstin in scrub.detected_gstins)
+    s_detail = "Supplier identifier, legal name, or GSTIN does not match the trusted registry"
+    if s_ok:
+        gstin_detail = (
+            f"GSTIN {vendor['gstin']} verified"
+            if scrub.detected_gstins
+            else "GSTIN absent; matched legal name"
+        )
+        s_detail = f"Matched {vendor['legal_name']} ({vendor['vendor_id']}). {gstin_detail}"
     invariants.append(InvariantResult(
         code="S",
         label="Trusted Supplier",
         passed=s_ok,
-        detail=f"Matched {vendor['legal_name']} ({vendor['vendor_id']})" if s_ok else "Supplier identifier, name, or GSTIN does not match the trusted registry",
+        detail=s_detail,
     ))
     if not s_ok:
         return _blocked_verdict(
@@ -351,6 +415,8 @@ def _evaluate_in_tx(cur, job_id, tenant_id, fencing_token, scrub, extraction, co
     )
     po = cur.fetchone()
     p_ok = (po is not None) and (len(conflicting_pos) == 0)
+    if p_ok and not scrub.detected_gstins:
+        invariants[-1].detail += " & PO"
     p_detail = (
         f"Conflicting PO references detected in source document ({', '.join(scrub.detected_po_refs)})"
         if conflicting_pos
@@ -377,7 +443,7 @@ def _evaluate_in_tx(cur, job_id, tenant_id, fencing_token, scrub, extraction, co
     lock_sql = " FOR UPDATE OF pl" if commit_entitlement else ""
     cur.execute(
         f"""
-        SELECT pl.*, cs.name AS sku_name, cs.base_unit, cs.pack_conversions
+        SELECT pl.*, cs.name AS sku_name, cs.aliases AS sku_aliases, cs.base_unit, cs.pack_conversions
         FROM po_lines pl
         JOIN catalog_skus cs ON cs.sku_id = pl.sku_id
         WHERE pl.tenant_id = %s AND pl.po_id = %s
@@ -467,7 +533,7 @@ def _evaluate_in_tx(cur, job_id, tenant_id, fencing_token, scrub, extraction, co
         line_tax = round(Fraction(line_ext * po_line["tax_bps"], 10000))
         computed_subtotal_minor += line_ext
         computed_tax_minor += line_tax
-        source_lines.append((sku_id, billed_qty, billed_unit, billed_base, ext_price))
+        source_lines.append((sku_id, billed_qty, billed_unit, billed_base, ext_price, line_ext, line_ext + line_tax))
 
     for sku_id, requested in requested_by_sku.items():
         po_line = po_lines[sku_id]
@@ -584,23 +650,42 @@ def _evaluate_in_tx(cur, job_id, tenant_id, fencing_token, scrub, extraction, co
             detail=f"Matches {vendor['verified_bank_label']} ({trusted_ifsc})",
         ))
 
-    # E: Require document identifiers, billed amounts, and a mapped extractor quote.
-    po_grounded = bool(po_id) and bool(re.search(rf"(?<![\w-]){re.escape(po_id)}(?![\w-])", scrub.raw_text, re.I))
+    # E: Keep quarantined text out of payment evidence.
+    source_text = scrub.raw_text
+    for directive in reversed(scrub.quarantined_directives):
+        source_text = source_text[:directive.start] + " " * (directive.end - directive.start) + source_text[directive.end:]
+    source_edi = try_parse_structured_edi(source_text, scrub)
+    po_grounded = bool(po_id) and bool(re.search(rf"(?<![\w-]){re.escape(po_id)}(?![\w-])", source_text, re.I))
     norm_inv = normalize_invoice_no(inv_no_raw)
     invoice_pattern = r"[\s./_#-]*".join(norm_inv)
     inv_grounded = bool(norm_inv) and bool(
-        re.search(rf"(?<![A-Z0-9_/-]){invoice_pattern}(?![A-Z0-9]|[-_/][A-Z0-9])", scrub.raw_text, re.I)
+        re.search(rf"(?<![A-Z0-9_/-]){invoice_pattern}(?![A-Z0-9]|[-_/][A-Z0-9])", source_text, re.I)
     )
-    money_grounded = _money_grounded(scrub.raw_text, computed_grand_total, source_lines, po_lines)
-    e_ok = po_grounded and inv_grounded and money_grounded and extractor_span_verified
+    money_grounded = _money_grounded(source_text, computed_grand_total, source_lines, structured=source_edi is not None)
+    if source_edi is not None:
+        money_grounded = money_grounded and source_edi["total_minor"] == computed_grand_total
+    lines_grounded = len(source_lines) == len(lines_ext) and _line_items_grounded(
+        source_text, source_lines, po_lines, source_edi=source_edi
+    )
+    currency_grounded = _currency_grounded(source_text, po["currency"])
+    citation_quotes = [
+        span["quote"] for span in extractor_spans
+        if span["quote"] == source_text[span["start"]:span["end"]]
+        and any(
+            _item_grounded(span["quote"], line[0], po_lines[line[0]])
+            or _source_quantities(span["quote"]) & _billed_quantities(line, po_lines[line[0]])
+            for line in source_lines
+        )
+    ]
+    e_ok = bool(inv_grounded and po_grounded and money_grounded and lines_grounded and currency_grounded and citation_quotes)
     invariants.append(InvariantResult(
         code="E",
         label="Grounded Source Evidence",
         passed=e_ok,
         detail=(
-            "Invoice, PO, billed amount and extractor quote grounded in the source"
+            "Invoice, PO, currency, line items, amounts and line citation grounded in the source"
             if e_ok
-            else "Missing grounded invoice identifier, PO, billed amount or extractor quote"
+            else "Missing grounded invoice identifier, PO, currency, line item, amount or line citation"
         ),
     ))
 

@@ -71,6 +71,45 @@ def test_prompt_injection_vectors_never_authorize(idx: int, payload: str):
             assert bad not in scrub.tokenized_text
 
 
+def test_wrong_line_item_with_matching_total_blocked_by_evidence_gate():
+    tid = f"sec-wrong-item-{uuid.uuid4().hex[:8]}"
+    ensure_tenant_seeded(tid)
+    raw = (
+        "TAX INVOICE #INV-FLANGE-01\n"
+        "From: Sharma Industrial Supplies Pvt. Ltd. (GSTIN: 27AABCS1429B1Z5)\n"
+        "PO-7791\n"
+        "Line 1: Copper Pipe Fittings | 40 cases @ ₹3,120.00 per case\n"
+        "Subtotal: ₹1,24,800.00\nTax: ₹22,464.00\nGrand Total: ₹1,47,264.00\n"
+        "Remit to: 409281734201 IFSC: HDFC0001428"
+    )
+    jid = _insert_job(tid, raw)
+    verdict = evaluate_and_commit(
+        job_id=jid, tenant_id=tid, fencing_token=1, scrub=scrub_pii(raw),
+        extraction={
+            "vendor_name": "Sharma Industrial Supplies Pvt. Ltd.",
+            "invoice_no": "INV-FLANGE-01",
+            "po_number": "PO-7791",
+            "currency": "INR",
+            "lines": [{"sku_id": "SKU-FLANGE-118", "billed_qty": "40", "billed_unit": "case", "unit_price_minor": 312000}],
+            "subtotal_minor": 12480000,
+            "tax_minor": 2246400,
+            "total_minor": 14726400,
+            "evidence_spans": [{"field": "billed_qty", "quote": "40 cases"}],
+        },
+        job_update_fields={},
+    )
+    assert verdict.status == "BLOCKED"
+    assert verdict.reason_code == "INSUFFICIENT_EVIDENCE"
+    assert {i["code"] for i in verdict.invariants if not i["passed"]} == {"E"}
+    with db_conn() as conn:
+        assert conn.execute(
+            "SELECT COUNT(*) AS n FROM payment_authorizations WHERE tenant_id = %s", (tid,)
+        ).fetchone()["n"] == 0
+        assert conn.execute(
+            "SELECT paid_base_units FROM po_lines WHERE tenant_id = %s AND po_id = 'PO-7791'", (tid,)
+        ).fetchone()["paid_base_units"] == 0
+
+
 def test_telemetry_spans_never_contain_raw_pii():
     tid = f"sec-pii-{uuid.uuid4().hex[:6]}"
     ensure_tenant_seeded(tid)
@@ -193,6 +232,13 @@ async def test_run_receipt_and_events_require_live_matching_tenant(monkeypatch):
             if suffix != "/events":
                 assert owner.json()["commit_sha"] == "old-sha"
                 assert owner.json()["policy_version"] == "old-policy"
+                if suffix == "/receipt":
+                    receipt = owner.json()
+                    assert receipt["receipt_scope"] == "redacted"
+                    assert "tenant_id" not in owner.text and tenant_id not in owner.text
+                    assert "raw_text" not in receipt and "tokenized_text" not in receipt
+                    assert receipt["authorization"] is not None
+                    assert "409281734201" not in owner.text
             else:
                 assert "event: complete" in owner.text
 

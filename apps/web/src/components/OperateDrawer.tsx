@@ -67,21 +67,29 @@ export function OperateDrawer({
   const [chartMetric, setChartMetric] = useState<ChartMetricKey>("prompt_tokens_per_doc");
 
   const spans = run?.spans ?? [];
-  const totalMs = Math.max(
-    1,
-    spans.reduce((acc, sp) => acc + (Number(sp.duration_ms) || 0), 0)
+  const bounds = spans.flatMap(({ start_time_ns: start, end_time_ns: end }) =>
+    typeof start === "number" && typeof end === "number" &&
+    Number.isFinite(start) && Number.isFinite(end) && end >= start ? [{ start, end }] : []
   );
+  const hasWallClock = bounds.length > 0 && bounds.length === spans.length;
+  const startNs = hasWallClock ? Math.min(...bounds.map(({ start }) => start)) : 0;
+  const totalMs = hasWallClock
+    ? (Math.max(...bounds.map(({ end }) => end)) - startNs) / 1e6
+    : spans.reduce((acc, sp) => acc + Math.max(0, Number(sp.duration_ms) || 0), 0);
+  const axisMs = totalMs || 1;
   const otlpStatus =
     spans.find((s) => s.otlp_delivery_status && s.otlp_delivery_status !== "recorded_local")
       ?.otlp_delivery_status ?? spans[0]?.otlp_delivery_status;
 
   let runningStart = 0;
-  const timelineSpans = spans.map((sp) => {
-    const dur = Math.max(0.1, Number(sp.duration_ms) || 0);
-    const startOffset = runningStart;
+  const timelineSpans = spans.map((sp, i) => {
+    const dur = hasWallClock
+      ? (bounds[i].end - bounds[i].start) / 1e6
+      : Math.max(0, Number(sp.duration_ms) || 0);
+    const startOffset = hasWallClock ? (bounds[i].start - startNs) / 1e6 : runningStart;
     runningStart += dur;
-    const leftPct = Math.min(97.0, (startOffset / totalMs) * 100);
-    const widthPct = Math.min(100 - leftPct, Math.max(2.5, (dur / totalMs) * 100));
+    const leftPct = (startOffset / axisMs) * 100;
+    const widthPct = Math.min(100 - leftPct, (dur / axisMs) * 100);
     return {
       ...sp,
       startOffset,
@@ -126,8 +134,19 @@ export function OperateDrawer({
   const totalFalseRejects = arms.reduce((acc, a) => acc + (a.false_rejects || 0), 0);
   const totalAdvDocs = arms.reduce((acc, a) => acc + (a.adversarial_count ?? 0), 0);
   const totalInjBypass = arms.reduce((acc, a) => acc + (a.injection_bypasses || 0), 0);
-  const correctDocs = totalDocsTested - totalFalseAuth - totalFalseRejects;
-  const accuracyPct = totalDocsTested > 0 ? ((correctDocs / totalDocsTested) * 100).toFixed(1) : null;
+  const correctByArm = arms.map((arm) => {
+    const reportedAccuracy = arm.eventual_accuracy_pct ?? arm.decision_accuracy_pct;
+    return arm.correct_decisions ??
+      (arm.items?.length === arm.n
+        ? arm.items.filter((item) => item.correct === true).length
+        : reportedAccuracy == null ? null : Math.round(reportedAccuracy / 100 * arm.n));
+  });
+  const accuracyPct = totalDocsTested > 0 && correctByArm.every((count) => count != null)
+    ? (correctByArm.reduce((sum, count) => sum + count, 0) / totalDocsTested * 100).toFixed(1)
+    : null;
+  const totalDegraded = arms.reduce((acc, arm) => acc + (
+    arm.degraded_holds ?? arm.items?.filter((item) => item.actual === "HELD_UPSTREAM_DEGRADED").length ?? 0
+  ), 0);
 
   const chartData = arms.map((arm) => ({
     name: SHORT_ARM_NAMES[arm.mode] ?? arm.mode,
@@ -229,7 +248,7 @@ export function OperateDrawer({
           </div>
           <div className="text-xs text-muted numeral">
             {hasReport
-              ? `${totalAdvDocs} adv · ${totalFalseAuth} false auth · ${totalFalseRejects} false rej / ${totalDocsTested} runs`
+              ? `${totalAdvDocs} adv · ${totalFalseAuth} false auth · ${totalFalseRejects} false rej · ${totalDegraded} degraded holds / ${totalDocsTested} runs`
               : "Benchmark report unavailable"}
           </div>
         </div>
@@ -244,7 +263,7 @@ export function OperateDrawer({
             </h3>
             <p className="text-xs text-muted">
               {metrics?.ablation_report
-                ? `N = ${metrics.ablation_report.n_per_arm} requests/arm (${metrics.ablation_report.workload_mix}).`
+                ? `${metrics.ablation_report.generated_at.slice(0, 10)} · ${metrics.ablation_report.n_per_arm} requests/arm (${metrics.ablation_report.workload_mix}).`
                 : "Compares full 250-SKU prompts against top-5 pg_trgm retrieval, EDI fast-path, and replay cache."}
             </p>
           </div>
@@ -373,7 +392,7 @@ export function OperateDrawer({
                     <th className="py-1.5 px-3 text-right">Out Tok Total</th>
                     <th className="py-1.5 px-3 text-right">p50 E2E</th>
                     <th className="py-1.5 px-3 text-right">Modeled Tariff</th>
-                    <th className="py-1.5 pl-3 text-right">False Auth / Adv. Inj.</th>
+                    <th className="py-1.5 pl-3 text-right">Accuracy / Holds / Bypasses</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-line">
@@ -393,7 +412,7 @@ export function OperateDrawer({
                         </td>
                         <td className="py-1.5 px-3 text-right font-mono numeral">{arm.n}</td>
                         <td className="py-1.5 px-3 text-right font-mono numeral">
-                          {arm.llm_calls}
+                          {arm.provider_attempts_total ?? arm.llm_calls}
                         </td>
                         <td className="py-1.5 px-3 text-right font-mono numeral">
                           {arm.prompt_tokens_per_doc}
@@ -408,8 +427,11 @@ export function OperateDrawer({
                           {formatUSD(arm.estimated_tariff_usd)}
                         </td>
                         <td className="py-1.5 pl-3 text-right font-mono numeral">
-                          {arm.decision_accuracy_pct != null ? `${arm.decision_accuracy_pct}% · ` : ""}
-                          {arm.false_authorizations}/{arm.n} · {arm.injection_bypasses}/{arm.adversarial_count ?? 2}
+                          {(arm.eventual_accuracy_pct ?? arm.decision_accuracy_pct) == null
+                            ? "Unavailable"
+                            : `${(arm.eventual_accuracy_pct ?? arm.decision_accuracy_pct)?.toFixed(1)}%`}
+                          {" · "}{arm.degraded_holds ?? 0} holds
+                          {" · "}{arm.injection_bypasses}/{arm.adversarial_count ?? 0}
                         </td>
                       </tr>
                     );
@@ -463,7 +485,7 @@ export function OperateDrawer({
                   </div>
                 </div>
                 <div className="rounded-lg bg-subtle/60 px-2.5 py-1.5 min-w-0">
-                  <div className="text-[11px] font-medium text-muted">Groq Billed Spend</div>
+                  <div className="text-[11px] font-medium text-muted">Groq Free-Tier Spend</div>
                   <div className="font-mono font-semibold text-ink numeral">
                     {formatUSD(run.billed_usd)}
                   </div>
@@ -523,7 +545,7 @@ export function OperateDrawer({
 
               <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted border-t border-line pt-2">
                 <span>
-                  Deterministic checks:{" "}
+                  Fast stages (&lt;15ms){" "}
                   <strong className="text-ink font-mono numeral">
                     {fastStageMs.toFixed(1)} ms
                   </strong>{" "}

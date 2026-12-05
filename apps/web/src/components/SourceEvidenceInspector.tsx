@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Download, Eye, Lock, Play, ShieldAlert } from "lucide-react";
-import type { HighlightedSpan, VerificationRunBundle } from "../lib/api";
+import { getRunReceipt, type VerificationRunBundle } from "../lib/api";
+import { buildHighlightedSegments } from "../lib/sourceEvidence";
 import {
   formatUSD,
   labelFor,
@@ -18,48 +19,6 @@ interface SourceEvidenceInspectorProps {
   loading: boolean;
 }
 
-interface Segment {
-  text: string;
-  span?: HighlightedSpan;
-}
-
-function buildHighlightedSegments(rawText: string, spans: HighlightedSpan[]): Segment[] {
-  if (!rawText) return [];
-  const valid = spans
-    .filter(
-      (s) =>
-        Number.isInteger(s.start) &&
-        Number.isInteger(s.end) &&
-        s.start >= 0 &&
-        s.end <= rawText.length &&
-        s.end > s.start
-    )
-    .sort((a, b) => a.start - b.start || (a.severity === "quarantine" ? -1 : 1));
-
-  const clean: HighlightedSpan[] = [];
-  let cursor = 0;
-  for (const sp of valid) {
-    if (sp.start >= cursor) {
-      clean.push(sp);
-      cursor = sp.end;
-    }
-  }
-
-  const out: Segment[] = [];
-  let idx = 0;
-  for (const sp of clean) {
-    if (sp.start > idx) {
-      out.push({ text: rawText.slice(idx, sp.start) });
-    }
-    out.push({ text: rawText.slice(sp.start, sp.end), span: sp });
-    idx = sp.end;
-  }
-  if (idx < rawText.length) {
-    out.push({ text: rawText.slice(idx) });
-  }
-  return out;
-}
-
 export function SourceEvidenceInspector({
   run,
   focusedQuote,
@@ -69,6 +28,8 @@ export function SourceEvidenceInspector({
   onSubmitCustom,
   loading,
 }: SourceEvidenceInspectorProps) {
+  const [downloading, setDownloading] = useState(false);
+  const [receiptError, setReceiptError] = useState<string | null>(null);
   const [tab, setTab] = useState<"source" | "tokenized">("source");
   const [revealAccounts, setRevealAccounts] = useState(false);
   const viewerRef = useRef<HTMLDivElement | null>(null);
@@ -103,33 +64,24 @@ export function SourceEvidenceInspector({
     container.scrollTop = 0;
   }, [run?.job_id, focusedQuote, tab]);
 
-  function handleDownloadReceipt() {
+  async function handleDownloadReceipt() {
     if (!run) return;
-    const receiptPayload = {
-      job_id: run.job_id,
-      tenant_id: run.tenant_id,
-      status: run.status,
-      commit_sha: run.commit_sha,
-      policy_version: run.policy_version,
-      fencing_token: run.fencing_token,
-      provider_request_id: run.provider_request_id,
-      prompt_tokens: run.prompt_tokens,
-      completion_tokens: run.completion_tokens,
-      billed_usd: run.billed_usd,
-      estimated_tariff_usd: run.estimated_tariff_usd,
-      verdict: run.verdict,
-      authorization: run.authorization,
-      spans: run.spans,
-    };
-    const blob = new Blob([JSON.stringify(receiptPayload, null, 2)], {
-      type: "application/json",
-    });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = `payproof-receipt-${run.job_id.slice(0, 8)}.json`;
-    a.click();
-    URL.revokeObjectURL(url);
+    setDownloading(true);
+    setReceiptError(null);
+    try {
+      const receipt = await getRunReceipt(run.job_id, run.tenant_id);
+      const blob = new Blob([JSON.stringify(receipt, null, 2)], { type: "application/json" });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = `payproof-receipt-${receipt.job_id.slice(0, 8)}.json`;
+      link.click();
+      URL.revokeObjectURL(url);
+    } catch (err) {
+      setReceiptError(err instanceof Error ? err.message : "Receipt download failed");
+    } finally {
+      setDownloading(false);
+    }
   }
 
   return (
@@ -180,7 +132,7 @@ export function SourceEvidenceInspector({
           <button
             type="button"
             onClick={handleDownloadReceipt}
-            disabled={!run}
+            disabled={!run || downloading}
             className="inline-flex items-center gap-1.5 rounded-md border border-line-strong bg-surface px-2.5 py-1.5 text-xs font-medium text-ink hover:bg-subtle disabled:opacity-50 cursor-pointer whitespace-nowrap"
           >
             <Download className="h-3.5 w-3.5" />
@@ -188,6 +140,8 @@ export function SourceEvidenceInspector({
           </button>
         </div>
       </div>
+
+      {receiptError && <p role="alert" className="text-xs text-rose-700 dark:text-rose-300">{receiptError}</p>}
 
       {/* Security Badges Row */}
       {(quarantinedCount > 0 || dangerCount > 0) && (

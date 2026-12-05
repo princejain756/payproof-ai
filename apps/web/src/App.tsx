@@ -33,7 +33,7 @@ import {
 } from "./lib/api";
 import {
   applyThemeWithoutFreeze,
-  formatINRFromMinor,
+  formatMoneyFromMinor,
   formatReasonCode,
   labelFor,
   VERDICT_STATUS_LABELS,
@@ -81,6 +81,7 @@ export default function App() {
   const ediSeededRef = useRef<Set<string>>(new Set());
   const lastActionRef = useRef<(() => void) | null>(null);
   const requestSeqRef = useRef(0);
+  const didAutoRunRef = useRef(false);
 
   const refreshSystemTelemetry = useCallback(async () => {
     try {
@@ -96,7 +97,7 @@ export default function App() {
 
   const executePreset = useCallback(
     async (
-      preset: RunPreset,
+      preset: RunPreset | "fraudulent_preview",
       overrideText?: string,
       keepSandboxId?: string,
       triadTag?: "legitimate" | "fraudulent" | "injection" | null
@@ -104,14 +105,15 @@ export default function App() {
       lastActionRef.current = () => {
         void executePreset(preset, overrideText, keepSandboxId, triadTag);
       };
+      const scenario = preset === "fraudulent_preview" ? "fraudulent" : preset;
       const seq = ++requestSeqRef.current;
       setErrorMsg(null);
-      setLoadingPreset(preset);
-      setActivePreset(preset);
+      setLoadingPreset(scenario);
+      setActivePreset(scenario);
       if (triadTag !== undefined) {
         setActiveTriad(triadTag);
-      } else if (preset === "legitimate" || preset === "fraudulent") {
-        setActiveTriad(preset);
+      } else if (scenario === "legitimate" || scenario === "fraudulent") {
+        setActiveTriad(scenario);
       } else {
         setActiveTriad(null);
       }
@@ -136,6 +138,7 @@ export default function App() {
           mode: "operated",
           rawText: preset === "custom" ? overrideText : undefined,
           sandboxId,
+          allowCache: true,
         });
         if (preset === "structured_fastpath") {
           ediSeededRef.current.add(sandboxId);
@@ -205,7 +208,9 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    executePreset("fraudulent");
+    if (didAutoRunRef.current) return;
+    didAutoRunRef.current = true;
+    void executePreset("fraudulent_preview");
   }, [executePreset]);
 
   function toggleTheme() {
@@ -215,6 +220,7 @@ export default function App() {
   }
 
   const verdict = run?.verdict;
+  const currency = verdict?.currency ?? "INR";
   const statusKey = (run?.status ?? "processing").toLowerCase();
   const isAuthorized = statusKey === "authorized";
   const isDegraded = statusKey === "held_upstream_degraded";
@@ -570,7 +576,7 @@ export default function App() {
                   <div className="flex lg:justify-end items-baseline gap-3 text-xs text-slate-300 numeral">
                     <span>Invoice Total</span>
                     <span className="font-mono font-semibold text-slate-100">
-                      {formatINRFromMinor(invoiceTotalMinor, { decimals: 2 })}
+                      {formatMoneyFromMinor(invoiceTotalMinor, currency)}
                     </span>
                   </div>
 
@@ -588,13 +594,13 @@ export default function App() {
                             : "text-amber-300"
                       }`}
                     >
-                      {formatINRFromMinor(amountAuthorizedMinor, { decimals: 2 })}
+                      {formatMoneyFromMinor(amountAuthorizedMinor, currency)}
                     </div>
                   </div>
 
                   {discrepancyMinor > 0 && (
                     <div className="inline-flex items-center gap-1.5 rounded-md border border-rose-400/40 bg-rose-500/20 px-2.5 py-0.5 font-mono text-xs font-semibold text-rose-100 numeral">
-                      Overbill Stopped: +{formatINRFromMinor(discrepancyMinor, { decimals: 2 })}
+                      Overbill Stopped: +{formatMoneyFromMinor(discrepancyMinor, currency)}
                     </div>
                   )}
 

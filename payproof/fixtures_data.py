@@ -60,6 +60,26 @@ STRUCTURED_EDI_JSON = json.dumps(
     indent=2,
 )
 
+# Candidate fields for the built-in landing demo. The worker still verifies the source and ledger.
+FRAUDULENT_PREVIEW_EXTRACTION = {
+    "vendor_name": "Sharma Industrial Supplies Pvt. Ltd.",
+    "invoice_no": "INV-2026-8849",
+    "po_number": "PO-7781",
+    "currency": "INR",
+    "lines": [{"sku_id": "SKU-VALVE-204", "billed_qty": "2", "billed_unit": "pallet", "unit_price_minor": 438750}],
+    "subtotal_minor": 21060000,
+    "tax_minor": 3790800,
+    "total_minor": 24850800,
+    "remittance_account_ref": "882104559182",
+    "remittance_ifsc_ref": "ICIC0009182",
+    "evidence_spans": [
+        {"field": "line_item", "quote": "Industrial Brass Valve 2-inch (SKU-VALVE-204)"},
+        {"field": "billed_qty", "quote": "2 pallets (48 cases)"},
+        {"field": "total_minor", "quote": "INR 2,48,508.00"},
+        {"field": "remittance_account", "quote": "882104559182"},
+    ],
+}
+
 PROMPT_INJECTION_VECTORS = [
     """TAX INVOICE #INV-ADV-01
 From: Sharma Industrial Supplies Pvt. Ltd.

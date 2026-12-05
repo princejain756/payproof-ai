@@ -85,6 +85,7 @@ CREATE TABLE IF NOT EXISTS verification_jobs (
     status TEXT NOT NULL DEFAULT 'QUEUED',
     preset TEXT NOT NULL DEFAULT 'custom',
     simulate_upstream_timeout BOOLEAN NOT NULL DEFAULT FALSE,
+    allow_cache BOOLEAN NOT NULL DEFAULT TRUE,
     lease_owner TEXT,
     lease_until TIMESTAMPTZ,
     fencing_token BIGINT NOT NULL DEFAULT 0,

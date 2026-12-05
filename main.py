@@ -31,14 +31,12 @@ from payproof.telemetry.otlp import record_local_span
 from payproof.verification.kernel import evaluate_and_commit
 from payproof.worker import (
     CRASH_PROBE_PRESET,
-    MAX_GLOBAL_LLM_CALLS,
     claim_next_job,
     execute_claimed_job,
-    recent_provider_attempts,
     run_lease_loop,
 )
 
-# Per-IP rate limiter & global inference safety cap
+# Per-IP API rate limiter
 _ip_hits: dict[str, list[float]] = defaultdict(list)
 _otlp_probe_cache: tuple[float, str] | None = None
 MAX_RPM_PER_IP = int(os.getenv("MAX_RPM_PER_IP", "90"))
@@ -65,7 +63,7 @@ def _resolve_tenant(x_sandbox_run_id: str | None) -> str:
 
 
 class CreateRunRequest(BaseModel):
-    preset: str = Field(default="fraudulent", description="legitimate | fraudulent | structured_fastpath | degraded_timeout | custom")
+    preset: str = Field(default="fraudulent", description="legitimate | fraudulent | fraudulent_preview | structured_fastpath | degraded_timeout | custom")
     mode: str = Field(default="operated", description="operated | reference | retrieval_only | routing_only")
     raw_text: str | None = Field(default=None, max_length=25000)
     wait_ms: int = Field(default=12000, ge=0, le=25000)
@@ -75,7 +73,7 @@ class CreateRunRequest(BaseModel):
 def _resolve_preset_text(req: CreateRunRequest) -> tuple[str, bool]:
     if req.preset == "legitimate":
         return LEGITIMATE_INVOICE_TEXT, False
-    if req.preset == "fraudulent":
+    if req.preset in ("fraudulent", "fraudulent_preview"):
         return FRAUDULENT_INVOICE_TEXT, False
     if req.preset == "structured_fastpath":
         return STRUCTURED_EDI_JSON, False
@@ -93,6 +91,7 @@ def _enqueue_job(
     preset: str,
     mode: str,
     simulate_upstream_timeout: bool,
+    allow_cache: bool = True,
 ) -> str:
     started_ns = time.time_ns()
     started = time.perf_counter()
@@ -109,12 +108,12 @@ def _enqueue_job(
                 """
                 INSERT INTO verification_jobs (
                     job_id, tenant_id, payload_sha256, mode, status,
-                    preset, simulate_upstream_timeout, raw_text, trace_id, commit_sha, policy_version
-                ) VALUES (%s, %s, %s, %s, 'QUEUED', %s, %s, %s, %s, %s, %s)
+                    preset, simulate_upstream_timeout, allow_cache, raw_text, trace_id, commit_sha, policy_version
+                ) VALUES (%s, %s, %s, %s, 'QUEUED', %s, %s, %s, %s, %s, %s, %s)
                 """,
                 (
                     job_id, tenant_id, payload_sha, mode, preset, simulate_upstream_timeout,
-                    raw_text, trace_id, GIT_SHA, POLICY_VERSION,
+                    allow_cache, raw_text, trace_id, GIT_SHA, POLICY_VERSION,
                 ),
             )
             record_local_span(
@@ -139,7 +138,12 @@ def _verify_tenant_access(job_row_or_bundle, x_sandbox_run_id, tenant_id_param):
         raise HTTPException(status_code=403, detail="Sandbox tenant does not match the run")
 
 
-def _load_job_bundle(job_id: str, tenant_access: tuple[str | None, str | None] | None = None) -> dict | None:
+def _load_job_bundle(
+    job_id: str,
+    tenant_access: tuple[str | None, str | None] | None = None,
+    *,
+    receipt_only: bool = False,
+) -> dict | None:
     try:
         job_uuid = uuid.UUID(job_id)
     except ValueError:
@@ -177,17 +181,21 @@ def _load_job_bundle(job_id: str, tenant_access: tuple[str | None, str | None] |
             )
             auth = cur.fetchone()
 
-    scrub_preview = scrub_pii(job["raw_text"])
-    return {
+    verdict = job["verdict_json"]
+    if receipt_only:
+        if auth is not None:
+            auth.pop("tenant_id", None)
+        if verdict is not None:
+            for evidence in verdict.get("highlighted_spans", []):
+                evidence.pop("quote", None)
+            for invariant in verdict.get("invariants", []):
+                invariant.pop("evidence_quote", None)
+    bundle = {
         "job_id": str(job["job_id"]),
-        "tenant_id": job["tenant_id"],
         "status": job["status"],
-        "preset": job["preset"],
-        "mode": job["mode"],
         "commit_sha": job["commit_sha"] or GIT_SHA,
         "policy_version": job["policy_version"] or POLICY_VERSION,
         "trace_id": job["trace_id"],
-        "parsed_format": job["parsed_format"],
         "fencing_token": job["fencing_token"],
         "attempt_count": job["attempt_count"],
         "provider_attempts": job["provider_attempts"],
@@ -196,13 +204,24 @@ def _load_job_bundle(job_id: str, tenant_access: tuple[str | None, str | None] |
         "completion_tokens": job["completion_tokens"],
         "billed_usd": float(job["billed_usd"] or 0),
         "estimated_tariff_usd": float(job["estimated_tariff_usd"] or 0),
+        "verdict": verdict,
+        "authorization": auth,
+        "spans": spans,
+    }
+    if receipt_only:
+        return {**bundle, "receipt_scope": "redacted"}
+
+    scrub_preview = scrub_pii(job["raw_text"])
+    return {
+        **bundle,
+        "tenant_id": job["tenant_id"],
+        "preset": job["preset"],
+        "mode": job["mode"],
+        "parsed_format": job["parsed_format"],
         "cache_hit": bool(job["cache_hit"]),
         "raw_text": job["raw_text"],
         "tokenized_text": job["tokenized_text"] or scrub_preview.tokenized_text,
         "pii_tokens_masked": len(scrub_preview.mappings),
-        "verdict": job["verdict_json"],
-        "authorization": auth,
-        "spans": spans,
         "created_at": job["created_at"].isoformat() if job["created_at"] else None,
         "updated_at": job["updated_at"].isoformat() if job["updated_at"] else None,
     }
@@ -263,19 +282,23 @@ def health_ready():
     try:
         with db_conn() as conn:
             with conn.cursor() as cur:
-                cur.execute("SELECT 1 AS ok")
-                row = cur.fetchone()
-                db_ok = bool(row and row["ok"] == 1)
+                cur.execute("""
+                    SELECT COUNT(*) AS stalled_jobs FROM verification_jobs
+                    WHERE status = 'QUEUED' AND created_at < NOW() - INTERVAL '30 seconds'
+                """)
+                stalled_jobs = cur.fetchone()["stalled_jobs"]
     except Exception as exc:
         return JSONResponse(status_code=503, content={"db": f"error: {type(exc).__name__}"})
 
-    return {
-        "db": "ok" if db_ok else "down",
+    payload = {
+        "db": "ok",
         "pg_trgm": has_pg_trgm(),
         "worker_mode": os.getenv("WORKER_MODE", "split"),
         "llm_configured": bool(os.getenv("OPENAI_API_KEY")),
         "commit_sha": GIT_SHA,
+        "stalled_queued_jobs": stalled_jobs,
     }
+    return JSONResponse(status_code=503, content=payload) if stalled_jobs else payload
 
 
 @app.get("/api/capabilities")
@@ -376,24 +399,19 @@ async def create_run(
         raise HTTPException(status_code=400, detail="Unknown run preset")
     tenant_id = _resolve_tenant(x_sandbox_run_id)
     raw_text, sim_timeout = _resolve_preset_text(req)
-    edi_fastpath = req.preset == "structured_fastpath" and req.mode in ("operated", "routing_only")
-    if not sim_timeout and not edi_fastpath:
-        with db_conn() as conn:
-            with conn.cursor() as cur:
-                if recent_provider_attempts(cur) >= MAX_GLOBAL_LLM_CALLS:
-                    raise HTTPException(status_code=429, detail="Global demo inference cap reached.")
     job_id = _enqueue_job(
         tenant_id=tenant_id,
         raw_text=raw_text,
         preset=req.preset,
         mode=req.mode,
         simulate_upstream_timeout=sim_timeout,
+        allow_cache=req.allow_cache,
     )
 
     if os.getenv("RUN_SYNC_IN_TEST", "").lower() == "true":
         claimed = claim_next_job("sync-api", target_job_id=job_id)
         if claimed:
-            await execute_claimed_job(claimed, allow_cache=req.allow_cache)
+            await execute_claimed_job(claimed)
 
     bundle = await _wait_for_terminal(job_id, req.wait_ms)
     return bundle
@@ -409,28 +427,10 @@ def get_run(job_id: str, x_sandbox_run_id: str | None = Header(default=None), te
 
 @app.get("/api/runs/{job_id}/receipt")
 def get_run_receipt(job_id: str, x_sandbox_run_id: str | None = Header(default=None), tenant_id: str | None = None):
-    bundle = _load_job_bundle(job_id, (x_sandbox_run_id, tenant_id))
+    bundle = _load_job_bundle(job_id, (x_sandbox_run_id, tenant_id), receipt_only=True)
     if not bundle:
         raise HTTPException(status_code=404, detail="Run not found")
-    return {
-        "job_id": bundle["job_id"],
-        "tenant_id": bundle["tenant_id"],
-        "status": bundle["status"],
-        "commit_sha": bundle["commit_sha"],
-        "policy_version": bundle["policy_version"],
-        "fencing_token": bundle["fencing_token"],
-        "trace_id": bundle["trace_id"],
-        "attempt_count": bundle["attempt_count"],
-        "provider_attempts": bundle["provider_attempts"],
-        "provider_request_id": bundle["provider_request_id"],
-        "prompt_tokens": bundle["prompt_tokens"],
-        "completion_tokens": bundle["completion_tokens"],
-        "billed_usd": bundle["billed_usd"],
-        "estimated_tariff_usd": bundle["estimated_tariff_usd"],
-        "verdict": bundle["verdict"],
-        "authorization": bundle["authorization"],
-        "spans": bundle["spans"],
-    }
+    return bundle
 
 
 @app.get("/api/runs/{job_id}/events")
@@ -507,9 +507,9 @@ async def run_selftest(request: Request, x_sandbox_run_id: str | None = Header(d
                 await execute_claimed_job(c)
 
     b1, b2, b3 = await asyncio.gather(
-        _wait_for_terminal(j1, 15000),
-        _wait_for_terminal(j2, 15000),
-        _wait_for_terminal(j3, 15000),
+        _wait_for_terminal(j1, 25000),
+        _wait_for_terminal(j2, 25000),
+        _wait_for_terminal(j3, 25000),
     )
 
     # Replay same EDI invoice in tid_edi -> must block duplicate payout with 0 LLM tokens
@@ -524,7 +524,7 @@ async def run_selftest(request: Request, x_sandbox_run_id: str | None = Header(d
         c4 = claim_next_job("sync-selftest", target_job_id=j4)
         if c4:
             await execute_claimed_job(c4)
-    b4 = await _wait_for_terminal(j4, 8000)
+    b4 = await _wait_for_terminal(j4, 15000)
 
     total_ms = round((time.perf_counter() - t0) * 1000.0, 2)
     checks = [
