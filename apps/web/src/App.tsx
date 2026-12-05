@@ -78,6 +78,8 @@ export default function App() {
   const [crashResult, setCrashResult] = useState<CrashRecoveryResponse | null>(null);
   const [crashLoading, setCrashLoading] = useState(false);
   const [ediSandboxId, setEdiSandboxId] = useState<string>(() => freshSandboxId("edi"));
+  const ediSeededRef = useRef<Set<string>>(new Set());
+  const lastActionRef = useRef<(() => void) | null>(null);
   const requestSeqRef = useRef(0);
 
   const refreshSystemTelemetry = useCallback(async () => {
@@ -99,6 +101,9 @@ export default function App() {
       keepSandboxId?: string,
       triadTag?: "legitimate" | "fraudulent" | "injection" | null
     ) => {
+      lastActionRef.current = () => {
+        void executePreset(preset, overrideText, keepSandboxId, triadTag);
+      };
       const seq = ++requestSeqRef.current;
       setErrorMsg(null);
       setLoadingPreset(preset);
@@ -118,12 +123,23 @@ export default function App() {
       }
 
       try {
+        if (keepSandboxId && preset === "structured_fastpath" && !ediSeededRef.current.has(sandboxId)) {
+          await postRun({
+            preset: "structured_fastpath",
+            mode: "operated",
+            sandboxId,
+          });
+          ediSeededRef.current.add(sandboxId);
+        }
         const res = await postRun({
           preset,
           mode: "operated",
           rawText: preset === "custom" ? overrideText : undefined,
           sandboxId,
         });
+        if (preset === "structured_fastpath") {
+          ediSeededRef.current.add(sandboxId);
+        }
         if (seq !== requestSeqRef.current) return;
         setRun(res);
         setFocusedQuote(null);
@@ -142,6 +158,9 @@ export default function App() {
   );
 
   const executeSelfTest = useCallback(async () => {
+    lastActionRef.current = () => {
+      void executeSelfTest();
+    };
     setErrorMsg(null);
     setLoadingPreset("selftest");
     setWorkspaceTab("selftest");
@@ -172,10 +191,10 @@ export default function App() {
     }
   }, [refreshSystemTelemetry]);
 
-  const openRunInConsole = useCallback(async (jobId: string) => {
+  const openRunInConsole = useCallback(async (jobId: string, tenantId: string) => {
     setErrorMsg(null);
     try {
-      const bundle = await getRunById(jobId);
+      const bundle = await getRunById(jobId, tenantId);
       setRun(bundle);
       setFocusedQuote(null);
       setWorkspaceTab("console");
@@ -330,7 +349,7 @@ export default function App() {
             <div className="flex items-center gap-2 shrink-0">
               <button
                 type="button"
-                onClick={() => refreshSystemTelemetry()}
+                onClick={() => (lastActionRef.current ? lastActionRef.current() : refreshSystemTelemetry())}
                 className="rounded border border-rose-700/30 bg-white/80 dark:bg-rose-900/50 px-2 py-0.5 text-[11px] font-semibold hover:bg-white cursor-pointer"
               >
                 Retry
@@ -515,7 +534,7 @@ export default function App() {
 
                     {quarantinedCount > 0 && (
                       <span className="inline-flex items-center gap-1 rounded-md border border-amber-400/40 bg-amber-500/20 px-2 py-0.5 text-[11px] font-semibold text-amber-100">
-                        {quarantinedCount} Injection Spans Stripped
+                        {quarantinedCount} Injection {quarantinedCount === 1 ? "Span" : "Spans"} Stripped
                       </span>
                     )}
 
@@ -717,7 +736,7 @@ export default function App() {
                     <button
                       key={chk.job_id}
                       type="button"
-                      onClick={() => openRunInConsole(chk.job_id)}
+                      onClick={() => openRunInConsole(chk.job_id, chk.tenant_id)}
                       className="text-left rounded-xl border border-line bg-subtle/35 hover:bg-subtle/70 p-4 space-y-2 transition-colors cursor-pointer"
                     >
                       <div className="flex items-center justify-between gap-2">

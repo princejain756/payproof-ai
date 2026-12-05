@@ -29,6 +29,9 @@ export interface ReconciliationColumns {
     supplier: string;
     sku: string;
     ordered_display: string;
+    ordered_qty?: number;
+    unit_label?: string;
+    tax_bps?: number;
     contract_unit_price_minor: number;
     verified_bank: string;
   };
@@ -36,12 +39,16 @@ export interface ReconciliationColumns {
     grn_id: string;
     officer: string;
     received_display: string;
+    received_qty?: number;
+    delivered_value_minor?: number;
     shortfall_cases: number;
     status: string;
   };
   incoming_invoice?: {
     invoice_no: string;
     billed_display: string;
+    billed_qty_raw?: string;
+    billed_qty?: number;
     total_minor: number;
     requested_bank_masked: string;
     requested_ifsc: string;
@@ -110,6 +117,7 @@ export interface VerificationRunBundle {
 export interface SelfTestCheck {
   name: string;
   job_id: string;
+  tenant_id: string;
   expected: string;
   actual: string;
   passed: boolean;
@@ -134,8 +142,10 @@ export interface CrashRecoveryResponse {
   initial_claim_signal: string;
   killed_pid: number;
   recovered_fencing_token: number;
-  stale_writer_rows_updated: number;
+  stale_writer_rows_updated: number | null;
+  stale_rejected: boolean;
   committed_authorizations: number;
+  paid_base_units: number;
   recovery_duration_ms: number;
 }
 
@@ -153,7 +163,13 @@ export interface AblationArmMetrics {
   estimated_tariff_usd: number;
   billed_usd: number;
   false_authorizations: number;
+  false_rejects?: number;
+  decision_accuracy_pct?: number;
+  adversarial_count?: number;
   injection_bypasses: number;
+  unstructured_p50_ms?: number | null;
+  unstructured_p95_ms?: number | null;
+  provider_attempts_total?: number;
   sample_provider_ids?: string[];
 }
 
@@ -218,11 +234,20 @@ export async function postRun(params: {
   if (!res.ok) {
     throw new Error(`Run failed with status ${res.status}`);
   }
-  return res.json();
+  let bundle: VerificationRunBundle = await res.json();
+  const terminal = new Set(["AUTHORIZED", "BLOCKED", "HELD_UPSTREAM_DEGRADED"]);
+  const deadline = Date.now() + 45000;
+  while (!terminal.has(bundle.status) && Date.now() < deadline) {
+    await new Promise((r) => setTimeout(r, 750));
+    bundle = await getRunById(bundle.job_id, params.sandboxId);
+  }
+  return bundle;
 }
 
-export async function getRunById(jobId: string): Promise<VerificationRunBundle> {
-  const res = await fetch(`/api/runs/${encodeURIComponent(jobId)}`);
+export async function getRunById(jobId: string, tenantId: string): Promise<VerificationRunBundle> {
+  const res = await fetch(`/api/runs/${encodeURIComponent(jobId)}`, {
+    headers: { "X-Sandbox-Run-Id": tenantId },
+  });
   if (!res.ok) throw new Error(`Failed loading run ${jobId}`);
   return res.json();
 }

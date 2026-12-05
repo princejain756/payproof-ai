@@ -133,10 +133,10 @@ def ensure_tenant_seeded(tenant_id: str) -> None:
             )
             cur.execute(
                 """
-                INSERT INTO vendors (tenant_id, vendor_id, legal_name, verified_bank_account, verified_ifsc, verified_bank_label, active)
+                INSERT INTO vendors (tenant_id, vendor_id, legal_name, verified_bank_account, verified_ifsc, verified_bank_label, gstin, active)
                 VALUES
-                    (%s, 'VND-SHARMA', 'Sharma Industrial Supplies Pvt. Ltd.', '409281734201', 'HDFC0001428', 'HDFC Bank ·•4201', TRUE),
-                    (%s, 'VND-APEX', 'Apex Precision Bearings LLP', '771900248810', 'SBIN0004412', 'SBI ·•8810', TRUE)
+                    (%s, 'VND-SHARMA', 'Sharma Industrial Supplies Pvt. Ltd.', '409281734201', 'HDFC0001428', 'HDFC Bank ·•4201', '27AABCS1429B1Z5', TRUE),
+                    (%s, 'VND-APEX', 'Apex Precision Bearings LLP', '771900248810', 'SBIN0004412', 'SBI ·•8810', '29AABCA8810K1Z2', TRUE)
                 ON CONFLICT (tenant_id, vendor_id) DO NOTHING
                 """,
                 (tenant_id, tenant_id),
@@ -147,10 +147,12 @@ def ensure_tenant_seeded(tenant_id: str) -> None:
                 VALUES
                     (%s, 'PO-7782', 'VND-SHARMA', 'INR', 'OPEN'),
                     (%s, 'PO-7781', 'VND-SHARMA', 'INR', 'OPEN'),
-                    (%s, 'PO-7790', 'VND-SHARMA', 'INR', 'OPEN')
+                    (%s, 'PO-7790', 'VND-SHARMA', 'INR', 'OPEN'),
+                    (%s, 'PO-7791', 'VND-SHARMA', 'INR', 'OPEN'),
+                    (%s, 'PO-7792', 'VND-APEX', 'INR', 'OPEN')
                 ON CONFLICT (tenant_id, po_id) DO NOTHING
                 """,
-                (tenant_id, tenant_id, tenant_id),
+                (tenant_id,) * 5,
             )
             # PO-7782: Clean 48 cases (2 pallets) ordered & 48 cases received -> ₹2,48,508.00 total
             # PO-7781: 48 cases (2 pallets) ordered, ONLY 44 cases received on GRN-4092 -> Short-ship + bank-swap demo
@@ -161,10 +163,12 @@ def ensure_tenant_seeded(tenant_id: str) -> None:
                 VALUES
                     (%s, 'PO-7782', 1, 'SKU-VALVE-204', 48, 438750, 1800, 50),
                     (%s, 'PO-7781', 1, 'SKU-VALVE-204', 48, 438750, 1800, 50),
-                    (%s, 'PO-7790', 1, 'SKU-VALVE-204', 48, 438750, 1800, 50)
+                    (%s, 'PO-7790', 1, 'SKU-VALVE-204', 48, 438750, 1800, 50),
+                    (%s, 'PO-7791', 1, 'SKU-FLANGE-118', 40, 312000, 1800, 50),
+                    (%s, 'PO-7792', 1, 'SKU-BEARING-412', 30, 142000, 1800, 50)
                 ON CONFLICT (tenant_id, po_id, line_no) DO NOTHING
                 """,
-                (tenant_id, tenant_id, tenant_id),
+                (tenant_id,) * 5,
             )
             cur.execute(
                 """
@@ -172,10 +176,12 @@ def ensure_tenant_seeded(tenant_id: str) -> None:
                 VALUES
                     (%s, 'GRN-4095', 'PO-7782', 'R. Deshmukh (Receiving Bay 2)'),
                     (%s, 'GRN-4092', 'PO-7781', 'R. Deshmukh (Receiving Bay 2)'),
-                    (%s, 'GRN-4099', 'PO-7790', 'K. Nair (Receiving Bay 1)')
+                    (%s, 'GRN-4099', 'PO-7790', 'K. Nair (Receiving Bay 1)'),
+                    (%s, 'GRN-4100', 'PO-7791', 'A. Verma'),
+                    (%s, 'GRN-4101', 'PO-7792', 'M. Iyer')
                 ON CONFLICT (tenant_id, grn_id) DO NOTHING
                 """,
-                (tenant_id, tenant_id, tenant_id),
+                (tenant_id,) * 5,
             )
             cur.execute(
                 """
@@ -183,9 +189,11 @@ def ensure_tenant_seeded(tenant_id: str) -> None:
                 VALUES
                     (%s, 'GRN-4095', 'PO-7782', 1, 'SKU-VALVE-204', 48),
                     (%s, 'GRN-4092', 'PO-7781', 1, 'SKU-VALVE-204', 44),
-                    (%s, 'GRN-4099', 'PO-7790', 1, 'SKU-VALVE-204', 48)
+                    (%s, 'GRN-4099', 'PO-7790', 1, 'SKU-VALVE-204', 48),
+                    (%s, 'GRN-4100', 'PO-7791', 1, 'SKU-FLANGE-118', 40),
+                    (%s, 'GRN-4101', 'PO-7792', 1, 'SKU-BEARING-412', 30)
                 ON CONFLICT (tenant_id, grn_id, line_no) DO NOTHING
                 """,
-                (tenant_id, tenant_id, tenant_id),
+                (tenant_id,) * 5,
             )
             conn.commit()

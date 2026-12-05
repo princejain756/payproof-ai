@@ -6,15 +6,29 @@ import socket
 import threading
 import time
 import uuid
+from contextlib import suppress
+from functools import partial
 from http.server import BaseHTTPRequestHandler, HTTPServer
-from psycopg.types.json import Jsonb
 
-from payproof.extraction.extractor import extract_invoice
+from payproof import GIT_SHA, POLICY_VERSION
+
+from payproof.extraction.extractor import compute_tariff_usd, extract_invoice
 from payproof.extraction.scrubber import scrub_pii
 from payproof.ledger.db import db_conn, init_db
 from payproof.ledger.seed import ensure_catalog_seeded
 from payproof.telemetry.otlp import export_otlp_trace, record_local_span
-from payproof.verification.kernel import evaluate_and_commit
+from payproof.verification.kernel import _persist_job_in_tx, evaluate_and_commit
+
+LEASE_SECONDS = 60
+HEARTBEAT_SECONDS = 15
+MAX_JOB_ATTEMPTS = 3
+CRASH_PROBE_PRESET = "crash_recovery_test"
+MAX_GLOBAL_LLM_CALLS = int(os.getenv("MAX_GLOBAL_LLM_CALLS", "2500"))
+_WORKER_ERROR_VERDICT = {
+    "status": "BLOCKED",
+    "reason_code": "MALFORMED_OR_WORKER_ERROR",
+    "summary": "Verification could not complete within the worker retry limit.",
+}
 
 
 class HealthHandler(BaseHTTPRequestHandler):
@@ -40,82 +54,249 @@ def start_health_server():
     return server
 
 
-def claim_next_job(worker_id: str, lease_seconds: int = 15, target_job_id: str | None = None) -> dict | None:
-    """Atomically claim one QUEUED or lease-expired job and bump its fencing_token."""
+def claim_next_job(worker_id: str, lease_seconds: int = LEASE_SECONDS, target_job_id: str | None = None) -> dict | None:
+    """Claim work and retire abandoned last attempts with the same row-lock order."""
+    started_ns = time.time_ns()
+    started = time.perf_counter()
+    scope = "job_id = %s" if target_job_id else "preset <> %s"
+    scope_value = target_job_id or CRASH_PROBE_PRESET
+    available = "(status = 'QUEUED' OR (status = 'PROCESSING' AND lease_until < NOW()))"
     with db_conn() as conn:
         with conn.cursor() as cur:
-            extra_filter = "AND job_id = %s" if target_job_id else ""
-            params: tuple = (target_job_id,) if target_job_id else ()
             cur.execute(
                 f"""
-                SELECT job_id
-                FROM verification_jobs
-                WHERE (status = 'QUEUED' OR (status = 'PROCESSING' AND lease_until < NOW()))
-                {extra_filter}
-                ORDER BY created_at ASC
-                FOR UPDATE SKIP LOCKED
-                LIMIT 1
+                SELECT job_id, fencing_token, prompt_tokens, completion_tokens FROM verification_jobs
+                WHERE {available} AND {scope} AND attempt_count >= %s
+                ORDER BY created_at FOR UPDATE SKIP LOCKED
                 """,
-                params,
+                (scope_value, MAX_JOB_ATTEMPTS),
+            )
+            for expired in cur.fetchall():
+                _persist_worker_failure(cur, expired["job_id"], expired["fencing_token"], expired)
+
+            cur.execute(
+                f"""
+                SELECT job_id, trace_id FROM verification_jobs
+                WHERE {available} AND {scope} AND attempt_count < %s
+                ORDER BY created_at ASC FOR UPDATE SKIP LOCKED LIMIT 1
+                """,
+                (scope_value, MAX_JOB_ATTEMPTS),
             )
             row = cur.fetchone()
             if not row:
-                conn.rollback()
                 return None
+
+            trace_id = row["trace_id"]
+            if not trace_id:
+                cur.execute(
+                    """
+                    SELECT trace_id FROM ops_trace_spans WHERE job_id = %s AND trace_id <> ''
+                    ORDER BY created_at LIMIT 1
+                    """,
+                    (row["job_id"],),
+                )
+                prior_span = cur.fetchone()
+                trace_id = prior_span["trace_id"] if prior_span else uuid.uuid4().hex
+                if prior_span:
+                    cur.execute(
+                        "UPDATE ops_trace_spans SET trace_id = %s WHERE job_id = %s AND trace_id <> %s",
+                        (trace_id, row["job_id"], trace_id),
+                    )
 
             cur.execute(
                 """
                 UPDATE verification_jobs
-                SET status = 'PROCESSING',
-                    lease_owner = %s,
-                    lease_until = NOW() + (%s || ' seconds')::interval,
+                SET status = 'PROCESSING', lease_owner = %s,
+                    lease_until = NOW() + %s * INTERVAL '1 second',
                     fencing_token = fencing_token + 1,
+                    attempt_count = attempt_count + 1,
+                    trace_id = %s,
                     updated_at = NOW()
                 WHERE job_id = %s
                 RETURNING *
                 """,
-                (worker_id, str(int(lease_seconds)), row["job_id"]),
+                (worker_id, lease_seconds, trace_id, row["job_id"]),
             )
             claimed = cur.fetchone()
-            conn.commit()
+            claimed["lease_seconds"] = lease_seconds
+            record_local_span(
+                trace_id=claimed["trace_id"],
+                job_id=str(claimed["job_id"]),
+                tenant_id=claimed["tenant_id"],
+                stage_name="job_lease_fencing",
+                status="ok",
+                duration_ms=(time.perf_counter() - started) * 1000,
+                start_time_ns=started_ns,
+                attributes={
+                    "lease_owner": worker_id,
+                    "fencing_token": claimed["fencing_token"],
+                    "attempt_count": claimed["attempt_count"],
+                },
+                cur=cur,
+            )
             return claimed
 
 
+def _renew_lease(job: dict) -> bool:
+    with db_conn() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                UPDATE verification_jobs SET lease_until = NOW() + %s * INTERVAL '1 second'
+                WHERE job_id = %s AND fencing_token = %s AND attempt_count = %s
+                  AND status = 'PROCESSING' AND lease_until > NOW()
+                """,
+                (job.get("lease_seconds", LEASE_SECONDS), job["job_id"], job["fencing_token"], job["attempt_count"]),
+            )
+            return cur.rowcount == 1
+
+
+async def _heartbeat(job: dict) -> None:
+    while True:
+        await asyncio.sleep(HEARTBEAT_SECONDS)
+        try:
+            if not await asyncio.to_thread(_renew_lease, job):
+                return
+        except Exception as exc:
+            print(f"[payproof-worker] lease renewal failed: {type(exc).__name__}")
+
+
+def recent_provider_attempts(cur) -> int:
+    cur.execute("""
+        SELECT COALESCE(SUM(provider_attempts), 0) AS attempts
+        FROM verification_jobs WHERE created_at > NOW() - INTERVAL '24 hours'
+    """)
+    return int(cur.fetchone()["attempts"])
+
+
+def _reserve_provider_attempt(job_id: str, fencing_token: int) -> bool:
+    # Serialize the budget check across worker processes and count before sending.
+    with db_conn() as conn:
+        with conn.cursor() as cur:
+            cur.execute("SELECT pg_advisory_xact_lock(794102)")
+            if recent_provider_attempts(cur) >= MAX_GLOBAL_LLM_CALLS:
+                return False
+            cur.execute(
+                """
+                UPDATE verification_jobs SET provider_attempts = provider_attempts + 1
+                WHERE job_id = %s AND fencing_token = %s AND status = 'PROCESSING'
+                  AND lease_until > NOW()
+                """,
+                (job_id, fencing_token),
+            )
+            return cur.rowcount == 1
+
+
+def _record_provider_usage(job_id: str, fencing_token: int, prompt: int, completion: int) -> None:
+    with db_conn() as conn:
+        conn.execute(
+            """
+            UPDATE verification_jobs
+            SET prompt_tokens = prompt_tokens + %s, completion_tokens = completion_tokens + %s
+            WHERE job_id = %s AND fencing_token = %s AND status = 'PROCESSING'
+            """,
+            (prompt, completion, job_id, fencing_token),
+        )
+
+
+def _worker_failure(job: dict) -> bool | None:
+    with db_conn() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                SELECT attempt_count, prompt_tokens, completion_tokens FROM verification_jobs
+                WHERE job_id = %s AND fencing_token = %s AND status = 'PROCESSING' FOR UPDATE
+                """,
+                (job["job_id"], job["fencing_token"]),
+            )
+            current = cur.fetchone()
+            if current is None:
+                return None
+            if current["attempt_count"] >= MAX_JOB_ATTEMPTS:
+                _persist_worker_failure(cur, job["job_id"], job["fencing_token"], current)
+                return True
+            cur.execute(
+                """
+                UPDATE verification_jobs SET lease_until = NOW() - INTERVAL '1 second'
+                WHERE job_id = %s AND fencing_token = %s
+                """,
+                (job["job_id"], job["fencing_token"]),
+            )
+            return False
+
+
+def _persist_worker_failure(cur, job_id, fencing_token, usage):
+    _persist_job_in_tx(
+        cur, job_id, fencing_token, "BLOCKED", _WORKER_ERROR_VERDICT,
+        {
+            "commit_sha": GIT_SHA,
+            "policy_version": POLICY_VERSION,
+            "estimated_tariff_usd": compute_tariff_usd(usage["prompt_tokens"], usage["completion_tokens"]),
+        },
+    )
+
+
 async def execute_claimed_job(job: dict, allow_cache: bool = True, commit_entitlement: bool = True) -> dict:
-    """Run PII scrubbing, privilege-separated extraction, SettlementKernel, and OTLP dual-write."""
+    """Run the pipeline under a renewable lease and export the job's complete trace."""
+    trace_id = str(job.get("trace_id") or "") or uuid.uuid4().hex
+    job_id = str(job["job_id"])
+    fencing_token = int(job["fencing_token"])
+    heartbeat = asyncio.create_task(_heartbeat(job))
+    try:
+        verdict_dict, stale_rejected = await _process_job(job, trace_id, allow_cache, commit_entitlement)
+    except Exception as exc:
+        terminal = _worker_failure(job)
+        if not terminal:
+            raise
+        print(f"[payproof-worker] retry limit reached: {type(exc).__name__}")
+        verdict_dict, stale_rejected = _WORKER_ERROR_VERDICT, False
+    finally:
+        heartbeat.cancel()
+        with suppress(asyncio.CancelledError):
+            await heartbeat
+
+    otlp_status = "stale_lease"
+    if not stale_rejected:
+        with db_conn() as conn:
+            with conn.cursor() as cur:
+                cur.execute("SELECT * FROM ops_trace_spans WHERE job_id = %s ORDER BY created_at ASC", (job_id,))
+                spans = cur.fetchall()
+        otlp_status = await export_otlp_trace(trace_id, job_id, spans)
+    return {
+        "job_id": job_id,
+        "status": verdict_dict["status"],
+        "fencing_token": fencing_token,
+        "stale_rejected": stale_rejected,
+        "otlp_delivery_status": otlp_status,
+        "verdict": verdict_dict,
+    }
+
+
+async def _process_job(job, trace_id, allow_cache, commit_entitlement):
     job_id = str(job["job_id"])
     tenant_id = job["tenant_id"]
     fencing_token = int(job["fencing_token"])
-    trace_id = uuid.uuid4().hex
-    spans: list[dict] = []
 
-    spans.append(record_local_span(
-        trace_id=trace_id,
-        job_id=job_id,
-        tenant_id=tenant_id,
-        stage_name="job_lease_fencing",
-        status="ok",
-        duration_ms=1.2,
-        attributes={"lease_owner": job.get("lease_owner"), "fencing_token": fencing_token},
-    ))
-
+    scrub_started_ns = time.time_ns()
     t0 = time.perf_counter()
     scrub = scrub_pii(job["raw_text"])
     scrub_ms = (time.perf_counter() - t0) * 1000.0
-    spans.append(record_local_span(
+    record_local_span(
         trace_id=trace_id,
         job_id=job_id,
         tenant_id=tenant_id,
         stage_name="pii_tokenization",
         status="ok",
         duration_ms=scrub_ms,
+        start_time_ns=scrub_started_ns,
         attributes={
             "tokens_masked": len(scrub.mappings),
             "quarantined_directives_count": len(scrub.quarantined_directives),
             "detected_bank_refs_count": len(scrub.detected_accounts) + len(scrub.detected_ifscs),
         },
-    ))
+    )
 
+    extract_started_ns = time.time_ns()
     t1 = time.perf_counter()
     ext = await extract_invoice(
         tenant_id=tenant_id,
@@ -124,15 +305,18 @@ async def execute_claimed_job(job: dict, allow_cache: bool = True, commit_entitl
         mode=job.get("mode", "operated"),
         simulate_upstream_timeout=bool(job.get("simulate_upstream_timeout")),
         allow_cache=allow_cache,
+        reserve_provider_attempt=partial(_reserve_provider_attempt, job_id, fencing_token),
+        record_provider_usage=partial(_record_provider_usage, job_id, fencing_token),
     )
     ext_ms = (time.perf_counter() - t1) * 1000.0
-    spans.append(record_local_span(
+    record_local_span(
         trace_id=trace_id,
         job_id=job_id,
         tenant_id=tenant_id,
         stage_name="sku_retrieval_and_extract",
         status="error" if ext.upstream_error else "ok",
         duration_ms=ext_ms,
+        start_time_ns=extract_started_ns,
         attributes={
             "retrieval_engine": ext.retrieval_engine,
             "candidate_sku_count": ext.candidate_sku_count,
@@ -140,110 +324,83 @@ async def execute_claimed_job(job: dict, allow_cache: bool = True, commit_entitl
             "cache_hit": ext.cache_hit,
             "prompt_tokens": ext.prompt_tokens,
             "completion_tokens": ext.completion_tokens,
+            "provider_attempts": ext.provider_attempts,
+            "models_tried": ext.models_tried,
             "provider_request_id": ext.provider_request_id or "none",
             "upstream_error": ext.upstream_error or "",
         },
-    ))
+    )
 
+    prompt_tokens = job.get("prompt_tokens", 0) + ext.prompt_tokens
+    completion_tokens = job.get("completion_tokens", 0) + ext.completion_tokens
+    job_update_fields = {
+        "tokenized_text": scrub.tokenized_text,
+        "parsed_format": ext.parsed_format,
+        "provider_request_id": ext.provider_request_id,
+        "prompt_tokens": prompt_tokens,
+        "completion_tokens": completion_tokens,
+        "billed_usd": ext.billed_usd,
+        "estimated_tariff_usd": compute_tariff_usd(prompt_tokens, completion_tokens),
+        "cache_hit": ext.cache_hit,
+        "extraction_json": ext.data,
+        "trace_id": trace_id,
+        "commit_sha": GIT_SHA,
+        "policy_version": POLICY_VERSION,
+        "provider_attempts": job.get("provider_attempts", 0) + ext.provider_attempts,
+    }
     if ext.upstream_error:
         verdict_dict = {
             "status": "HELD_UPSTREAM_DEGRADED",
             "reason_code": ext.upstream_error,
-            "summary": "Upstream model provider timed out or failed; job held safely with zero payout committed.",
+            "summary": "Upstream extraction failed; payment held.",
             "invariants": [],
             "highlighted_spans": [],
             "reconciliation_columns": {},
         }
-        final_status = "HELD_UPSTREAM_DEGRADED"
-    else:
-        t2 = time.perf_counter()
-        verdict = evaluate_and_commit(
-            job_id=job_id,
-            tenant_id=tenant_id,
-            fencing_token=fencing_token,
-            scrub=scrub,
-            extraction=ext.data,
-            commit_entitlement=commit_entitlement,
-        )
-        kern_ms = (time.perf_counter() - t2) * 1000.0
-        verdict_dict = verdict.__dict__
-        final_status = verdict.status
-        spans.append(record_local_span(
-            trace_id=trace_id,
-            job_id=job_id,
-            tenant_id=tenant_id,
-            stage_name="settlement_kernel_and_commit",
-            status="ok" if final_status == "AUTHORIZED" else "blocked",
-            duration_ms=kern_ms,
-            attributes={
-                "verdict": final_status,
-                "reason_code": verdict.reason_code,
-                "beneficiary_source": verdict.beneficiary_source,
-                "fencing_token": fencing_token,
-            },
-        ))
+        return verdict_dict, not _persist_worker_result(job_id, fencing_token, verdict_dict, job_update_fields)
 
-    # Persist final job state ONLY if fencing_token still matches!
+    verdict = await asyncio.to_thread(
+        evaluate_and_commit,
+        job_id=job_id,
+        tenant_id=tenant_id,
+        fencing_token=fencing_token,
+        scrub=scrub,
+        extraction=ext.data,
+        commit_entitlement=commit_entitlement,
+        job_update_fields=job_update_fields,
+    )
+    stale_rejected = verdict.stale_rejected
+    if not commit_entitlement:
+        stale_rejected = not _persist_worker_result(job_id, fencing_token, verdict.__dict__, job_update_fields)
+    return verdict.__dict__, stale_rejected
+
+
+def _persist_worker_result(job_id, fencing_token, verdict, fields):
     with db_conn() as conn:
         with conn.cursor() as cur:
             cur.execute(
                 """
-                UPDATE verification_jobs
-                SET status = %s,
-                    tokenized_text = %s,
-                    parsed_format = %s,
-                    provider_request_id = %s,
-                    prompt_tokens = %s,
-                    completion_tokens = %s,
-                    billed_usd = %s,
-                    estimated_tariff_usd = %s,
-                    cache_hit = %s,
-                    extraction_json = %s,
-                    verdict_json = %s,
-                    updated_at = NOW()
-                WHERE job_id = %s AND fencing_token = %s
-                RETURNING job_id
+                SELECT 1 FROM verification_jobs
+                WHERE job_id = %s AND fencing_token = %s AND status = 'PROCESSING' FOR UPDATE
                 """,
-                (
-                    final_status,
-                    scrub.tokenized_text,
-                    ext.parsed_format,
-                    ext.provider_request_id,
-                    ext.prompt_tokens,
-                    ext.completion_tokens,
-                    ext.billed_usd,
-                    ext.estimated_tariff_usd,
-                    ext.cache_hit,
-                    Jsonb(ext.data) if ext.data is not None else None,
-                    Jsonb(verdict_dict),
-                    job_id,
-                    fencing_token,
-                ),
+                (job_id, fencing_token),
             )
-            updated = cur.fetchone()
-            conn.commit()
-
-    otlp_status = await export_otlp_trace(trace_id, job_id, spans)
-    return {
-        "job_id": job_id,
-        "status": final_status,
-        "fencing_token": fencing_token,
-        "stale_rejected": updated is None,
-        "otlp_delivery_status": otlp_status,
-        "verdict": verdict_dict,
-    }
+            if cur.fetchone() is None:
+                return False
+            _persist_job_in_tx(cur, job_id, fencing_token, verdict["status"], verdict, fields)
+            return True
 
 
 async def run_lease_loop(poll_interval: float = 0.25):
     worker_id = f"{socket.gethostname()}-{os.getpid()}"
     while True:
         try:
-            job = claim_next_job(worker_id=worker_id, lease_seconds=20)
+            job = claim_next_job(worker_id=worker_id)
             if job:
                 await execute_claimed_job(job)
                 continue
         except Exception as exc:
-            print(f"[payproof-worker] loop error: {type(exc).__name__}: {exc}")
+            print(f"[payproof-worker] loop error: {type(exc).__name__}")
         await asyncio.sleep(poll_interval)
 
 

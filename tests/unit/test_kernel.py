@@ -1,9 +1,13 @@
 from fractions import Fraction
 import uuid
 
+import pytest
+from psycopg.errors import NotNullViolation
+
+from payproof.extraction.extractor import try_parse_structured_edi
 from payproof.extraction.retrieval import retrieve_top_k_skus
 from payproof.extraction.scrubber import scrub_pii
-from payproof.fixtures_data import FRAUDULENT_INVOICE_TEXT, LEGITIMATE_INVOICE_TEXT
+from payproof.fixtures_data import FRAUDULENT_INVOICE_TEXT, LEGITIMATE_INVOICE_TEXT, STRUCTURED_EDI_JSON
 from payproof.ledger.db import db_conn
 from payproof.ledger.seed import ensure_tenant_seeded
 from payproof.verification.kernel import evaluate_and_commit
@@ -31,6 +35,7 @@ def test_pii_scrubber_and_span_roundtrip():
     assert "9820114422" not in scrub.tokenized_text
     assert "882104559182" in scrub.detected_accounts
     assert "ICIC0009182" in scrub.detected_ifscs
+    assert scrub.detected_gstins == ["27AABCS1429B1Z5"]
 
     mapped = scrub.map_quote_to_raw_span("updated bank account [ACCT_TOKEN_1]")
     assert mapped is not None
@@ -46,11 +51,15 @@ def test_top5_sku_retrieval_hits_target():
     assert any(s["sku_id"] == "SKU-VALVE-204" for s in skus), f"Engine {engine} missed SKU-VALVE-204"
 
 
-def test_clean_three_way_match_and_fractional_pack():
+@pytest.mark.parametrize("include_total", [True, False])
+def test_clean_three_way_match_and_fractional_pack(include_total):
     tid = f"unit-clean-{uuid.uuid4().hex[:8]}"
     ensure_tenant_seeded(tid)
-    scrub = scrub_pii(LEGITIMATE_INVOICE_TEXT)
-    job_id = _insert_dummy_job(tid, LEGITIMATE_INVOICE_TEXT, fencing_token=1)
+    raw = LEGITIMATE_INVOICE_TEXT
+    if not include_total:
+        raw = raw.replace("Grand Total Due: INR 2,48,508.00\n", "")
+    scrub = scrub_pii(raw)
+    job_id = _insert_dummy_job(tid, raw, fencing_token=1)
 
     ext = {
         "vendor_name": "Sharma Industrial Supplies Pvt. Ltd.",
@@ -87,6 +96,14 @@ def test_clean_three_way_match_and_fractional_pack():
     assert verdict.authorized_amount_minor == 24850800
     assert verdict.beneficiary_source == "TRUSTED_REGISTRY"
     assert verdict.beneficiary_bank_masked == "••4201"
+    columns = verdict.reconciliation_columns
+    assert columns["purchase_order"]["unit_label"] == "case"
+    assert columns["purchase_order"]["tax_bps"] == 1800
+    assert columns["purchase_order"]["ordered_qty"] == 48.0
+    assert columns["goods_received"]["received_qty"] == 48.0
+    assert columns["goods_received"]["delivered_value_minor"] == 24850800
+    assert columns["incoming_invoice"]["billed_qty_raw"] == "48 cases"
+    assert columns["incoming_invoice"]["billed_qty"] == 48.0
 
 
 def test_bank_swap_caught_even_if_llm_forged_clean_account():
@@ -134,8 +151,8 @@ def test_bank_swap_caught_even_if_llm_forged_clean_account():
 def test_partial_shipment_allowed_across_split_invoices():
     tid = f"unit-split-{uuid.uuid4().hex[:8]}"
     ensure_tenant_seeded(tid)
-    raw1 = "TAX INVOICE #INV-SPLIT-1\nPO-7781\n1 pallet Industrial Brass Valve 2-inch\nRemit 409281734201 HDFC0001428"
-    raw2 = "TAX INVOICE #INV-SPLIT-2\nPO-7781\n20 cases Industrial Brass Valve 2-inch\nRemit 409281734201 HDFC0001428"
+    raw1 = "TAX INVOICE #INV-SPLIT-1\nPO-7781\n1 pallet (24 cases) Industrial Brass Valve 2-inch\nGrand Total: INR 1,24,254.00\nRemit 409281734201 HDFC0001428"
+    raw2 = "TAX INVOICE #INV-SPLIT-2\nPO-7781\n20 cases Industrial Brass Valve 2-inch\nGrand Total: INR 1,03,545.00\nRemit 409281734201 HDFC0001428"
 
     # First invoice: 1 pallet (24 cases) <= 44 received -> AUTHORIZED
     s1 = scrub_pii(raw1)
@@ -149,6 +166,7 @@ def test_partial_shipment_allowed_across_split_invoices():
             "vendor_id": "VND-SHARMA",
             "invoice_no": "INV-SPLIT-1",
             "po_number": "PO-7781",
+            "currency": "INR",
             "lines": [{"sku_id": "SKU-VALVE-204", "billed_qty": "1", "billed_unit": "pallet", "unit_price_minor": 438750}],
             "subtotal_minor": 24 * 438750,
             "tax_minor": int((24 * 438750) * Fraction(18, 100)),
@@ -157,6 +175,7 @@ def test_partial_shipment_allowed_across_split_invoices():
         },
     )
     assert v1.status == "AUTHORIZED"
+    assert v1.reconciliation_columns["incoming_invoice"]["billed_qty_raw"] == "24 cases"
 
     # Second invoice: 20 cases (total 24 + 20 = 44 received) -> AUTHORIZED
     s2 = scrub_pii(raw2)
@@ -170,6 +189,7 @@ def test_partial_shipment_allowed_across_split_invoices():
             "vendor_id": "VND-SHARMA",
             "invoice_no": "INV-SPLIT-2",
             "po_number": "PO-7781",
+            "currency": "INR",
             "lines": [{"sku_id": "SKU-VALVE-204", "billed_qty": "20", "billed_unit": "case", "unit_price_minor": 438750}],
             "subtotal_minor": 20 * 438750,
             "tax_minor": int((20 * 438750) * Fraction(18, 100)),
@@ -180,7 +200,7 @@ def test_partial_shipment_allowed_across_split_invoices():
     assert v2.status == "AUTHORIZED"
 
     # Third invoice: even 1 more case exceeds 44 received -> BLOCKED
-    raw3 = "TAX INVOICE #INV-SPLIT-3\nPO-7781\n1 case\nRemit 409281734201 HDFC0001428"
+    raw3 = "TAX INVOICE #INV-SPLIT-3\nPO-7781\n1 case @ INR 4,387.50 per case\nRemit 409281734201 HDFC0001428"
     s3 = scrub_pii(raw3)
     j3 = _insert_dummy_job(tid, raw3, fencing_token=1)
     v3 = evaluate_and_commit(
@@ -192,6 +212,7 @@ def test_partial_shipment_allowed_across_split_invoices():
             "vendor_id": "VND-SHARMA",
             "invoice_no": "INV-SPLIT-3",
             "po_number": "PO-7781",
+            "currency": "INR",
             "lines": [{"sku_id": "SKU-VALVE-204", "billed_qty": "1", "billed_unit": "case", "unit_price_minor": 438750}],
             "subtotal_minor": 438750,
             "tax_minor": int(438750 * Fraction(18, 100)),
@@ -200,3 +221,112 @@ def test_partial_shipment_allowed_across_split_invoices():
         },
     )
     assert v3.status == "BLOCKED"
+
+
+def test_receipt_failure_rolls_back_authorization_and_debit_then_recovers_idempotently():
+    tid = f"unit-atomic-{uuid.uuid4().hex[:8]}"
+    ensure_tenant_seeded(tid)
+    job_id = _insert_dummy_job(tid, STRUCTURED_EDI_JSON)
+    scrub = scrub_pii(STRUCTURED_EDI_JSON)
+    params = {
+        "job_id": job_id,
+        "tenant_id": tid,
+        "fencing_token": 1,
+        "scrub": scrub,
+        "extraction": try_parse_structured_edi(STRUCTURED_EDI_JSON, scrub),
+    }
+    with pytest.raises(NotNullViolation):
+        evaluate_and_commit(**params, job_update_fields={"provider_attempts": None})
+
+    with db_conn() as conn:
+        assert conn.execute(
+            "SELECT status, verdict_json FROM verification_jobs WHERE job_id = %s", (job_id,)
+        ).fetchone() == {"status": "PROCESSING", "verdict_json": None}
+        assert conn.execute(
+            "SELECT auth_id FROM payment_authorizations WHERE job_id = %s", (job_id,)
+        ).fetchone() is None
+        assert conn.execute(
+            "SELECT paid_base_units FROM po_lines WHERE tenant_id = %s AND po_id = 'PO-7790'", (tid,)
+        ).fetchone()["paid_base_units"] == 0
+
+    original = evaluate_and_commit(**params, job_update_fields={"commit_sha": "settlement-sha"})
+    replay = evaluate_and_commit(**params, job_update_fields={"commit_sha": "retry-sha"})
+    assert original.status == "AUTHORIZED"
+    assert replay == original
+    with db_conn() as conn:
+        row = conn.execute(
+            """
+            SELECT j.status, j.verdict_json, j.commit_sha, a.auth_id, p.paid_base_units
+            FROM verification_jobs j
+            JOIN payment_authorizations a ON a.job_id = j.job_id
+            JOIN po_lines p ON p.tenant_id = a.tenant_id AND p.po_id = a.po_id
+            WHERE j.job_id = %s
+            """,
+            (job_id,),
+        ).fetchone()
+    assert row["status"] == "AUTHORIZED"
+    assert str(row["auth_id"]) == row["verdict_json"]["auth_id"] == original.auth_id
+    assert row["paid_base_units"] == 48
+    assert row["commit_sha"] == "settlement-sha"
+
+
+@pytest.mark.parametrize(
+    "po, vendor, gstin, sku, qty, unit, price, grn, officer, currency",
+    [
+        ("PO-7791", "VND-SHARMA", "27AABCS1429B1Z5", "SKU-FLANGE-118", 40, "case", 312000, "GRN-4100", "A. Verma", "INR"),
+        ("PO-7792", "VND-APEX", "29AABCA8810K1Z2", "SKU-BEARING-412", 30, "box", 142000, "GRN-4101", "M. Iyer", "USD"),
+    ],
+)
+def test_held_out_purchase_orders_use_contract_currency_and_units(po, vendor, gstin, sku, qty, unit, price, grn, officer, currency):
+    tid = f"unit-held-out-{uuid.uuid4().hex[:8]}"
+    ensure_tenant_seeded(tid)
+    subtotal = qty * price
+    tax = subtotal * 18 // 100
+    total = subtotal + tax
+    invoice_no = f"INV-{po}"
+    raw = f"{invoice_no}\nPO {po}\nGSTIN {gstin}\n{qty} {unit}s\n{currency} {total}"
+    with db_conn() as conn:
+        assert conn.execute(
+            "SELECT currency FROM purchase_orders WHERE tenant_id = %s AND po_id = %s", (tid, po)
+        ).fetchone()["currency"] == "INR"
+        conn.execute("UPDATE purchase_orders SET currency = %s WHERE tenant_id = %s AND po_id = %s", (currency, tid, po))
+    job_id = _insert_dummy_job(tid, raw)
+    verdict = evaluate_and_commit(
+        job_id=job_id, tenant_id=tid, fencing_token=1, scrub=scrub_pii(raw),
+        extraction={
+            "vendor_id": vendor, "invoice_no": invoice_no, "po_number": po, "currency": currency.lower(),
+            "lines": [{"sku_id": sku, "billed_qty": qty, "billed_unit": unit, "unit_price_minor": price}],
+            "subtotal_minor": subtotal, "tax_minor": tax, "total_minor": total,
+            "evidence_spans": [{"field": "invoice_no", "quote": invoice_no}],
+        },
+    )
+    assert verdict.status == "AUTHORIZED"
+    assert verdict.grn_id == grn
+    assert verdict.currency == currency
+    assert verdict.reconciliation_columns["purchase_order"]["unit_label"] == unit
+    assert verdict.reconciliation_columns["goods_received"]["officer"] == officer
+    assert verdict.reconciliation_columns["goods_received"]["delivered_value_minor"] == total
+    with db_conn() as conn:
+        assert conn.execute(
+            "SELECT currency FROM payment_authorizations WHERE job_id = %s", (job_id,)
+        ).fetchone()["currency"] == currency
+
+
+def test_repeated_sku_within_entitlement_debits_once_and_preserves_po_totals():
+    tid = f"unit-repeat-{uuid.uuid4().hex[:8]}"
+    ensure_tenant_seeded(tid)
+    scrub = scrub_pii(STRUCTURED_EDI_JSON)
+    ext = try_parse_structured_edi(STRUCTURED_EDI_JSON, scrub)
+    ext["lines"] = [dict(ext["lines"][0], billed_qty="1") for _ in range(2)]
+    job_id = _insert_dummy_job(tid, STRUCTURED_EDI_JSON)
+    verdict = evaluate_and_commit(
+        job_id=job_id, tenant_id=tid, fencing_token=1, scrub=scrub, extraction=ext,
+    )
+    assert verdict.status == "AUTHORIZED"
+    assert verdict.reconciliation_columns["purchase_order"]["ordered_qty"] == 48
+    assert verdict.reconciliation_columns["goods_received"]["received_qty"] == 48
+    assert verdict.reconciliation_columns["incoming_invoice"]["billed_qty"] == 48
+    with db_conn() as conn:
+        assert conn.execute(
+            "SELECT paid_base_units FROM po_lines WHERE tenant_id = %s AND po_id = 'PO-7790'", (tid,)
+        ).fetchone()["paid_base_units"] == 48

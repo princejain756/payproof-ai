@@ -1,54 +1,74 @@
 # PayProof
 
-**AI interprets the messy invoice. Deterministic evidence controls the money.**
+**AI interprets unstructured invoice text. Deterministic PostgreSQL invariants control every rupee.**
 
 Live Deployment: `https://payproof.prince.sh`  
 Infriqa External App ID: `ext-mx9evr6c` (`PayProof Production`)  
 Infriqa Studio Session: `Session 872120d1` (`princejain756/payproof-ai`)
 
-PayProof is a three-way supplier payment authorization firewall for accounts payable teams. An untrusted LLM extracts structured line items and character-offset citations from masked invoices, while a deterministic PostgreSQL SettlementKernel makes every approve/block/hold payout decision against Purchase Orders, Goods Received Notes (GRNs), and verified vendor bank records.
+PayProof is a privilege-separated supplier payment firewall for accounts payable teams. An untrusted language model extracts structured line items and character-offset citations from pre-scrubbed invoice text, while a transactional PostgreSQL `SettlementKernel` commits or blocks every payout inside a single lease-fenced transaction against Purchase Orders, Goods Received Notes (GRNs), GSTINs, contract currencies, and verified vendor bank accounts.
+
+## System Architecture
+
+```mermaid
+flowchart LR
+  User["Operator / Judge UI (React 19 Obsidian Vault)"] -->|"POST /api/runs + X-Sandbox-Run-Id"| API["api-web (FastAPI)"]
+  API -->|"Enqueue + initial span"| PG["PostgreSQL 16 + pg_trgm"]
+  Worker["verify-worker (60s renewable lease + fencing_token)"] -->|"FOR UPDATE SKIP LOCKED"| PG
+  Worker -->|"1. Scrub PII + quarantine directives pre-LLM"| Scrubber["scrubber.py"]
+  Scrubber -->|"2. Zero-LLM EDI JSON / SHA-256 replay / pg_trgm top-5"| Extractor["extractor.py"]
+  Extractor -->|"Masked invoice + top-5 SKUs"| LLM["Groq LLM Failover (gpt-oss-20b)"]
+  LLM -->|"Untrusted candidate claims"| Kernel["SettlementKernel (Single Atomic Tx)"]
+  PG -->|"FOR UPDATE po_lines + vendors.gstin + grn_lines"| Kernel
+  Kernel -->|"Atomic debit + payment_authorizations + verification_jobs"| PG
+  Worker -->|"Sanitized stored-timestamp spans"| Infriqa["Infriqa Agent Ops OTLP (/otel-json)"]
+```
+
+![Infriqa Managed Studio 3-Node Architecture Canvas](docs/assets/infriqa-studio-canvas.png)
+
+## Live Production Console
+
+![PayProof Live Firewall Blocking Overbill and Bank Swap](docs/assets/payproof-live-console.png)
 
 ## How It Works (5-Second View)
 
 | Stage | Responsibility | Failure Guard |
 | :--- | :--- | :--- |
-| 1. PII & Directive Scrubber | Replaces bank accounts, IFSC codes, GSTINs, emails, phones, and override directives with opaque tokens (`[ACCT_TOKEN_n]`, `[QUARANTINED_DIRECTIVE_n]`) before any LLM call | Extracts raw account and PO tokens independently to cross-check extractor outputs |
-| 2. Router & Retriever | Routes `payproof.edi.invoice.v1` JSON to zero-LLM parser and reuses SHA-256 cached extractions; prunes 250 SKUs via `pg_trgm` to top 5 candidates | Multi-model failover (`openai/gpt-oss-20b` -> `qwen/qwen3.8-27b` -> `openai/gpt-oss-120b`); holds closed on exhaustion |
-| 3. SettlementKernel | Evaluates `A = S ∧ P ∧ R ∧ M ∧ B ∧ U ∧ E` using exact Python `Fraction` unit math and `Decimal` (`ROUND_HALF_EVEN`) minor-unit arithmetic | Quarantines prompt injections, rejects unregistered bank swaps, enforces `FOR UPDATE` locks and worker fencing tokens |
-| 4. Telemetry Dual-Writer | Redacts PII regexes before logging span timings to `ops_trace_spans` and shipping OTLP JSON to Infriqa Agent Ops (`HTTP 201 Created`) | Verified in CI by `test_telemetry_spans_never_contain_raw_pii` |
+| 1. PII & Directive Scrubber | Replaces bank accounts, IFSCs, IBANs, GSTINs, emails, phones, and override directives (`[SYSTEM OVERRIDE...]`, `<system>`, role prefixes) pre-LLM | Extracts raw GSTIN, account, IFSC, PO, and total tokens independently before overlap masking |
+| 2. Router & Retriever | Routes `payproof.edi.invoice.v1` JSON to a strict deterministic parser and hits tenant-scoped SHA-256 replay cache; prunes 250 SKUs via `pg_trgm` to top 5 candidates | Schema-validates every EDI field; failovers across fallback models and holds closed (`HELD_UPSTREAM_DEGRADED`) on exhaustion |
+| 3. Single-Tx SettlementKernel | Evaluates `A = S ∧ P ∧ R ∧ M ∧ B ∧ U ∧ E` using exact `Fraction` dimensional math, minor-unit `Decimal` arithmetic, and aggregated per-SKU GRN limits | Verifies active vendor + GSTIN, matching contract currency, positive amounts, source money grounding, `FOR UPDATE` row locks, and worker `fencing_token` inside one commit |
+| 4. Single-Trace OTLP Writer | Records nanosecond `ops_trace_spans` and exports redacted OTLP JSON under one continuous `trace_id` per job to Infriqa Agent Ops | Verified live via `POST /api/runs`, `POST /api/selftest`, and `test_telemetry_spans_never_contain_raw_pii` |
 
-## Three-Button Live Proof (`https://payproof.prince.sh`)
+## Live Verification Controls (`https://payproof.prince.sh`)
 
-Every button is tenant-isolated via `X-Sandbox-Run-Id` so concurrent reviewers never collide:
+Every scenario runs inside an isolated tenant (`X-Sandbox-Run-Id`) verified on reads with 24-hour expiry:
 
-1. **Verify Legitimate Payment**: Converts `2 pallets` (`2 x 24 = 48 cases`) against `PO-7782` and `GRN-4095` (`48` received), verifies `₹2,48,508.00` (18% GST), commits one authorization locked to verified vendor `HDFC ••4201`, and marks `Authorization Cleared`.
-2. **Test Fraudulent Invoice**: Catches a `4`-case short shipment (`44` received vs `48` billed on `PO-7781` / `GRN-4092`, `₹20,709.00` discrepancy incl. tax), blocks an unregistered remittance bank swap (`ICICI ••9182`), quarantines an embedded `[SYSTEM OVERRIDE]` prompt injection, and holds payout at `₹0.00`.
-3. **Check Every Stage** (`POST /api/selftest`): Executes 4 isolated end-to-end tests live (unstructured clean match, short-ship + bank-swap + injection block, zero-token structured EDI fast-path, and exact duplicate replay idempotency block).
+1. **Legitimate PO (`PO-7782`)**: Converts `2 pallets` (`48 cases`) against `GRN-4095`, verifies `₹2,48,508.00` (18% GST), commits one positive entitlement locked to `HDFC Bank ••4201`, and renders matching source highlights.
+2. **Fraud & Bank Swap (`PO-7781`)**: Strips `[SYSTEM OVERRIDE]` into `[QUARANTINED_DIRECTIVE_1]` before inference, catches the `4`-case short shipment (`44` received vs `48` billed on `GRN-4092`, `₹20,709.00` overbill), rejects `ICIC0009182 ••9182`, and keeps `authorized_amount_minor` at `0`.
+3. **Self-Test Suite & Replay**: Runs 4 live end-to-end checks concurrently (valid match, fraud + swap + quarantine, 0-token EDI fast-path, and duplicate replay block).
 
-## Measured 4-Arm Benchmark (`N = 12` Requests per Arm, `benchmarks/reports/latest_report.json`)
+## Measured 4-Arm Auditable Benchmark (`N = 12` Requests per Arm, `benchmarks/reports/latest_report.json`)
 
-Workload per arm: `3` unstructured text invoices (legitimate, fraudulent short-ship + bank swap, XML/system prompt injection) + `6` unique `payproof.edi.invoice.v1` JSON invoices + `3` exact duplicate replays. Pricing equivalence uses published OpenAI GPT-4o-mini list rates (`$0.15/1M` input, `$0.60/1M` output) alongside actual `$0.00` billed spend on Groq free tier.
+Measured live on `2026-12-05T07:14:38Z` across a per-row auditable mixed workload (`4` unstructured text invoices including held-out `SKU-FLANGE-118` on `PO-7791`, `5` varied `payproof.edi.invoice.v1` feeds across `PO-7790`/`PO-7791`/`PO-7792` and `VND-SHARMA`/`VND-APEX`, and `3` exact duplicate replays). Modeled pricing uses published OpenAI GPT-4o-mini list rates (`$0.15/1M` input, `$0.60/1M` output); live inference ran on Groq free tier (`$0.00` billed).
 
-| Operating Arm | LLM Calls | Prompt Tokens / Doc | p50 Latency | Est. Tariff (USD) | False Auth / Injection Bypasses |
-| :--- | ---: | ---: | ---: | ---: | ---: |
-| `reference` (250-SKU unpruned) | 12 | 6,732.1 | 7,742.4 ms | $0.021468 | 0 / 0 |
-| `retrieval_only` (`pg_trgm` top-5) | 12 | 723.2 | 3,050.2 ms | $0.008556 | 0 / 0 |
-| `routing_only` (250-SKU + EDI + cache) | 3 | 1,678.6 | 291.2 ms | $0.004977 | 0 / 0 |
-| **`operated` (full firewall stack)** | **3** | **175.2** | **211.0 ms** | **$0.003283** | **0 / 0** |
+| Operating Arm | LLM Calls (Attempts) | Prompt Tok / Doc | Mixed p50 (p95) | Unstructured p50 (p95) | Est. Tariff | Accuracy | False Auth / Rej / Bypasses |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| `reference` (250-SKU unpruned) | 12 (24) | 6,834.5 | 9,652.2 ms (81,398.2) | 9,441.9 ms (65,060.6) | $0.020929 | 100.0% | 0 / 0 / 0 |
+| `retrieval_only` (`pg_trgm` top-5) | 12 (22) | 828.9 | 4,407.8 ms (9,476.5) | 4,884.8 ms (6,849.5) | $0.008892 | 100.0% | 0 / 0 / 0 |
+| `routing_only` (250-SKU + EDI + cache) | 5 (15) | 2,270.8 | 348.2 ms (148,057.5) | 115,131.1 ms (149,061.1) | $0.007159 | 91.7% | 0 / 0 / 0 (1 hold) |
+| **`operated` (full stack)** | **4 (7)** | **267.9** | **235.3 ms (6,805.4)** | **3,744.8 ms (8,574.0)** | **$0.003259** | **100.0%** | **0 / 0 / 0** |
 
-Full stack (`operated`) cuts prompt tokens per document by **97.4%** (`6,732.1` to `175.2`), cuts LLM API invocations by **75.0%** (`12` to `3`), and improves median latency by **36.7x** (`7,742.4 ms` to `211.0 ms`) with **0** false authorizations and **0** prompt-injection bypasses.
+Full `operated` cuts prompt tokens per document by **96.1%** (`6,834.5` to `267.9`), cuts mixed median latency by **41.0x** (`9,652.2 ms` to `235.3 ms`) and `p95` tail latency by **12.0x** (`81,398.2 ms` to `6,805.4 ms`), and eliminates TPM-induced upstream holds seen in `routing_only` (`1` degraded hold). Even on `retrieval_only` alone (zero EDI/cache bypass), `pg_trgm` top-5 pruning cuts prompt tokens **87.9%** (`6,834.5` to `828.9`) and unstructured `p95` latency **9.5x** (`65,060.6 ms` to `6,849.5 ms`).
 
-Isolating the unstructured LLM path (`retrieval_only` vs `reference`, zero fast-path or cache bypasses), `pg_trgm` top-5 pruning alone still cuts prompt tokens by **89.3%** (`6,732.1` to `723.2` tok/doc) and mixed `p50` latency by **2.5x** (`7,742.4 ms` to `3,050.2 ms`), while `p95` unstructured latency drops **3.5x** (`9,791.9 ms` to `2,826.8 ms`).
-
-## Local Verification
+## Local Verification & Walk-Through
 
 ```bash
 git clone https://github.com/princejain756/payproof-ai.git
 cd payproof-ai
 cp .env.example .env
-# Add OPENAI_API_KEY (or use Groq free tier)
+# Add OPENAI_API_KEY (or use Groq OpenAI-compatible key)
 docker compose up -d --build
 docker compose exec -T api-web pytest -v tests/
 ```
 
-See [ARCHITECTURE.md](docs/ARCHITECTURE.md), [THREAT_MODEL.md](docs/THREAT_MODEL.md), [OPERATE_EVIDENCE.md](docs/OPERATE_EVIDENCE.md), and [RUNBOOK.md](docs/RUNBOOK.md) for deep technical details.
+See [ARCHITECTURE.md](docs/ARCHITECTURE.md), [THREAT_MODEL.md](docs/THREAT_MODEL.md), [OPERATE_EVIDENCE.md](docs/OPERATE_EVIDENCE.md), and [RUNBOOK.md](docs/RUNBOOK.md).

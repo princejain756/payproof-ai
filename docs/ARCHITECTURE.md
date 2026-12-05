@@ -1,39 +1,43 @@
 # PayProof Architecture
 
-PayProof separates probabilistic document parsing from deterministic financial authorization across three containers (`api-web`, `verify-worker`, and `postgres` 16 with `pg_trgm`).
+PayProof separates untrusted document parsing from deterministic financial authorization across three Docker containers (`api-web`, `verify-worker`, and PostgreSQL 16 with `pg_trgm`).
+
+```mermaid
+flowchart TB
+  UI["React 19 UI (Obsidian Vault)"] -->|POST /api/runs + X-Sandbox-Run-Id| API["api-web (FastAPI)"]
+  API -->|Enqueue verification_jobs + single trace_id| DB[("PostgreSQL 16 + pg_trgm")]
+  W["verify-worker (60s lease + 15s heartbeat)"] -->|FOR UPDATE SKIP LOCKED| DB
+  W -->|1. Scrub PII & quarantine directives pre-LLM| S["scrubber.py"]
+  S -->|2. Strict EDI parser / SHA-256 cache / pg_trgm top-5| E["extractor.py"]
+  E -->|Masked text + 5 candidate SKUs| LLM["Groq Inference Failover"]
+  LLM -->|Untrusted extraction claims| K["SettlementKernel (kernel.py)"]
+  DB -->|Row locks + GSTIN + GRN + currency| K
+  K -->|Single Tx: debit + payment_authorizations + verification_jobs| DB
+  W -->|Stored-timestamp spans (batch span_id update)| OTLP["Infriqa Agent Ops OTLP"]
+```
+
+![Infriqa Managed Studio 3-Node Architecture](assets/infriqa-studio-canvas.png)
 
 ## System Dataflow
 
 1. **Ingress & Sandbox Isolation (`api-web`, FastAPI)**:
-   - Accepts `POST /api/runs`, `POST /api/selftest`, and `POST /api/runs/crash-recovery-test` on `https://payproof.prince.sh`.
-   - Enforces per-IP rate limiting (`90 RPM`) and scopes every run to a tenant derived from `X-Sandbox-Run-Id` (or an ephemeral UUID tenant) so concurrent judges never share PO balances or duplicate keys.
-   - Persists job state in `verification_jobs` and records initial validation telemetry in `ops_trace_spans`.
+   - Serves `POST /api/runs`, `POST /api/selftest`, `POST /api/runs/crash-recovery-test`, and tenant-authenticated reads (`GET /api/runs/{job_id}`, `/receipt`, `/events`) on `https://payproof.prince.sh`.
+   - Enforces matching `X-Sandbox-Run-Id` (or `?tenant_id=` on SSE) plus `24h` tenant expiry checks, tracks global inference budgets from real `provider_attempts`, and stamps every job with a single continuous `trace_id`, `commit_sha`, and `policy_version`.
 
-2. **Durable Queue & Fencing (`verify-worker`, Python 3.11)**:
-   - Polls `verification_jobs` using `SELECT ... FOR UPDATE SKIP LOCKED` with a `20s` lease window (`lease_owner`, `lease_until`).
-   - Atomically increments `fencing_token = fencing_token + 1` on every claim or lease reclamation.
-   - Any late or split-brain writer holding an older `fencing_token` matches `0` rows on `UPDATE ... WHERE job_id = %s AND fencing_token = %s` and cannot commit an authorization.
+2. **Durable Queue, Renewable Leases & Attempt Cap (`verify-worker`, Python 3.11)**:
+   - Claims queued or expired jobs via `SELECT ... FOR UPDATE SKIP LOCKED` with a `60s` initial lease, atomic `fencing_token = fencing_token + 1`, and a `3`-attempt ceiling so malformed jobs terminate as `BLOCKED`.
+   - Renews leases every `15s` fenced by `WHERE job_id = %s AND fencing_token = %s` during long inference calls.
 
-3. **Deterministic PII Scrubber (`payproof/extraction/scrubber.py`)**:
-   - Scans raw invoice text before any model call.
-   - Replaces bank account numbers, IFSC codes, GSTINs, emails, and phone numbers with opaque reversible tokens (`[ACCT_TOKEN_n]`, `[IFSC_TOKEN_n]`).
-   - Independently extracts raw account references, IFSC codes, PO references, and grand totals for cross-verification inside the kernel.
+3. **Pre-LLM PII & Directive Scrubber (`payproof/extraction/scrubber.py`)**:
+   - Scans raw invoice text before any LLM invocation.
+   - Replaces GSTINs, IFSCs, IBANs, accounts, emails, phones, and prompt override directives (`[SYSTEM OVERRIDE...]`, `<system>...</system>`, `SYSTEM:`/`ASSISTANT:`) with opaque tokens (`[ACCT_TOKEN_n]`, `[QUARANTINED_DIRECTIVE_n]`), while extracting raw bank/IFSC/GSTIN/PO/total signatures for kernel cross-verification.
 
 4. **Privilege-Separated Extractor (`payproof/extraction/extractor.py`)**:
-   - Routes `payproof.edi.invoice.v1` JSON payloads to a zero-token deterministic parser.
-   - Checks `(tenant_id, payload_sha256, mode, extractor_version)` in PostgreSQL for replay-cache hits before calling an LLM.
-   - Uses `pg_trgm` trigram similarity (`payproof/extraction/retrieval.py`) to prune the 250-SKU industrial catalog down to the top 5 candidates before invoking `openai/gpt-oss-20b` (with automatic `429`/`413`/`503` model failover and fail-safe `HELD_UPSTREAM_DEGRADED` on exhaustion).
+   - Validates and routes structured `payproof.edi.invoice.v1` JSON feeds to a zero-token deterministic parser and hits `(tenant_id, payload_sha256, mode, extractor_version)` cache entries.
+   - Prunes the 250-SKU catalog via `pg_trgm` trigram similarity down to the top 5 candidate SKUs before calling `openai/gpt-oss-20b` (accumulating tokens and `provider_attempts` across fallback models).
 
-5. **Transactional Settlement Kernel (`payproof/verification/kernel.py`)**:
-   - Evaluates the payment invariant conjunction `A = S ∧ P ∧ R ∧ M ∧ B ∧ U ∧ E`:
-     - `S`: Active supplier exists in `vendors`
-     - `P`: Open Purchase Order matches vendor with zero conflicting PO references in source text
-     - `R`: Billed quantity in base units converted via `fractions.Fraction` fits within remaining `GRN_received - already_paid`
-     - `M`: Unit rate within contract `tolerance_bps`, plus exact `Decimal` (`ROUND_HALF_EVEN`) minor-unit subtotal, tax, and source grand total match
-     - `B`: Requested account/IFSC matches trusted registry (`TRUSTED_REGISTRY` binding; source discrepancies flagged directly from `raw_text`)
-     - `U`: `FOR UPDATE` row lock on `po_lines`, current `fencing_token` match, and unique constraint on `(tenant_id, vendor_id, normalized_invoice_no)`
-     - `E`: PO reference, invoice number, and extracted evidence quotes ground verbatim in `raw_text`, while injection directives are quarantined.
+5. **Single-Transaction SettlementKernel (`payproof/verification/kernel.py`)**:
+   - Evaluates `A = S ∧ P ∧ R ∧ M ∧ B ∧ U ∧ E` inside one transactional boundary that locks the job row (`FOR UPDATE` verifying `fencing_token`), checks idempotency by `job_id`, enforces strict vendor + GSTIN matching, aggregates repeated SKU lines before testing remaining GRN entitlement, verifies currency and positive minor-unit bounds, grounds invoice/PO/money quotes in raw text, and commits `po_lines`, `payment_authorizations`, and `verification_jobs` atomically together.
 
-6. **Observability Dual-Writer (`payproof/telemetry/otlp.py`)**:
-   - Sanitizes all span attributes to strip raw bank numbers, IFSCs, and emails.
-   - Persists spans locally in `ops_trace_spans` and exports OTLP JSON batches to `https://infriqa.ai/api/agent-ops/traces/ingest/otel-json`.
+6. **Single-Trace OTLP Dual-Writer (`payproof/telemetry/otlp.py`)**:
+   - Stores real nanosecond `start_time_ns`/`end_time_ns` span intervals in `ops_trace_spans`, masks sensitive digits/IFSCs/emails, ships the job's complete `resourceSpans` batch to `https://infriqa.ai/api/agent-ops/traces/ingest/otel-json`, and marks delivery status strictly by exported `span_id`.

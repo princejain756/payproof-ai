@@ -301,7 +301,7 @@ export function SourceEvidenceInspector({
               <mark
                 key={idx}
                 data-flagged={isQuarantine || isDanger ? "true" : undefined}
-                title={`${fieldLabel}: ${sp.quote}`}
+                title={`${fieldLabel}: ${maskRawDigits(sp.quote)}`}
                 className={`rounded-xs px-1 py-0.5 ${colorClass} ${
                   isFocused ? "ring-2 ring-ink dark:ring-white font-semibold" : ""
                 }`}

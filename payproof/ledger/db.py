@@ -61,7 +61,40 @@ def init_db() -> bool:
     global _pg_trgm_available
     with db_conn() as conn:
         with conn.cursor() as cur:
+            # API and worker can bootstrap the same database concurrently.
+            cur.execute("SELECT pg_advisory_xact_lock(794101)")
             cur.execute(SCHEMA_SQL)
+            cur.execute("""
+                ALTER TABLE vendors ADD COLUMN IF NOT EXISTS gstin TEXT NOT NULL DEFAULT '';
+                CREATE UNIQUE INDEX IF NOT EXISTS uq_po_lines_sku ON po_lines (tenant_id, po_id, sku_id);
+                ALTER TABLE verification_jobs
+                    ADD COLUMN IF NOT EXISTS trace_id TEXT NOT NULL DEFAULT '',
+                    ADD COLUMN IF NOT EXISTS commit_sha TEXT NOT NULL DEFAULT '',
+                    ADD COLUMN IF NOT EXISTS policy_version TEXT NOT NULL DEFAULT '',
+                    ADD COLUMN IF NOT EXISTS attempt_count INT NOT NULL DEFAULT 0,
+                    ADD COLUMN IF NOT EXISTS provider_attempts INT NOT NULL DEFAULT 0;
+                ALTER TABLE ops_trace_spans
+                    ADD COLUMN IF NOT EXISTS start_time_ns BIGINT,
+                    ADD COLUMN IF NOT EXISTS end_time_ns BIGINT;
+                DO $$ BEGIN
+                    IF NOT EXISTS (
+                        SELECT 1 FROM pg_constraint
+                        WHERE conname = 'chk_positive_auth_amount'
+                          AND conrelid = 'payment_authorizations'::regclass
+                    ) THEN
+                        ALTER TABLE payment_authorizations ADD CONSTRAINT chk_positive_auth_amount
+                            CHECK (authorized_amount_minor > 0) NOT VALID;
+                    END IF;
+                END $$;
+                UPDATE vendors SET gstin = '27AABCS1429B1Z5' WHERE vendor_id = 'VND-SHARMA' AND gstin = '';
+                UPDATE vendors SET gstin = '29AABCA8810K1Z2' WHERE vendor_id = 'VND-APEX' AND gstin = '';
+                UPDATE ops_trace_spans
+                SET end_time_ns = COALESCE(end_time_ns, (EXTRACT(EPOCH FROM created_at) * 1000000000)::bigint),
+                    start_time_ns = COALESCE(start_time_ns,
+                        COALESCE(end_time_ns, (EXTRACT(EPOCH FROM created_at) * 1000000000)::bigint)
+                        - (GREATEST(0, duration_ms) * 1000000)::bigint)
+                WHERE start_time_ns IS NULL OR end_time_ns IS NULL;
+            """)
             conn.commit()
             try:
                 cur.execute("CREATE EXTENSION IF NOT EXISTS pg_trgm")

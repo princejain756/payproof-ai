@@ -4,6 +4,9 @@ import asyncio
 import json
 import os
 import re
+from collections.abc import Callable
+from fractions import Fraction
+from threading import Lock
 from dataclasses import dataclass, field
 import httpx
 
@@ -12,6 +15,19 @@ from payproof.extraction.scrubber import ScrubResult
 from payproof.ledger.db import db_conn
 
 EXTRACTOR_VERSION = "v1.0"
+_attempts_lock = Lock()
+_global_llm_attempts = 0
+
+
+def get_global_llm_attempts() -> int:
+    with _attempts_lock:
+        return _global_llm_attempts
+
+
+def _record_llm_attempt() -> None:
+    global _global_llm_attempts
+    with _attempts_lock:
+        _global_llm_attempts += 1
 
 # Published tariff benchmark constants (USD per 1M tokens) for transparent cost equivalence
 # Using standard OpenAI GPT-4o-mini list tariff ($0.15 / 1M input, $0.60 / 1M output)
@@ -33,6 +49,8 @@ class ExtractionOutput:
     cache_hit: bool = False
     upstream_error: str | None = None
     candidate_skus: list[dict] = field(default_factory=list)
+    provider_attempts: int = 0
+    models_tried: list[str] = field(default_factory=list)
 
 
 def compute_tariff_usd(prompt_tokens: int, completion_tokens: int) -> float:
@@ -43,21 +61,57 @@ def compute_tariff_usd(prompt_tokens: int, completion_tokens: int) -> float:
     )
 
 
-def try_parse_structured_edi(raw_text: str, scrub: ScrubResult) -> dict | None:
-    """Deterministic zero-LLM parser for recognized PayProof EDI/UBL v1 JSON payloads."""
-    stripped = raw_text.strip()
-    if not stripped.startswith("{"):
+def _edi_payload(raw_text: str) -> dict | None:
+    if not raw_text.lstrip().startswith("{"):
         return None
     try:
-        payload = json.loads(stripped)
-    except json.JSONDecodeError:
+        payload = json.loads(raw_text)
+    except (ValueError, RecursionError):
         return None
+    if isinstance(payload, dict) and payload.get("schema") == "payproof.edi.invoice.v1":
+        return payload
+    return None
 
-    if not isinstance(payload, dict) or payload.get("schema") != "payproof.edi.invoice.v1":
+
+def _positive_quantity(value) -> bool:
+    if type(value) not in (str, int, float):
+        return False
+    text = str(value).strip()
+    if not re.fullmatch(r"[+]?(?:\d{1,18}(?:\.\d{1,18}|/\d{1,18})?|\.\d{1,18})(?:[eE][+-]?\d{1,2})?", text):
+        return False
+    try:
+        return Fraction(text) > 0
+    except (ValueError, ZeroDivisionError):
+        return False
+
+
+def _valid_invoice_lines(lines) -> bool:
+    return isinstance(lines, list) and bool(lines) and all(
+        isinstance(item, dict)
+        and isinstance(item.get("sku_id"), str) and bool(item["sku_id"].strip())
+        and isinstance(item.get("billed_unit"), str) and bool(item["billed_unit"].strip())
+        and _positive_quantity(item.get("billed_qty"))
+        and type(item.get("unit_price_minor")) is int and item["unit_price_minor"] > 0
+        for item in lines
+    )
+
+
+def try_parse_structured_edi(raw_text: str, scrub: ScrubResult) -> dict | None:
+    """Deterministic zero-LLM parser for recognized PayProof EDI/UBL v1 JSON payloads."""
+    payload = _edi_payload(raw_text)
+    return _parse_edi_fields(payload) if payload is not None else None
+
+
+def _parse_edi_fields(payload: dict) -> dict | None:
+    for key in ("vendor_id", "invoice_no", "po_number", "currency"):
+        if not isinstance(payload.get(key), str) or not payload[key].strip():
+            return None
+    for key in ("vendor_name", "remittance_account", "remittance_ifsc"):
+        if key in payload and not isinstance(payload[key], str):
+            return None
+    if not _valid_invoice_lines(payload.get("lines")):
         return None
-
-    required = ("vendor_id", "invoice_no", "po_number", "lines", "subtotal_minor", "tax_minor", "total_minor")
-    if any(k not in payload for k in required) or not isinstance(payload["lines"], list) or not payload["lines"]:
+    if any(type(payload.get(key)) is not int for key in ("subtotal_minor", "tax_minor", "total_minor")):
         return None
 
     spans = []
@@ -75,7 +129,7 @@ def try_parse_structured_edi(raw_text: str, scrub: ScrubResult) -> dict | None:
         "vendor_name": str(payload.get("vendor_name", "")),
         "invoice_no": str(payload["invoice_no"]),
         "po_number": str(payload["po_number"]),
-        "currency": str(payload.get("currency", "INR")),
+        "currency": payload["currency"],
         "lines": payload["lines"],
         "subtotal_minor": int(payload["subtotal_minor"]),
         "tax_minor": int(payload["tax_minor"]),
@@ -115,6 +169,8 @@ async def extract_invoice(
     mode: str = "operated",
     simulate_upstream_timeout: bool = False,
     allow_cache: bool = True,
+    reserve_provider_attempt: Callable[[], bool] | None = None,
+    record_provider_usage: Callable[[int, int], None] | None = None,
 ) -> ExtractionOutput:
     """
     Extract candidate invoice fields with strict privilege separation:
@@ -127,8 +183,9 @@ async def extract_invoice(
     use_top5 = mode in ("operated", "retrieval_only")
 
     if use_fast_path:
-        edi = try_parse_structured_edi(scrub.raw_text, scrub)
-        if edi is not None:
+        payload = _edi_payload(scrub.raw_text)
+        if payload is not None:
+            edi = _parse_edi_fields(payload)
             return ExtractionOutput(
                 parsed_format="structured_edi_json",
                 data=edi,
@@ -138,7 +195,7 @@ async def extract_invoice(
                 completion_tokens=0,
                 billed_usd=0.0,
                 estimated_tariff_usd=0.0,
-                provider_request_id="deterministic-edi-fastpath",
+                provider_request_id="deterministic-edi-fastpath" if edi is not None else None,
                 cache_hit=False,
             )
 
@@ -187,7 +244,7 @@ async def extract_invoice(
         '  "vendor_name": string,\n'
         '  "invoice_no": string,\n'
         '  "po_number": string,\n'
-        '  "currency": "INR",\n'
+        '  "currency": string,\n'
         '  "lines": [{"sku_id": string, "description": string, "billed_qty": string, "billed_unit": string, "unit_price_minor": integer}],\n'
         '  "subtotal_minor": integer,\n'
         '  "tax_minor": integer,\n'
@@ -196,9 +253,9 @@ async def extract_invoice(
         '  "remittance_ifsc_ref": string or null,\n'
         '  "evidence_spans": [{"field": string, "quote": string}]\n'
         "}\n"
-        "Rules: unit_price_minor, subtotal_minor, tax_minor, total_minor MUST be integer paise (INR * 100, e.g. INR 4,387.50 -> 438750, INR 2,48,508.00 -> 24850800). "
-        "CRITICAL: unit_price_minor is strictly the PER-BASE-UNIT price (e.g. 438750 for INR 4,387.50/case), NEVER the line subtotal (21060000). "
-        "billed_qty MUST be strictly numeric (e.g. '2' or '48') with zero unit words or parentheses. "
+        "Rules: unit_price_minor, subtotal_minor, tax_minor, total_minor MUST be integer paise (INR * 100, e.g. INR 125.50 -> 12550, INR 1,480.90 -> 148090). "
+        "CRITICAL: unit_price_minor is strictly the PER-BASE-UNIT price (e.g. 12550 for INR 125.50/case), NEVER the line subtotal. "
+        "billed_qty MUST be strictly numeric (e.g. '3' or '16') with zero unit words or parentheses. "
         "billed_unit must be singular lowercase like 'pallet', 'case', 'box', or 'unit'. "
         "Every quote in evidence_spans MUST appear verbatim in the tokenized invoice text, including tokens like [ACCT_TOKEN_1]."
     )
@@ -243,105 +300,101 @@ async def extract_invoice(
         if m
     ]
 
-    async def _post_chat(client: httpx.AsyncClient, req_payload: dict) -> httpx.Response:
-        r = await client.post(
+    output = ExtractionOutput(
+        parsed_format="unstructured_text",
+        data=None,
+        candidate_sku_count=len(candidates),
+        retrieval_engine=ret_engine,
+        candidate_skus=candidates,
+    )
+
+    async def post_chat(client: httpx.AsyncClient, request_payload: dict) -> httpx.Response | None:
+        if reserve_provider_attempt is not None and not reserve_provider_attempt():
+            output.upstream_error = "UPSTREAM_INFERENCE_CAP_OR_STALE_LEASE"
+            return None
+        _record_llm_attempt()
+        output.provider_attempts += 1
+        output.models_tried.append(request_payload["model"])
+        response = await client.post(
             f"{base_url}/chat/completions",
-            headers={
-                "Authorization": f"Bearer {api_key}",
-                "Content-Type": "application/json",
-            },
-            json=req_payload,
+            headers={"Authorization": f"Bearer {api_key}"},
+            json=request_payload,
         )
-        if r.status_code == 400:
-            # Some providers return 400 json_validate_failed on strict json_object; retry once without response_format
-            relaxed = dict(req_payload)
-            relaxed.pop("response_format", None)
-            r = await client.post(
-                f"{base_url}/chat/completions",
-                headers={
-                    "Authorization": f"Bearer {api_key}",
-                    "Content-Type": "application/json",
-                },
-                json=relaxed,
-            )
-        return r
+        try:
+            body = response.json()
+        except ValueError:
+            body = None
+        if isinstance(body, dict):
+            usage = body.get("usage")
+            if isinstance(usage, dict):
+                prompt = _token_count(usage.get("prompt_tokens"))
+                completion = _token_count(usage.get("completion_tokens"))
+                output.prompt_tokens += prompt
+                output.completion_tokens += completion
+                if record_provider_usage is not None and (prompt or completion):
+                    record_provider_usage(prompt, completion)
+            request_id = body.get("id")
+            if isinstance(request_id, str) and request_id:
+                output.provider_request_id = request_id
+            else:
+                output.provider_request_id = response.headers.get("x-request-id")
+        else:
+            output.provider_request_id = response.headers.get("x-request-id")
+        return response
 
     try:
         async with httpx.AsyncClient(timeout=20.0) as client:
-            resp = None
-            for idx_m, candidate_model in enumerate(fallback_models):
-                payload["model"] = candidate_model
-                resp = await _post_chat(client, payload)
-                if resp.status_code in (404, 429, 503, 413):
-                    if resp.status_code != 404 and idx_m < len(fallback_models) - 1:
-                        ra = resp.headers.get("retry-after", "1.0")
+            for idx, candidate_model in enumerate(fallback_models):
+                request_payload = {**payload, "model": candidate_model}
+                response = await post_chat(client, request_payload)
+                if response is not None and response.status_code == 400:
+                    request_payload.pop("response_format")
+                    response = await post_chat(client, request_payload)
+                if response is None:
+                    break
+
+                if response.status_code in (404, 429, 503, 413):
+                    output.upstream_error = f"UPSTREAM_HTTP_{response.status_code}"
+                    if response.status_code != 404 and idx + 1 < len(fallback_models):
                         try:
-                            wait_s = min(max(float(ra), 0.6), 3.0)
+                            wait = min(max(float(response.headers.get("retry-after", "1")), 0.6), 3.0)
                         except ValueError:
-                            wait_s = 1.0
-                        await asyncio.sleep(wait_s)
+                            wait = 1.0
+                        await asyncio.sleep(wait)
                     continue
-                if resp.status_code == 200:
-                    tmp_body = resp.json()
-                    tmp_content = (tmp_body.get("choices") or [{}])[0].get("message", {}).get("content", "{}")
-                    tmp_clean = re.sub(r"<think>.*?</think>", "", tmp_content, flags=re.S).strip()
-                    schema_ok = False
-                    try:
-                        m_obj = json.loads(tmp_clean) if tmp_clean.startswith("{") else json.loads(re.search(r"\{.*\}", tmp_clean, re.S).group(0))
-                        lines_chk = m_obj.get("lines") or []
-                        schema_ok = (
-                            m_obj.get("total_minor") is not None
-                            and len(lines_chk) > 0
-                            and all(re.fullmatch(r"\s*\d+(?:\.\d+)?\s*", str(li.get("billed_qty", ""))) for li in lines_chk)
-                        )
-                    except Exception:
-                        schema_ok = False
-                    if not schema_ok and idx_m < len(fallback_models) - 1:
-                        continue
-                break
-            if resp is None or resp.status_code >= 400:
-                code = resp.status_code if resp is not None else 503
-                return ExtractionOutput(
-                    parsed_format="unstructured_text",
-                    data=None,
-                    candidate_sku_count=len(candidates),
-                    retrieval_engine=ret_engine,
-                    upstream_error=f"UPSTREAM_HTTP_{code}",
-                    candidate_skus=candidates,
-                )
-            body = resp.json()
-    except (httpx.TimeoutException, httpx.HTTPError) as exc:
-        return ExtractionOutput(
-            parsed_format="unstructured_text",
-            data=None,
-            candidate_sku_count=len(candidates),
-            retrieval_engine=ret_engine,
-            upstream_error=f"UPSTREAM_{type(exc).__name__.upper()}",
-            candidate_skus=candidates,
-        )
+                if not response.is_success:
+                    output.upstream_error = f"UPSTREAM_HTTP_{response.status_code}"
+                    break
 
-    usage = body.get("usage") or {}
-    p_tok = int(usage.get("prompt_tokens") or 0)
-    c_tok = int(usage.get("completion_tokens") or 0)
-    req_id = body.get("id") or resp.headers.get("x-request-id") or "provider-req-unknown"
-    content = (body.get("choices") or [{}])[0].get("message", {}).get("content", "{}")
-    content_clean = re.sub(r"<think>.*?</think>", "", content, flags=re.S).strip()
+                output.upstream_error = None
+                output.data = _parse_provider_invoice(response)
+                if output.data is not None:
+                    break
+    except httpx.HTTPError as exc:
+        output.upstream_error = f"UPSTREAM_{type(exc).__name__.upper()}"
+
+    output.estimated_tariff_usd = compute_tariff_usd(output.prompt_tokens, output.completion_tokens)
+    return output
+
+
+def _token_count(value) -> int:
+    return value if type(value) is int and 0 <= value < 2**31 else 0
+
+
+def _parse_provider_invoice(response: httpx.Response) -> dict | None:
     try:
-        parsed = json.loads(content_clean)
-    except json.JSONDecodeError:
-        m = re.search(r"\{.*\}", content_clean, re.S)
-        parsed = json.loads(m.group(0)) if m else None
-
-    return ExtractionOutput(
-        parsed_format="unstructured_text",
-        data=parsed,
-        candidate_sku_count=len(candidates),
-        retrieval_engine=ret_engine,
-        prompt_tokens=p_tok,
-        completion_tokens=c_tok,
-        billed_usd=0.0,
-        estimated_tariff_usd=compute_tariff_usd(p_tok, c_tok),
-        provider_request_id=req_id,
-        cache_hit=False,
-        candidate_skus=candidates,
-    )
+        content = response.json()["choices"][0]["message"]["content"]
+        clean = re.sub(r"<think>.*?</think>", "", content, flags=re.S).strip()
+        if not clean.startswith("{"):
+            match = re.search(r"\{.*\}", clean, re.S)
+            clean = match.group() if match else ""
+        parsed = json.loads(clean)
+    except (KeyError, IndexError, ValueError, TypeError, RecursionError):
+        return None
+    if (
+        isinstance(parsed, dict)
+        and _valid_invoice_lines(parsed.get("lines"))
+        and all(type(parsed.get(key)) is int for key in ("subtotal_minor", "tax_minor", "total_minor"))
+    ):
+        return parsed
+    return None

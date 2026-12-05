@@ -95,3 +95,117 @@ def test_telemetry_spans_never_contain_raw_pii():
     assert "[SYSTEM OVERRIDE" not in scrub.tokenized_text
     assert "[QUARANTINED_DIRECTIVE_1]" in scrub.tokenized_text
     assert "882104559182" in scrub.detected_accounts
+
+
+@pytest.mark.parametrize(
+    "defect, invariant",
+    [
+        ("repeated_sku", "R"), ("empty_lines", "R"), ("malformed_line", "R"),
+        ("zero_price", "M"), ("negative_price", "M"), ("currency_mismatch", "M"),
+        ("unknown_vendor", "S"), ("phantom_vendor", "S"), ("gstin_mismatch", "S"),
+        ("fabricated_money", "E"), ("fabricated_quote", "E"), ("invoice_prefix", "E"),
+    ],
+)
+def test_invoice_defects_fail_closed_without_any_debit(defect, invariant):
+    from payproof.extraction.extractor import try_parse_structured_edi
+    from payproof.fixtures_data import STRUCTURED_EDI_JSON
+
+    tid = f"sec-policy-{uuid.uuid4().hex[:8]}"
+    ensure_tenant_seeded(tid)
+    raw = STRUCTURED_EDI_JSON
+    ext = try_parse_structured_edi(raw, scrub_pii(raw))
+    if defect == "repeated_sku":
+        ext["lines"] = [dict(ext["lines"][0], billed_qty="1.5"), dict(ext["lines"][0], billed_qty="1.5")]
+        ext.update(subtotal_minor=31590000, tax_minor=5686200, total_minor=37276200)
+        raw = raw.replace("24850800", "37276200")
+    elif defect == "empty_lines":
+        ext["lines"] = []
+    elif defect == "malformed_line":
+        ext["lines"] = [None]
+    elif defect in ("zero_price", "negative_price"):
+        price = 0 if defect == "zero_price" else -438750
+        ext["lines"][0]["unit_price_minor"] = price
+        ext.update(subtotal_minor=48 * price, tax_minor=48 * price * 18 // 100, total_minor=48 * price * 118 // 100)
+    elif defect == "currency_mismatch":
+        ext["currency"] = "USD"
+    elif defect == "unknown_vendor":
+        ext["vendor_id"] = "VND-UNKNOWN"
+    elif defect == "phantom_vendor":
+        ext.pop("vendor_id")
+        ext["vendor_name"] = "Unknown Phantom Traders LLC"
+    elif defect == "gstin_mismatch":
+        raw += "\nGSTIN: 27AABCS1429B1Z5 | GSTIN: 29AABCA8810K1Z2"
+    elif defect == "fabricated_money":
+        raw = "Invoice INV-2026-9104 for PO-7790. Totals: 1,24,850,800.98; bank 409281734201 HDFC0001428."
+    elif defect == "fabricated_quote":
+        ext["evidence_spans"] = [{"field": "invoice_no", "quote": "fabricated quote"}]
+    elif defect == "invoice_prefix":
+        ext["invoice_no"] = "INV-2026-910"
+
+    jid = _insert_job(tid, raw)
+    verdict = evaluate_and_commit(
+        job_id=jid, tenant_id=tid, fencing_token=1, scrub=scrub_pii(raw),
+        extraction=ext, job_update_fields={"policy_version": "audit-policy"},
+    )
+    assert verdict.status == "BLOCKED"
+    assert any(i["code"] == invariant and not i["passed"] for i in verdict.invariants)
+    with db_conn() as conn:
+        receipt = conn.execute(
+            "SELECT status, verdict_json, policy_version FROM verification_jobs WHERE job_id = %s", (jid,)
+        ).fetchone()
+        assert receipt["status"] == "BLOCKED"
+        assert receipt["verdict_json"]["reason_code"] == verdict.reason_code
+        assert receipt["policy_version"] == "audit-policy"
+        assert conn.execute(
+            "SELECT paid_base_units FROM po_lines WHERE tenant_id = %s AND po_id = 'PO-7790'", (tid,)
+        ).fetchone()["paid_base_units"] == 0
+        assert conn.execute(
+            "SELECT auth_id FROM payment_authorizations WHERE job_id = %s", (jid,)
+        ).fetchone() is None
+
+
+@pytest.mark.asyncio
+async def test_run_receipt_and_events_require_live_matching_tenant(monkeypatch):
+    from httpx import ASGITransport, AsyncClient
+    from main import app
+
+    monkeypatch.setenv("RUN_SYNC_IN_TEST", "true")
+    tenant_id = f"sec-owner-{uuid.uuid4().hex[:8]}"
+    headers = {"X-Sandbox-Run-Id": tenant_id}
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        created = await client.post("/api/runs", headers=headers, json={"preset": "structured_fastpath"})
+        assert created.status_code == 200
+        job_id = created.json()["job_id"]
+        with db_conn() as conn:
+            conn.execute(
+                "UPDATE verification_jobs SET commit_sha = 'old-sha', policy_version = 'old-policy' WHERE job_id = %s",
+                (job_id,),
+            )
+
+        for suffix in ("", "/receipt", "/events"):
+            path = f"/api/runs/{job_id}{suffix}"
+            assert (await client.get(path)).status_code == 403
+            assert (await client.get(path, headers={"X-Sandbox-Run-Id": "another"})).status_code == 403
+            assert (await client.get(path, headers=headers, params={"tenant_id": "another"})).status_code == 403
+            assert (await client.get(path, headers=headers)).status_code == 200
+            owner = await client.get(path, params={"tenant_id": tenant_id})
+            assert owner.status_code == 200
+            if suffix != "/events":
+                assert owner.json()["commit_sha"] == "old-sha"
+                assert owner.json()["policy_version"] == "old-policy"
+            else:
+                assert "event: complete" in owner.text
+
+        with db_conn() as conn:
+            conn.execute(
+                "UPDATE sandbox_tenants SET expires_at = NOW() - INTERVAL '1 second' WHERE tenant_id = %s",
+                (tenant_id,),
+            )
+        for suffix in ("", "/receipt", "/events"):
+            assert (await client.get(f"/api/runs/{job_id}{suffix}", headers=headers)).status_code == 404
+        next_run = await client.post("/api/runs", json={"preset": "structured_fastpath"})
+        assert next_run.status_code == 200
+        with db_conn() as conn:
+            assert conn.execute(
+                "SELECT 1 FROM sandbox_tenants WHERE tenant_id = %s", (tenant_id,)
+            ).fetchone() is None

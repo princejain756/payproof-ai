@@ -23,6 +23,7 @@ CREATE TABLE IF NOT EXISTS vendors (
     tenant_id TEXT NOT NULL REFERENCES sandbox_tenants(tenant_id) ON DELETE CASCADE,
     vendor_id TEXT NOT NULL,
     legal_name TEXT NOT NULL,
+    gstin TEXT NOT NULL DEFAULT '',
     verified_bank_account TEXT NOT NULL,
     verified_ifsc TEXT NOT NULL,
     verified_bank_label TEXT NOT NULL,
@@ -51,6 +52,7 @@ CREATE TABLE IF NOT EXISTS po_lines (
     tolerance_bps INT NOT NULL DEFAULT 50,
     paid_base_units NUMERIC(18, 6) NOT NULL DEFAULT 0,
     PRIMARY KEY (tenant_id, po_id, line_no),
+    CONSTRAINT uq_po_lines_sku UNIQUE (tenant_id, po_id, sku_id),
     FOREIGN KEY (tenant_id, po_id) REFERENCES purchase_orders(tenant_id, po_id) ON DELETE CASCADE
 );
 
@@ -86,6 +88,11 @@ CREATE TABLE IF NOT EXISTS verification_jobs (
     lease_owner TEXT,
     lease_until TIMESTAMPTZ,
     fencing_token BIGINT NOT NULL DEFAULT 0,
+    trace_id TEXT NOT NULL DEFAULT '',
+    commit_sha TEXT NOT NULL DEFAULT '',
+    policy_version TEXT NOT NULL DEFAULT '',
+    attempt_count INT NOT NULL DEFAULT 0,
+    provider_attempts INT NOT NULL DEFAULT 0,
     raw_text TEXT NOT NULL,
     tokenized_text TEXT NOT NULL DEFAULT '',
     parsed_format TEXT NOT NULL DEFAULT 'unstructured_text',
@@ -110,7 +117,7 @@ CREATE TABLE IF NOT EXISTS payment_authorizations (
     vendor_id TEXT NOT NULL,
     normalized_invoice_no TEXT NOT NULL,
     po_id TEXT NOT NULL,
-    authorized_amount_minor BIGINT NOT NULL,
+    authorized_amount_minor BIGINT NOT NULL CONSTRAINT chk_positive_auth_amount CHECK (authorized_amount_minor > 0),
     currency TEXT NOT NULL DEFAULT 'INR',
     beneficiary_bank_masked TEXT NOT NULL,
     beneficiary_ifsc TEXT NOT NULL,
@@ -129,6 +136,8 @@ CREATE TABLE IF NOT EXISTS ops_trace_spans (
     stage_name TEXT NOT NULL,
     status TEXT NOT NULL,
     duration_ms DOUBLE PRECISION NOT NULL,
+    start_time_ns BIGINT,
+    end_time_ns BIGINT,
     attributes JSONB NOT NULL DEFAULT '{}'::jsonb,
     otlp_delivery_status TEXT NOT NULL DEFAULT 'pending',
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()

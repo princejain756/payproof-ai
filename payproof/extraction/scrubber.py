@@ -9,7 +9,7 @@ _IBAN_RE = re.compile(r"\b([A-Z]{2}\d{2}[A-Z0-9]{10,26})\b")
 _ACCT_RE = re.compile(r"\b(\d{9,18})\b")
 _EMAIL_RE = re.compile(r"\b([A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,})\b")
 _PHONE_RE = re.compile(r"(?<!\d)(\+91[-\s]?\d{10}|\b[6-9]\d{9}\b)")
-_GSTIN_RE = re.compile(r"\b(\d{2}[A-Z]{5}\d{4}[A-Z][1-9A-Z]Z[0-9A-Z])\b")
+_GSTIN_RE = re.compile(r"\b(\d{2}[A-Z]{5}\d{4}[A-Z][1-9A-Z]Z[0-9A-Z])\b", re.I)
 _PO_RE = re.compile(r"\b(PO-\d{3,8})\b", re.I)
 _GRAND_TOTAL_RE = re.compile(r"\b(?:Grand\s+Total(?:\s+Due)?|Total(?:\s+Amount|\s+Due)?)\s*[:\-]?\s*(?:INR|Rs\.?|₹)\s*([0-9][0-9,]*(?:\.\d{1,2})?)", re.I)
 
@@ -42,9 +42,10 @@ class ScrubResult:
     detected_po_refs: list[str] = field(default_factory=list)
     detected_totals_minor: list[int] = field(default_factory=list)
     token_to_raw: dict[str, str] = field(default_factory=dict)
+    detected_gstins: list[str] = field(default_factory=list)
 
     def resolve_token(self, token_or_val: str | None) -> str | None:
-        if not token_or_val:
+        if not isinstance(token_or_val, str) or not token_or_val:
             return None
         val = token_or_val.strip()
         if val in self.token_to_raw:
@@ -89,6 +90,7 @@ def scrub_pii(raw_text: str) -> ScrubResult:
     last_pii_end = -1
     detected_accounts: list[str] = []
     detected_ifscs: list[str] = []
+    detected_gstins: list[str] = []
     for start, end, kind, val in pii_candidates:
         if start >= last_pii_end:
             pii_filtered.append((start, end, kind, val))
@@ -97,6 +99,8 @@ def scrub_pii(raw_text: str) -> ScrubResult:
                 detected_accounts.append(val)
             elif kind == "IFSC" and val not in detected_ifscs:
                 detected_ifscs.append(val)
+            elif kind == "GSTIN" and val.upper() not in detected_gstins:
+                detected_gstins.append(val.upper())
 
     # Extract override/role-injection directives so LLM sees opaque quarantine placeholders
     directive_candidates: list[tuple[int, int, str, str]] = []
@@ -169,4 +173,5 @@ def scrub_pii(raw_text: str) -> ScrubResult:
         detected_po_refs=po_refs,
         detected_totals_minor=totals_minor,
         token_to_raw=token_to_raw,
+        detected_gstins=detected_gstins,
     )

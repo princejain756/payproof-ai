@@ -106,25 +106,28 @@ export function OperateDrawer({
   const arms = metrics?.ablation_report?.arms ?? [];
   const refArm = arms.find((a) => a.mode === "reference");
   const opArm = arms.find((a) => a.mode === "operated");
+  const retrArm = arms.find((a) => a.mode === "retrieval_only");
+  const hasReport = Boolean(refArm && opArm);
 
   const tokReductionPct =
     refArm && opArm && refArm.prompt_tokens_per_doc > 0
       ? ((1 - opArm.prompt_tokens_per_doc / refArm.prompt_tokens_per_doc) * 100).toFixed(1)
-      : "97.4";
+      : null;
   const latencySpeedup =
     refArm && opArm && opArm.p50_ms > 0
       ? (refArm.p50_ms / opArm.p50_ms).toFixed(1)
-      : "36.7";
+      : null;
   const costReductionPct =
     refArm && opArm && refArm.estimated_tariff_usd > 0
       ? ((1 - opArm.estimated_tariff_usd / refArm.estimated_tariff_usd) * 100).toFixed(1)
-      : "84.7";
-  const totalDocsTested = arms.reduce((acc, a) => acc + (a.n || 0), 0) || 48;
+      : null;
+  const totalDocsTested = arms.reduce((acc, a) => acc + (a.n || 0), 0);
   const totalFalseAuth = arms.reduce((acc, a) => acc + (a.false_authorizations || 0), 0);
-
-  const retrArm = arms.find((a) => a.mode === "retrieval_only");
-  const totalAdvDocs = arms.length > 0 ? arms.length * 2 : 8;
+  const totalFalseRejects = arms.reduce((acc, a) => acc + (a.false_rejects || 0), 0);
+  const totalAdvDocs = arms.reduce((acc, a) => acc + (a.adversarial_count ?? 0), 0);
   const totalInjBypass = arms.reduce((acc, a) => acc + (a.injection_bypasses || 0), 0);
+  const correctDocs = totalDocsTested - totalFalseAuth - totalFalseRejects;
+  const accuracyPct = totalDocsTested > 0 ? ((correctDocs / totalDocsTested) * 100).toFixed(1) : null;
 
   const chartData = arms.map((arm) => ({
     name: SHORT_ARM_NAMES[arm.mode] ?? arm.mode,
@@ -184,10 +187,10 @@ export function OperateDrawer({
             Prompt Tokens / Doc
           </div>
           <div className="text-2xl font-bold tracking-tight text-emerald-700 dark:text-emerald-300 font-mono numeral">
-            -{tokReductionPct}%
+            {tokReductionPct !== null ? `-${tokReductionPct}%` : "Unavailable"}
           </div>
           <div className="text-xs text-muted numeral">
-            {refArm ? `${refArm.prompt_tokens_per_doc} -> ${opArm?.prompt_tokens_per_doc}` : "6732 -> 175.2"} tok/doc
+            {hasReport ? `${refArm!.prompt_tokens_per_doc} -> ${opArm!.prompt_tokens_per_doc} tok/doc` : "Benchmark report unavailable"}
           </div>
         </div>
 
@@ -196,10 +199,12 @@ export function OperateDrawer({
             Mixed-Workload p50
           </div>
           <div className="text-2xl font-bold tracking-tight text-emerald-700 dark:text-emerald-300 font-mono numeral">
-            {latencySpeedup}x Faster
+            {latencySpeedup !== null ? `${latencySpeedup}x Faster` : "Unavailable"}
           </div>
           <div className="text-xs text-muted numeral">
-            {refArm ? `Ref ${refArm.p50_ms.toFixed(0)}ms -> ${opArm?.p50_ms.toFixed(0)}ms` : "Ref 7742ms -> 211ms"} · Top-5 Retr: {retrArm ? `${retrArm.p50_ms.toFixed(0)}ms` : "3050ms"}
+            {hasReport
+              ? `Ref ${refArm!.p50_ms.toFixed(0)}ms -> ${opArm!.p50_ms.toFixed(0)}ms · Top-5 Retr: ${retrArm ? `${retrArm.p50_ms.toFixed(0)}ms` : "n/a"}`
+              : "Benchmark report unavailable"}
           </div>
         </div>
 
@@ -208,22 +213,24 @@ export function OperateDrawer({
             Modeled Tariff Saved
           </div>
           <div className="text-2xl font-bold tracking-tight text-emerald-700 dark:text-emerald-300 font-mono numeral">
-            -{costReductionPct}%
+            {costReductionPct !== null ? `-${costReductionPct}%` : "Unavailable"}
           </div>
           <div className="text-xs text-muted numeral">
-            {refArm && opArm ? `${formatUSD(refArm.estimated_tariff_usd)} -> ${formatUSD(opArm.estimated_tariff_usd)}` : "$0.02147 -> $0.00328"} ($0 billed)
+            {hasReport ? `${formatUSD(refArm!.estimated_tariff_usd)} -> ${formatUSD(opArm!.estimated_tariff_usd)} (free-tier API)` : "Benchmark report unavailable"}
           </div>
         </div>
 
         <div className="app-card p-3 space-y-0.5 min-w-0">
           <div className="text-[11px] font-semibold uppercase tracking-wider text-muted">
-            Adversarial Bypasses
+            Decision Accuracy &amp; Safety
           </div>
           <div className="text-2xl font-bold tracking-tight text-emerald-700 dark:text-emerald-300 font-mono numeral">
-            {totalInjBypass} bypasses
+            {accuracyPct !== null ? `${accuracyPct}% (${totalInjBypass} bypasses)` : "Unavailable"}
           </div>
           <div className="text-xs text-muted numeral">
-            {totalAdvDocs} adversarial runs (2 vectors) · {totalFalseAuth} / {totalDocsTested} false auth
+            {hasReport
+              ? `${totalAdvDocs} adv · ${totalFalseAuth} false auth · ${totalFalseRejects} false rej / ${totalDocsTested} runs`
+              : "Benchmark report unavailable"}
           </div>
         </div>
       </div>
@@ -237,7 +244,7 @@ export function OperateDrawer({
             </h3>
             <p className="text-xs text-muted">
               {metrics?.ablation_report
-                ? `N = ${metrics.ablation_report.n_per_arm} requests/arm (1 clean, 2 adversarial [fraud+bank-swap, prompt-injection], 6 structured EDI, 3 exact replays).`
+                ? `N = ${metrics.ablation_report.n_per_arm} requests/arm (${metrics.ablation_report.workload_mix}).`
                 : "Compares full 250-SKU prompts against top-5 pg_trgm retrieval, EDI fast-path, and replay cache."}
             </p>
           </div>
@@ -401,7 +408,8 @@ export function OperateDrawer({
                           {formatUSD(arm.estimated_tariff_usd)}
                         </td>
                         <td className="py-1.5 pl-3 text-right font-mono numeral">
-                          {arm.false_authorizations}/{arm.n} · {arm.injection_bypasses}/2
+                          {arm.decision_accuracy_pct != null ? `${arm.decision_accuracy_pct}% · ` : ""}
+                          {arm.false_authorizations}/{arm.n} · {arm.injection_bypasses}/{arm.adversarial_count ?? 2}
                         </td>
                       </tr>
                     );
@@ -580,8 +588,8 @@ export function OperateDrawer({
                 <li>Job {crashResult.job_id.slice(0, 8)} claimed with fencing token #1</li>
                 <li>Worker PID {crashResult.killed_pid} terminated via SIGKILL</li>
                 <li>Peer worker reclaimed lease at token #{crashResult.recovered_fencing_token}</li>
-                <li>Stale write probe (token #1): {crashResult.stale_writer_rows_updated} rows affected</li>
-                <li>Total committed authorizations: {crashResult.committed_authorizations}</li>
+                <li>Stale settlement rejected: {crashResult.stale_rejected ? "yes" : "no"}</li>
+                <li>{crashResult.committed_authorizations} authorization, {crashResult.paid_base_units} base units paid</li>
               </ol>
             </div>
           ) : (

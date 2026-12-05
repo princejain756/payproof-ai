@@ -46,9 +46,10 @@ jobs:
           node-version: "22"
           cache: npm
           cache-dependency-path: apps/web/package-lock.json
-      - name: Typecheck and build web UI
+      - name: Typecheck, build, and verify checked-in static bundle matches src
         working-directory: apps/web
         run: |
           npm ci
           npm run typecheck
           npm run build
+          test -z "$(git status --porcelain ../../static/)"

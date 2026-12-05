@@ -45,56 +45,54 @@ export function ReconciliationTape({
     invariants[0] ??
     null;
 
-  const expectedTotalMinor =
-    po?.contract_unit_price_minor != null && grn
-      ? Math.round(
-          (po.contract_unit_price_minor *
-            (Number(String(po.ordered_display || "48").match(/\d+/)?.[0] ?? 48) -
-              (grn.shortfall_cases || 0))) *
-            1.18
-        )
-      : null;
+  const deliveredTotalMinor = grn?.delivered_value_minor;
+  const billedQuantity = inv?.billed_qty_raw ?? inv?.billed_display;
+  const currency = verdict?.currency ?? "INR";
+  const formatMoney = (minor: number) =>
+    currency === "INR"
+      ? formatINRFromMinor(minor, { decimals: 2 })
+      : new Intl.NumberFormat("en-IN", { style: "currency", currency }).format(minor / 100);
 
   const rows = [
     {
       field: "Supplier & Ref",
       poVal: po ? `${po.po_id} · ${po.supplier}` : verdict?.po_id ?? "Pending PO",
       grnVal: grn ? `${grn.grn_id} · Dock: ${grn.officer}` : verdict?.grn_id ?? "Pending GRN",
-      invVal: inv ? `${inv.invoice_no} · ${po?.sku ?? "Brass Valve 2-in"}` : verdict?.invoice_no ?? "Pending",
+      invVal: inv ? [inv.invoice_no, po?.sku].filter(Boolean).join(" · ") : verdict?.invoice_no ?? "Pending",
       ok: Boolean(supOk && poOk),
       statusLabel: supOk && poOk ? "Matched" : "PO Mismatch",
       quote: po?.po_id ?? verdict?.po_id ?? null,
     },
     {
       field: "Quantity & Pack",
-      poVal: po ? `${po.ordered_display} (2 pallets x 24)` : "48 cases (2 pallets x 24)",
+      poVal: po?.ordered_display ?? "Pending count",
       grnVal: grn
         ? `${grn.received_display} received${grn.shortfall_cases > 0 ? ` (-${grn.shortfall_cases} missing)` : ""}`
         : "Pending count",
-      invVal: inv ? `2 pallets (${inv.billed_display} billed)` : "Pending count",
+      invVal: billedQuantity ? `${billedQuantity} billed` : "Pending count",
       ok: Boolean(qtyOk),
       statusLabel: qtyOk ? "Exact Match" : grn?.status ?? "Variance",
-      quote: grn && grn.shortfall_cases > 0 ? "48 cases" : null,
+      quote: grn && grn.shortfall_cases > 0 ? billedQuantity ?? null : null,
     },
     {
-      field: "Rate & Total (18% GST)",
+      field: po?.tax_bps != null ? `Rate & Total (${po.tax_bps / 100}% tax)` : "Rate & Total",
       poVal: po
-        ? `${formatINRFromMinor(po.contract_unit_price_minor, { decimals: 2 })} / case`
-        : "₹4,387.50 / case",
+        ? [formatMoney(po.contract_unit_price_minor), po.unit_label].filter(Boolean).join(" / ")
+        : "Pending rate",
       grnVal:
-        expectedTotalMinor != null
-          ? `Delivered value ${formatINRFromMinor(expectedTotalMinor, { decimals: 2 })}`
+        deliveredTotalMinor != null
+          ? `Delivered value ${formatMoney(deliveredTotalMinor)}`
           : "Pending total",
       invVal:
         inv?.total_minor != null
-          ? `Billed ${formatINRFromMinor(inv.total_minor, { decimals: 2 })}`
-          : "₹0.00",
+          ? `Billed ${formatMoney(inv.total_minor)}`
+          : "Pending total",
       ok: Boolean(qtyOk && mathOk),
       statusLabel:
         qtyOk && mathOk
           ? "Paise-Exact"
           : verdict?.overbilled_amount_minor
-            ? `+${formatINRFromMinor(verdict.overbilled_amount_minor, { decimals: 2 })}`
+            ? `+${formatMoney(verdict.overbilled_amount_minor)}`
             : "Mismatch",
       quote: null,
     },

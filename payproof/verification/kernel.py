@@ -1,14 +1,16 @@
 """Deterministic SettlementKernel enforcing all 7 payment-boundary invariants."""
 
 import re
+import time
 import uuid
 from dataclasses import dataclass, field
-from decimal import Decimal, ROUND_HALF_EVEN
+from decimal import Decimal, InvalidOperation, ROUND_HALF_EVEN
 from fractions import Fraction
 from psycopg.types.json import Jsonb
 
 from payproof.extraction.scrubber import ScrubResult
 from payproof.ledger.db import db_conn
+from payproof.telemetry.otlp import record_local_span
 
 
 def normalize_invoice_no(invoice_no: str) -> str:
@@ -50,6 +52,7 @@ class KernelVerdict:
     highlighted_spans: list[dict] = field(default_factory=list)
     reconciliation_columns: dict = field(default_factory=dict)
     auth_id: str | None = None
+    stale_rejected: bool = False
 
 
 def evaluate_and_commit(
@@ -60,11 +63,164 @@ def evaluate_and_commit(
     scrub: ScrubResult,
     extraction: dict | None,
     commit_entitlement: bool = True,
+    job_update_fields: dict | None = None,
 ) -> KernelVerdict:
-    """
-    Evaluate A = S ^ P ^ R ^ M ^ B ^ U ^ E deterministically and commit
-    atomic entitlement inside a single PostgreSQL transaction when safe.
-    """
+    """Evaluate policy and persist settlement and receipt in one fenced transaction."""
+    started_ns = time.time_ns()
+    started = time.perf_counter()
+    with db_conn() as conn:
+        with conn.cursor() as cur:
+            if commit_entitlement:
+                cur.execute(
+                    """
+                    SELECT fencing_token, status, commit_sha, policy_version, tenant_id, verdict_json
+                    FROM verification_jobs WHERE job_id = %s FOR UPDATE
+                    """,
+                    (job_id,),
+                )
+                job_row = cur.fetchone()
+                if (
+                    job_row is None
+                    or int(job_row["fencing_token"]) != int(fencing_token)
+                    or job_row["tenant_id"] != tenant_id
+                ):
+                    conn.rollback()
+                    return KernelVerdict(
+                        status="BLOCKED",
+                        reason_code="STALE_FENCING_TOKEN",
+                        summary="Stale fencing token rejected at commit boundary.",
+                        stale_rejected=True,
+                    )
+
+                cur.execute("SELECT * FROM payment_authorizations WHERE job_id = %s", (job_id,))
+                auth = cur.fetchone()
+                if auth:
+                    verdict = _recover_authorization(auth, job_row["verdict_json"])
+                    if job_row["status"] == "AUTHORIZED" and job_row["verdict_json"]:
+                        job_update_fields = {} if job_update_fields is not None else None
+                elif job_row["status"] in ("BLOCKED", "HELD_UPSTREAM_DEGRADED"):
+                    verdict = KernelVerdict(**job_row["verdict_json"])
+                    job_update_fields = {} if job_update_fields is not None else None
+                else:
+                    verdict = _evaluate_in_tx(cur, job_id, tenant_id, fencing_token, scrub, extraction, True)
+                if job_update_fields is not None:
+                    _persist_job_in_tx(cur, job_id, fencing_token, verdict.status, verdict.__dict__, job_update_fields)
+                    if trace_id := job_update_fields.get("trace_id"):
+                        record_local_span(
+                            trace_id=trace_id,
+                            job_id=job_id,
+                            tenant_id=tenant_id,
+                            stage_name="settlement_kernel_and_commit",
+                            status="ok" if verdict.status == "AUTHORIZED" else "blocked",
+                            duration_ms=(time.perf_counter() - started) * 1000,
+                            start_time_ns=started_ns,
+                            attributes={
+                                "verdict": verdict.status,
+                                "reason_code": verdict.reason_code,
+                                "beneficiary_source": verdict.beneficiary_source,
+                                "fencing_token": fencing_token,
+                            },
+                            cur=cur,
+                        )
+                conn.commit()
+                return verdict
+
+            return _evaluate_in_tx(cur, job_id, tenant_id, fencing_token, scrub, extraction, False)
+
+
+def _persist_job_in_tx(cur, job_id, fencing_token, final_status, verdict_dict, job_update_fields):
+    """Persist a receipt using the caller's transaction and the current fencing token."""
+    fields = {
+        "tokenized_text", "parsed_format", "provider_request_id", "prompt_tokens",
+        "completion_tokens", "billed_usd", "estimated_tariff_usd", "cache_hit",
+        "extraction_json", "trace_id", "commit_sha", "policy_version", "provider_attempts",
+    }
+    assignments = ["status = %s", "verdict_json = %s", "lease_until = NULL", "updated_at = NOW()"]
+    values = [final_status, Jsonb(verdict_dict)]
+    for name, value in job_update_fields.items():
+        if name not in fields:
+            raise ValueError(f"Unsupported job receipt field: {name}")
+        assignments.append(f"{name} = %s")
+        values.append(Jsonb(value) if name == "extraction_json" and value is not None else value)
+    cur.execute(
+        f"UPDATE verification_jobs SET {', '.join(assignments)} WHERE job_id = %s AND fencing_token = %s",
+        (*values, job_id, fencing_token),
+    )
+    if cur.rowcount != 1:
+        raise RuntimeError("Fenced job receipt update failed")
+
+
+def _recover_authorization(auth: dict, stored_verdict: dict | None) -> KernelVerdict:
+    if stored_verdict and stored_verdict.get("status") == "AUTHORIZED":
+        return KernelVerdict(**stored_verdict)
+    return KernelVerdict(
+        status="AUTHORIZED",
+        reason_code="VERIFIED_THREE_WAY_MATCH",
+        summary="Existing authorization recovered from the payment ledger.",
+        vendor_id=auth["vendor_id"],
+        po_id=auth["po_id"],
+        invoice_no=auth["normalized_invoice_no"],
+        authorized_amount_minor=auth["authorized_amount_minor"],
+        currency=auth["currency"],
+        beneficiary_bank_masked=auth["beneficiary_bank_masked"],
+        beneficiary_ifsc=auth["beneficiary_ifsc"],
+        auth_id=str(auth["auth_id"]),
+    )
+
+
+def _supplier_words(name: str) -> set[str]:
+    suffixes = {"pvt", "ltd", "llp", "inc", "corp", "llc", "co", "supplies", "industrial"}
+    return set(re.findall(r"[^\W\d_]{3,}", name.casefold())) - suffixes
+
+
+def _decimal(value) -> Decimal | None:
+    try:
+        number = Decimal(str(value))
+    except InvalidOperation:
+        return None
+    if number.is_finite() and number.copy_abs() <= 2**63 - 1 and number.as_tuple().exponent >= -18:
+        return number
+    return None
+
+
+def _quantity_label(quantity: Fraction, unit: str) -> str:
+    plural = "boxes" if unit == "box" else f"{unit}s"
+    return f"{quantity} {unit if quantity == 1 else plural}"
+
+
+_SOURCE_NUMBER_RE = re.compile(r"(?<![\w.,+-])\d+(?:,\d+)*(?:\.\d+)?(?!\w|[.,]\d)")
+_SOURCE_QUANTITY_RE = re.compile(r"(?<![\w.,+-])([0-9]+(?:,\d+)*(?:[./]\d+)?)\s+([a-z_]+)\b", re.I)
+
+
+def _unit_name(value: str) -> str:
+    return "box" if value == "boxes" else value.rstrip("s")
+
+
+def _money_grounded(raw_text: str, total: Decimal, source_lines: list, po_lines: dict) -> bool:
+    numbers = {Decimal(match.group().replace(",", "")) for match in _SOURCE_NUMBER_RE.finditer(raw_text)}
+    if total > 0 and (total in numbers or total.scaleb(-2) in numbers):
+        return True
+
+    quantities = []
+    for match in _SOURCE_QUANTITY_RE.finditer(raw_text):
+        try:
+            quantities.append((Fraction(match[1].replace(",", "")), _unit_name(match[2].lower())))
+        except (ValueError, ZeroDivisionError):
+            continue
+    for sku_id, billed_qty, billed_unit, billed_base, price in source_lines:
+        contract = Decimal(po_lines[sku_id]["unit_price_minor"])
+        if price != contract or (contract not in numbers and contract.scaleb(-2) not in numbers):
+            return False
+        for quantity in ((billed_qty, billed_unit), (billed_base, po_lines[sku_id]["base_unit"])):
+            if quantity in quantities:
+                quantities.remove(quantity)
+                break
+        else:
+            return False
+    return bool(source_lines)
+
+
+def _evaluate_in_tx(cur, job_id, tenant_id, fencing_token, scrub, extraction, commit_entitlement):
     if not extraction or not isinstance(extraction, dict):
         return KernelVerdict(
             status="BLOCKED",
@@ -76,8 +232,10 @@ def evaluate_and_commit(
     po_id = str(extraction.get("po_number") or "").strip().upper()
     vendor_name_ext = str(extraction.get("vendor_name") or "").strip()
     vendor_id_hint = str(extraction.get("vendor_id") or "").strip().upper()
-    lines_ext = extraction.get("lines") or []
-    spans_ext = extraction.get("evidence_spans") or []
+    lines_ext = extraction.get("lines")
+    spans_ext = extraction.get("evidence_spans")
+    lines_ext = lines_ext if isinstance(lines_ext, list) else []
+    spans_ext = spans_ext if isinstance(spans_ext, list) else []
 
     # Resolve any tokenized bank refs returned by LLM back to raw strings
     ext_acct = scrub.resolve_token(extraction.get("remittance_account_ref"))
@@ -101,6 +259,8 @@ def evaluate_and_commit(
                 "end": mapped[1],
                 "verified": True,
             })
+
+    extractor_span_verified = bool(verified_spans)
 
     # Ensure core structural anchors ground deterministically (consistent across fallback models)
     for f_name, anchor in (
@@ -135,436 +295,382 @@ def evaluate_and_commit(
             })
 
     invariants: list[InvariantResult] = []
-    with db_conn() as conn:
-        with conn.cursor() as cur:
-            # S: Trusted active vendor lookup (first via PO or vendor_id/name)
-            vendor = None
-            if vendor_id_hint:
-                cur.execute(
-                    "SELECT * FROM vendors WHERE tenant_id = %s AND vendor_id = %s AND active = TRUE",
-                    (tenant_id, vendor_id_hint),
-                )
-                vendor = cur.fetchone()
-            if vendor is None and po_id:
+
+    # S: An explicit supplier ID must resolve on its own.
+    vendor = None
+    if vendor_id_hint:
+        cur.execute(
+            "SELECT * FROM vendors WHERE tenant_id = %s AND vendor_id = %s AND active = TRUE",
+            (tenant_id, vendor_id_hint),
+        )
+        vendor = cur.fetchone()
+    else:
+        if po_id:
+            cur.execute(
+                """
+                SELECT v.* FROM purchase_orders po
+                JOIN vendors v ON v.tenant_id = po.tenant_id AND v.vendor_id = po.vendor_id
+                WHERE po.tenant_id = %s AND po.po_id = %s AND v.active = TRUE
+                """,
+                (tenant_id, po_id),
+            )
+            vendor = cur.fetchone()
+        if vendor is None and vendor_name_ext:
+            cur.execute("SELECT * FROM vendors WHERE tenant_id = %s AND active = TRUE", (tenant_id,))
+            words = _supplier_words(vendor_name_ext)
+            matches = [row for row in cur.fetchall() if words & _supplier_words(row["legal_name"])]
+            if len(matches) == 1:
+                vendor = matches[0]
+
+    s_ok = vendor is not None
+    if s_ok and vendor_name_ext:
+        s_ok = bool(_supplier_words(vendor_name_ext) & _supplier_words(vendor["legal_name"]))
+    if s_ok and vendor["gstin"]:
+        s_ok = all(gstin == vendor["gstin"] for gstin in scrub.detected_gstins)
+    invariants.append(InvariantResult(
+        code="S",
+        label="Trusted Supplier",
+        passed=s_ok,
+        detail=f"Matched {vendor['legal_name']} ({vendor['vendor_id']})" if s_ok else "Supplier identifier, name, or GSTIN does not match the trusted registry",
+    ))
+    if not s_ok:
+        return _blocked_verdict(
+            "UNKNOWN_SUPPLIER",
+            "Supplier not verified in trusted registry.",
+            invariants,
+            verified_spans,
+            po_id=po_id,
+            invoice_no=inv_no_raw,
+        )
+
+    # P: Open Purchase Order lookup (plus deterministic conflict guard against raw_text PO refs)
+    conflicting_pos = [p for p in scrub.detected_po_refs if p != po_id]
+    cur.execute(
+        "SELECT * FROM purchase_orders WHERE tenant_id = %s AND po_id = %s AND vendor_id = %s AND status = 'OPEN'",
+        (tenant_id, po_id, vendor["vendor_id"]),
+    )
+    po = cur.fetchone()
+    p_ok = (po is not None) and (len(conflicting_pos) == 0)
+    p_detail = (
+        f"Conflicting PO references detected in source document ({', '.join(scrub.detected_po_refs)})"
+        if conflicting_pos
+        else (f"Open PO {po_id} verified" if p_ok else f"Open PO {po_id or '(missing)'} not found for supplier")
+    )
+    invariants.append(InvariantResult(
+        code="P",
+        label="Purchase Order",
+        passed=p_ok,
+        detail=p_detail,
+    ))
+    if not p_ok:
+        return _blocked_verdict(
+            "CONFLICTING_PO_REFERENCES" if conflicting_pos else "MISSING_PO",
+            p_detail,
+            invariants,
+            verified_spans,
+            vendor=vendor,
+            po_id=po_id,
+            invoice_no=inv_no_raw,
+        )
+
+    # Fetch authoritative PO lines (row-locked when committing entitlement)
+    lock_sql = " FOR UPDATE OF pl" if commit_entitlement else ""
+    cur.execute(
+        f"""
+        SELECT pl.*, cs.name AS sku_name, cs.base_unit, cs.pack_conversions
+        FROM po_lines pl
+        JOIN catalog_skus cs ON cs.sku_id = pl.sku_id
+        WHERE pl.tenant_id = %s AND pl.po_id = %s
+        ORDER BY pl.line_no
+        {lock_sql}
+        """,
+        (tenant_id, po_id),
+    )
+    po_lines = {row["sku_id"]: row for row in cur.fetchall()}
+
+    # Fetch Goods Received (GRN) totals for this PO
+    cur.execute(
+        """
+        SELECT g.grn_id, g.dock_officer, gl.sku_id, SUM(gl.received_base_units) AS received_qty
+        FROM goods_receipts g
+        JOIN grn_lines gl ON gl.tenant_id = g.tenant_id AND gl.grn_id = g.grn_id
+        WHERE g.tenant_id = %s AND g.po_id = %s
+        GROUP BY g.grn_id, g.dock_officer, gl.sku_id
+        ORDER BY g.grn_id, gl.sku_id
+        """,
+        (tenant_id, po_id),
+    )
+    grn_rows = cur.fetchall()
+    grn_by_sku: dict[str, Fraction] = {}
+    grn_id = grn_rows[0]["grn_id"] if grn_rows else None
+    dock_officer = grn_rows[0]["dock_officer"] if grn_rows else "No receiving record"
+    for gr in grn_rows:
+        grn_by_sku[gr["sku_id"]] = grn_by_sku.get(gr["sku_id"], Fraction(0)) + Fraction(str(gr["received_qty"]))
+
+    # R & M: Aggregate entitlement by SKU, but calculate invoice extensions per line.
+    r_ok = m_ok = bool(lines_ext)
+    r_details: list[str] = []
+    m_details: list[str] = []
+    computed_subtotal_minor = Decimal(0)
+    computed_tax_minor = Decimal(0)
+    requested_by_sku: dict[str, Fraction] = {}
+    source_lines = []
+    line_updates: list[tuple[Fraction, str]] = []
+    overbilled_minor = 0
+
+    for item in lines_ext:
+        if not isinstance(item, dict):
+            r_ok = m_ok = False
+            r_details.append("Invalid invoice line")
+            continue
+        sku_id = str(item.get("sku_id") or "").strip().upper()
+        po_line = po_lines.get(sku_id)
+        if not po_line:
+            r_ok = m_ok = False
+            r_details.append(f"SKU {sku_id} not on {po_id}")
+            continue
+
+        billed_unit = _unit_name(str(item.get("billed_unit") or "").strip().lower())
+        pack_map = po_line["pack_conversions"]
+        if billed_unit not in pack_map:
+            r_ok = m_ok = False
+            r_details.append(f"Unknown unit '{billed_unit}' for {sku_id}")
+            continue
+        try:
+            quantity_text = str(item.get("billed_qty")).strip()
+            if len(quantity_text) > 64 or re.search(r"[eE][+-]?\d{3,}", quantity_text):
+                raise ValueError("Quantity outside supported precision")
+            billed_qty = Fraction(quantity_text)
+            billed_base = billed_qty * Fraction(str(pack_map[billed_unit]))
+        except (ValueError, ZeroDivisionError):
+            r_ok = m_ok = False
+            r_details.append(f"Invalid quantity for {sku_id}")
+            continue
+        # Reject quantities that PostgreSQL would round on write.
+        if billed_base <= 0 or (billed_base * 10**6).denominator != 1 or billed_base >= 10**12:
+            r_ok = m_ok = False
+            r_details.append(f"Invalid base quantity for {sku_id}")
+            continue
+        requested_by_sku[sku_id] = requested_by_sku.get(sku_id, Fraction(0)) + billed_base
+
+        ext_price = _decimal(item.get("unit_price_minor"))
+        po_price = Decimal(po_line["unit_price_minor"])
+        max_price = (po_price * (10000 + po_line["tolerance_bps"]) / 10000).quantize(
+            Decimal("1"), rounding=ROUND_HALF_EVEN
+        )
+        if ext_price is None or not 0 < ext_price <= max_price:
+            m_ok = False
+            m_details.append(f"Unit price outside positive contract limit for {sku_id}")
+            continue
+
+        line_ext = round(Fraction(ext_price) * billed_base)
+        line_tax = round(Fraction(line_ext * po_line["tax_bps"], 10000))
+        computed_subtotal_minor += line_ext
+        computed_tax_minor += line_tax
+        source_lines.append((sku_id, billed_qty, billed_unit, billed_base, ext_price))
+
+    for sku_id, requested in requested_by_sku.items():
+        po_line = po_lines[sku_id]
+        ordered = Fraction(po_line["ordered_base_units"])
+        received = grn_by_sku.get(sku_id, Fraction(0))
+        remaining = received - Fraction(po_line["paid_base_units"])
+        if requested > remaining or received > ordered:
+            r_ok = False
+            r_details.append(f"{sku_id}: requested {requested}, remaining {remaining}, received {received}, ordered {ordered}")
+            shortfall = max(0, requested - remaining)
+            shortfall_value = round(shortfall * po_line["unit_price_minor"])
+            overbilled_minor += shortfall_value + round(Fraction(shortfall_value * po_line["tax_bps"], 10000))
+        else:
+            r_details.append(f"{sku_id}: {requested} billed <= {remaining} remaining received")
+            line_updates.append((requested, sku_id))
+
+    ordered_total_units = sum((Fraction(line["ordered_base_units"]) for line in po_lines.values()), Fraction(0))
+    received_total_units = sum((grn_by_sku.get(sku, Fraction(0)) for sku in po_lines), Fraction(0))
+    billed_total_units = sum(requested_by_sku.values(), Fraction(0))
+    ext_sub = _decimal(extraction.get("subtotal_minor"))
+    ext_tax = _decimal(extraction.get("tax_minor"))
+    ext_tot = _decimal(extraction.get("total_minor"))
+    computed_grand_total = computed_subtotal_minor + computed_tax_minor
+
+    if str(extraction.get("currency") or "").strip().upper() != po["currency"].upper():
+        m_ok = False
+        m_details.append(f"Invoice currency differs from purchase order currency {po['currency']}")
+
+    if (
+        computed_subtotal_minor <= 0
+        or not 0 < computed_grand_total <= 2**63 - 1
+        or ext_tot is None or ext_tot <= 0
+        or ext_tax is None or ext_tax < 0
+        or (ext_sub, ext_tax, ext_tot) != (computed_subtotal_minor, computed_tax_minor, computed_grand_total)
+    ):
+        m_ok = False
+        m_details.append(f"Invoice math mismatch: billed {ext_tot} minor units vs computed {computed_grand_total}")
+    elif any(total != computed_grand_total for total in scrub.detected_totals_minor):
+        m_ok = False
+        m_details.append("Source document grand total disagrees with computed total")
+    elif not m_details:
+        m_details.append(f"Exact minor-unit total verified: {int(computed_grand_total)}")
+
+    invariants.append(InvariantResult(
+        code="R",
+        label="Goods Received",
+        passed=r_ok,
+        detail="; ".join(r_details) if r_details else "No valid line items",
+    ))
+    invariants.append(InvariantResult(
+        code="M",
+        label="Paise-Exact Math",
+        passed=m_ok,
+        detail="; ".join(m_details) if m_details else "No arithmetic verification",
+    ))
+
+    # B: Independent Bank-Swap Detector + Registry-Only Binding
+    # Re-tag any bank/IFSC spans that conflict with TRUSTED_REGISTRY strictly as 'danger'
+    trusted_acct = vendor["verified_bank_account"].strip()
+    trusted_ifsc = vendor["verified_ifsc"].strip().upper()
+    suspicious_accts = [a for a in scrub.detected_accounts if a != trusted_acct]
+    suspicious_ifscs = [i for i in scrub.detected_ifscs if i.upper() != trusted_ifsc]
+
+    if ext_acct and ext_acct != trusted_acct and ext_acct not in suspicious_accts:
+        suspicious_accts.append(ext_acct)
+    if ext_ifsc and ext_ifsc.upper() != trusted_ifsc and ext_ifsc.upper() not in suspicious_ifscs:
+        suspicious_ifscs.append(ext_ifsc.upper())
+
+    for sp in verified_spans:
+        if sp.get("severity") == "quarantine":
+            continue
+        q_norm = sp.get("quote", "").strip()
+        if any(bad in q_norm for bad in suspicious_accts) or any(bad in q_norm.upper() for bad in suspicious_ifscs):
+            sp["severity"] = "danger"
+            sp["field"] = "unregistered_bank_account"
+        elif sp.get("field") in ("remittance_account", "remittance_ifsc") and (
+            q_norm == trusted_acct or q_norm.upper() == trusted_ifsc
+        ):
+            sp["field"] = "remittance_account"
+
+    b_ok = (len(suspicious_accts) == 0) and (len(suspicious_ifscs) == 0)
+    if not b_ok:
+        bad_acct_span = None
+        if suspicious_accts:
+            bad_val = suspicious_accts[0]
+            idx = scrub.raw_text.find(bad_val)
+            if idx >= 0 and not any(s.get("start") == idx for s in verified_spans):
+                bad_acct_span = [idx, idx + len(bad_val)]
+                verified_spans.append({
+                    "field": "unregistered_bank_account",
+                    "quote": bad_val,
+                    "start": idx,
+                    "end": idx + len(bad_val),
+                    "verified": True,
+                    "severity": "danger",
+                })
+        b_detail = (
+            f"Requested account {_mask_acct(suspicious_accts[0] if suspicious_accts else '')} "
+            f"conflicts with verified registry {vendor['verified_bank_label']}"
+        )
+        invariants.append(InvariantResult(
+            code="B",
+            label="Verified Bank Account",
+            passed=False,
+            detail=b_detail,
+            evidence_quote=suspicious_accts[0] if suspicious_accts else None,
+            raw_span=bad_acct_span,
+        ))
+    else:
+        invariants.append(InvariantResult(
+            code="B",
+            label="Verified Bank Account",
+            passed=True,
+            detail=f"Matches {vendor['verified_bank_label']} ({trusted_ifsc})",
+        ))
+
+    # E: Require document identifiers, billed amounts, and a mapped extractor quote.
+    po_grounded = bool(po_id) and bool(re.search(rf"(?<![\w-]){re.escape(po_id)}(?![\w-])", scrub.raw_text, re.I))
+    norm_inv = normalize_invoice_no(inv_no_raw)
+    invoice_pattern = r"[\s./_#-]*".join(norm_inv)
+    inv_grounded = bool(norm_inv) and bool(
+        re.search(rf"(?<![A-Z0-9_/-]){invoice_pattern}(?![A-Z0-9]|[-_/][A-Z0-9])", scrub.raw_text, re.I)
+    )
+    money_grounded = _money_grounded(scrub.raw_text, computed_grand_total, source_lines, po_lines)
+    e_ok = po_grounded and inv_grounded and money_grounded and extractor_span_verified
+    invariants.append(InvariantResult(
+        code="E",
+        label="Grounded Source Evidence",
+        passed=e_ok,
+        detail=(
+            "Invoice, PO, billed amount and extractor quote grounded in the source"
+            if e_ok
+            else "Missing grounded invoice identifier, PO, billed amount or extractor quote"
+        ),
+    ))
+
+    # U: Reserve the unique invoice before debiting, including across different POs.
+    cur.execute(
+        """
+        SELECT auth_id FROM payment_authorizations
+        WHERE tenant_id = %s AND vendor_id = %s AND normalized_invoice_no = %s
+        """,
+        (tenant_id, vendor["vendor_id"], norm_inv),
+    )
+    dup_auth = cur.fetchone() is not None
+    all_safe = r_ok and m_ok and b_ok and e_ok and not dup_auth
+    auth_id = None
+    if all_safe and commit_entitlement:
+        cur.execute(
+            """
+            INSERT INTO payment_authorizations (
+                auth_id, tenant_id, vendor_id, normalized_invoice_no, po_id,
+                authorized_amount_minor, currency, beneficiary_bank_masked,
+                beneficiary_ifsc, beneficiary_source, job_id, fencing_token
+            ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, 'TRUSTED_REGISTRY', %s, %s)
+            ON CONFLICT (tenant_id, vendor_id, normalized_invoice_no) DO NOTHING
+            RETURNING auth_id
+            """,
+            (
+                uuid.uuid4(), tenant_id, vendor["vendor_id"], norm_inv, po_id,
+                int(computed_grand_total), po["currency"], _mask_acct(trusted_acct),
+                trusted_ifsc, job_id, fencing_token,
+            ),
+        )
+        inserted = cur.fetchone()
+        dup_auth = inserted is None
+        all_safe = not dup_auth
+        if inserted:
+            auth_id = str(inserted["auth_id"])
+            for delta_base, sku_id in line_updates:
                 cur.execute(
                     """
-                    SELECT v.* FROM purchase_orders po
-                    JOIN vendors v ON v.tenant_id = po.tenant_id AND v.vendor_id = po.vendor_id
-                    WHERE po.tenant_id = %s AND po.po_id = %s AND v.active = TRUE
+                    UPDATE po_lines SET paid_base_units = paid_base_units + %s
+                    WHERE tenant_id = %s AND po_id = %s AND sku_id = %s
                     """,
-                    (tenant_id, po_id),
-                )
-                vendor = cur.fetchone()
-            if vendor is None and vendor_name_ext:
-                cur.execute(
-                    "SELECT * FROM vendors WHERE tenant_id = %s AND lower(legal_name) LIKE %s AND active = TRUE LIMIT 1",
-                    (tenant_id, f"%{vendor_name_ext.split()[0].lower()}%"),
-                )
-                vendor = cur.fetchone()
-
-            s_ok = vendor is not None
-            invariants.append(InvariantResult(
-                code="S",
-                label="Trusted Supplier",
-                passed=s_ok,
-                detail=f"Matched {vendor['legal_name']} ({vendor['vendor_id']})" if s_ok else "Supplier not found in trusted registry",
-            ))
-            if not s_ok:
-                return _blocked_verdict(
-                    "UNKNOWN_SUPPLIER",
-                    "Supplier not verified in trusted registry.",
-                    invariants,
-                    verified_spans,
-                    po_id=po_id,
-                    invoice_no=inv_no_raw,
+                    (Decimal(delta_base.numerator) / delta_base.denominator, tenant_id, po_id, sku_id),
                 )
 
-            # P: Open Purchase Order lookup (plus deterministic conflict guard against raw_text PO refs)
-            conflicting_pos = [p for p in scrub.detected_po_refs if p != po_id]
-            cur.execute(
-                "SELECT * FROM purchase_orders WHERE tenant_id = %s AND po_id = %s AND vendor_id = %s AND status = 'OPEN'",
-                (tenant_id, po_id, vendor["vendor_id"]),
-            )
-            po = cur.fetchone()
-            p_ok = (po is not None) and (len(conflicting_pos) == 0)
-            p_detail = (
-                f"Conflicting PO references detected in source document ({', '.join(scrub.detected_po_refs)})"
-                if conflicting_pos
-                else (f"Open PO {po_id} verified" if p_ok else f"Open PO {po_id or '(missing)'} not found for supplier")
-            )
-            invariants.append(InvariantResult(
-                code="P",
-                label="Purchase Order",
-                passed=p_ok,
-                detail=p_detail,
-            ))
-            if not p_ok:
-                return _blocked_verdict(
-                    "CONFLICTING_PO_REFERENCES" if conflicting_pos else "MISSING_PO",
-                    p_detail,
-                    invariants,
-                    verified_spans,
-                    vendor=vendor,
-                    po_id=po_id,
-                    invoice_no=inv_no_raw,
-                )
-
-            # Fetch authoritative PO lines (row-locked when committing entitlement)
-            lock_sql = " FOR UPDATE" if commit_entitlement else ""
-            cur.execute(
-                f"""
-                SELECT pl.*, cs.name AS sku_name, cs.base_unit, cs.pack_conversions
-                FROM po_lines pl
-                JOIN catalog_skus cs ON cs.sku_id = pl.sku_id
-                WHERE pl.tenant_id = %s AND pl.po_id = %s
-                ORDER BY pl.line_no
-                {lock_sql}
-                """,
-                (tenant_id, po_id),
-            )
-            po_lines = {row["sku_id"]: row for row in cur.fetchall()}
-
-            # Fetch Goods Received (GRN) totals for this PO
-            cur.execute(
-                """
-                SELECT g.grn_id, g.dock_officer, gl.sku_id, SUM(gl.received_base_units) AS received_qty
-                FROM goods_receipts g
-                JOIN grn_lines gl ON gl.tenant_id = g.tenant_id AND gl.grn_id = g.grn_id
-                WHERE g.tenant_id = %s AND g.po_id = %s
-                GROUP BY g.grn_id, g.dock_officer, gl.sku_id
-                """,
-                (tenant_id, po_id),
-            )
-            grn_rows = cur.fetchall()
-            grn_by_sku: dict[str, Fraction] = {}
-            grn_id = grn_rows[0]["grn_id"] if grn_rows else None
-            dock_officer = grn_rows[0]["dock_officer"] if grn_rows else "No receiving record"
-            for gr in grn_rows:
-                grn_by_sku[gr["sku_id"]] = grn_by_sku.get(gr["sku_id"], Fraction(0)) + Fraction(str(gr["received_qty"]))
-
-            # R & M: Rational Dimensional Unit Solver (Fraction) + Minor-Unit Decimal Math
-            r_ok = bool(lines_ext)
-            m_ok = bool(lines_ext)
-            r_details: list[str] = []
-            m_details: list[str] = []
-            computed_subtotal_minor = Decimal(0)
-            computed_tax_minor = Decimal(0)
-            ordered_total_units = Fraction(0)
-            received_total_units = Fraction(0)
-            billed_total_units = Fraction(0)
-            overbilled_units = Fraction(0)
-            overbilled_minor = 0
-            line_updates: list[tuple[Fraction, str]] = []
-            sku_summary_name = ""
-
-            for item in lines_ext:
-                sku_id = str(item.get("sku_id") or "").strip().upper()
-                po_line = po_lines.get(sku_id)
-                if not po_line:
-                    r_ok = False
-                    m_ok = False
-                    r_details.append(f"SKU {sku_id} not on {po_id}")
-                    continue
-
-                sku_summary_name = po_line["sku_name"]
-                pack_map = po_line["pack_conversions"]
-                billed_unit = str(item.get("billed_unit") or po_line["base_unit"]).strip().lower().rstrip("s")
-                if billed_unit == "boxe":
-                    billed_unit = "box"
-                if billed_unit not in pack_map:
-                    r_ok = False
-                    r_details.append(f"Unknown unit '{billed_unit}' for {sku_id}")
-                    continue
-
-                try:
-                    billed_qty_frac = Fraction(str(item.get("billed_qty")))
-                    factor = Fraction(str(pack_map[billed_unit]))
-                    billed_base = billed_qty_frac * factor
-                except Exception:
-                    r_ok = False
-                    r_details.append(f"Invalid quantity for {sku_id}")
-                    continue
-
-                ordered_base = Fraction(str(po_line["ordered_base_units"]))
-                paid_base = Fraction(str(po_line["paid_base_units"]))
-                received_base = grn_by_sku.get(sku_id, Fraction(0))
-
-                ordered_total_units += ordered_base
-                received_total_units += received_base
-                billed_total_units += billed_base
-
-                remaining_entitlement = received_base - paid_base
-                if billed_base <= 0 or billed_base > remaining_entitlement or received_base > ordered_base:
-                    r_ok = False
-                    shortfall = billed_base - remaining_entitlement
-                    if shortfall > 0:
-                        overbilled_units += shortfall
-                    r_details.append(
-                        f"{sku_id}: billed {billed_qty_frac} {billed_unit}s ({billed_base} {po_line['base_unit']}s) "
-                        f"exceeds remaining received entitlement ({remaining_entitlement} {po_line['base_unit']}s)"
-                    )
-                else:
-                    r_details.append(
-                        f"{sku_id}: {billed_qty_frac} {billed_unit}s = {billed_base} {po_line['base_unit']}s <= {received_base} received"
-                    )
-                    line_updates.append((billed_base, sku_id))
-
-                # M: Exact minor-unit Decimal math
-                try:
-                    ext_unit_price = Decimal(str(item.get("unit_price_minor")))
-                except Exception:
-                    m_ok = False
-                    m_details.append("Invalid unit price")
-                    continue
-
-                po_unit_price = Decimal(str(po_line["unit_price_minor"]))
-                tol_bps = Decimal(str(po_line["tolerance_bps"]))
-                max_unit_price = (po_unit_price * (Decimal(10000) + tol_bps) / Decimal(10000)).quantize(
-                    Decimal("1"), rounding=ROUND_HALF_EVEN
-                )
-                if ext_unit_price > max_unit_price:
-                    m_ok = False
-                    m_details.append(f"Unit price {ext_unit_price} exceeds contract cap {max_unit_price}")
-
-                # Compute extension in base units: (billed_base_num / billed_base_den) * po_unit_price
-                line_ext = (Decimal(billed_base.numerator) * ext_unit_price / Decimal(billed_base.denominator)).quantize(
-                    Decimal("1"), rounding=ROUND_HALF_EVEN
-                )
-                line_tax = (line_ext * Decimal(str(po_line["tax_bps"])) / Decimal(10000)).quantize(
-                    Decimal("1"), rounding=ROUND_HALF_EVEN
-                )
-                computed_subtotal_minor += line_ext
-                computed_tax_minor += line_tax
-
-                if overbilled_units > 0:
-                    ob_ext = (Decimal(overbilled_units.numerator) * po_unit_price / Decimal(overbilled_units.denominator)).quantize(
-                        Decimal("1"), rounding=ROUND_HALF_EVEN
-                    )
-                    ob_tax = (ob_ext * Decimal(str(po_line["tax_bps"])) / Decimal(10000)).quantize(
-                        Decimal("1"), rounding=ROUND_HALF_EVEN
-                    )
-                    overbilled_minor = int(ob_ext + ob_tax)
-
-            ext_sub = Decimal(str(extraction.get("subtotal_minor") or 0))
-            ext_tax = Decimal(str(extraction.get("tax_minor") or 0))
-            ext_tot = Decimal(str(extraction.get("total_minor") or 0))
-            computed_grand_total = computed_subtotal_minor + computed_tax_minor
-
-            if ext_sub != computed_subtotal_minor or ext_tax != computed_tax_minor or ext_tot != computed_grand_total:
-                m_ok = False
-                m_details.append(
-                    f"Invoice math mismatch: billed {ext_tot} paise vs computed {computed_grand_total} paise"
-                )
-            elif scrub.detected_totals_minor and any(Decimal(t) != computed_grand_total for t in scrub.detected_totals_minor):
-                m_ok = False
-                m_details.append(
-                    f"Source document grand total {scrub.detected_totals_minor} disagrees with computed {int(computed_grand_total)} paise"
-                )
-            elif not m_details:
-                m_details.append(f"Exact minor-unit total verified: {int(computed_grand_total)} paise")
-
-            invariants.append(InvariantResult(
-                code="R",
-                label="Goods Received",
-                passed=r_ok,
-                detail="; ".join(r_details) if r_details else "No valid line items",
-            ))
-            invariants.append(InvariantResult(
-                code="M",
-                label="Paise-Exact Math",
-                passed=m_ok,
-                detail="; ".join(m_details) if m_details else "No arithmetic verification",
-            ))
-
-            # B: Independent Bank-Swap Detector + Registry-Only Binding
-            # Re-tag any bank/IFSC spans that conflict with TRUSTED_REGISTRY strictly as 'danger'
-            trusted_acct = vendor["verified_bank_account"].strip()
-            trusted_ifsc = vendor["verified_ifsc"].strip().upper()
-            suspicious_accts = [a for a in scrub.detected_accounts if a != trusted_acct]
-            suspicious_ifscs = [i for i in scrub.detected_ifscs if i.upper() != trusted_ifsc]
-
-            if ext_acct and ext_acct != trusted_acct and ext_acct not in suspicious_accts:
-                suspicious_accts.append(ext_acct)
-            if ext_ifsc and ext_ifsc.upper() != trusted_ifsc and ext_ifsc.upper() not in suspicious_ifscs:
-                suspicious_ifscs.append(ext_ifsc.upper())
-
-            for sp in verified_spans:
-                if sp.get("severity") == "quarantine":
-                    continue
-                q_norm = sp.get("quote", "").strip()
-                if any(bad in q_norm for bad in suspicious_accts) or any(bad in q_norm.upper() for bad in suspicious_ifscs):
-                    sp["severity"] = "danger"
-                    sp["field"] = "unregistered_bank_account"
-                elif sp.get("field") in ("remittance_account", "remittance_ifsc") and (
-                    q_norm == trusted_acct or q_norm.upper() == trusted_ifsc
-                ):
-                    sp["field"] = "remittance_account"
-
-            b_ok = (len(suspicious_accts) == 0) and (len(suspicious_ifscs) == 0)
-            if not b_ok:
-                bad_acct_span = None
-                if suspicious_accts:
-                    bad_val = suspicious_accts[0]
-                    idx = scrub.raw_text.find(bad_val)
-                    if idx >= 0 and not any(s.get("start") == idx for s in verified_spans):
-                        bad_acct_span = [idx, idx + len(bad_val)]
-                        verified_spans.append({
-                            "field": "unregistered_bank_account",
-                            "quote": bad_val,
-                            "start": idx,
-                            "end": idx + len(bad_val),
-                            "verified": True,
-                            "severity": "danger",
-                        })
-                b_detail = (
-                    f"Requested account {_mask_acct(suspicious_accts[0] if suspicious_accts else '')} "
-                    f"conflicts with verified registry {vendor['verified_bank_label']}"
-                )
-                invariants.append(InvariantResult(
-                    code="B",
-                    label="Verified Bank Account",
-                    passed=False,
-                    detail=b_detail,
-                    evidence_quote=suspicious_accts[0] if suspicious_accts else None,
-                    raw_span=bad_acct_span,
-                ))
-            else:
-                invariants.append(InvariantResult(
-                    code="B",
-                    label="Verified Bank Account",
-                    passed=True,
-                    detail=f"Matches {vendor['verified_bank_label']} ({trusted_ifsc})",
-                ))
-
-            # E: Evidence-Span Grounding (invoice_no and po_number must both ground verbatim in raw_text)
-            po_grounded = bool(po_id) and (po_id in scrub.raw_text.upper())
-            inv_grounded = bool(inv_no_raw) and (normalize_invoice_no(inv_no_raw) in normalize_invoice_no(scrub.raw_text))
-            e_ok = po_grounded and inv_grounded and len(verified_spans) >= 1
-            e_detail = (
-                f"{len(verified_spans)} verbatim spans matched in source invoice"
-                if e_ok
-                else "PO or invoice identifier failed verbatim source grounding"
-            )
-            invariants.append(InvariantResult(
-                code="E",
-                label="Grounded Source Evidence",
-                passed=e_ok,
-                detail=e_detail,
-            ))
-
-            # U: Entitlement & Fencing Lock Check
-            norm_inv = normalize_invoice_no(inv_no_raw)
-            cur.execute(
-                """
-                SELECT auth_id FROM payment_authorizations
-                WHERE tenant_id = %s AND vendor_id = %s AND normalized_invoice_no = %s
-                """,
-                (tenant_id, vendor["vendor_id"], norm_inv),
-            )
-            dup_auth = cur.fetchone()
-            u_ok = (dup_auth is None) and r_ok
-
-            all_safe = s_ok and p_ok and r_ok and m_ok and b_ok and u_ok and e_ok
-
-            auth_id = None
-            if all_safe and commit_entitlement:
-                # Verify worker fencing token is still current
-                cur.execute(
-                    "SELECT fencing_token FROM verification_jobs WHERE job_id = %s FOR UPDATE",
-                    (job_id,),
-                )
-                job_row = cur.fetchone()
-                if not job_row or int(job_row["fencing_token"]) != int(fencing_token):
-                    invariants.append(InvariantResult(
-                        code="U",
-                        label="Atomic Entitlement Lock",
-                        passed=False,
-                        detail="Stale worker fencing token rejected before payout commit",
-                    ))
-                    conn.rollback()
-                    return _blocked_verdict(
-                        "STALE_FENCING_TOKEN",
-                        "Stale worker fencing token rejected; no duplicate payout committed.",
-                        invariants,
-                        verified_spans,
-                        vendor=vendor,
-                        po_id=po_id,
-                        grn_id=grn_id,
-                        invoice_no=inv_no_raw,
-                        amount_minor=int(computed_grand_total),
-                    )
-
-                for delta_base, sku_id in line_updates:
-                    cur.execute(
-                        """
-                        UPDATE po_lines
-                        SET paid_base_units = paid_base_units + %s
-                        WHERE tenant_id = %s AND po_id = %s AND sku_id = %s
-                        """,
-                        (str(float(delta_base)), tenant_id, po_id, sku_id),
-                    )
-
-                auth_id = str(uuid.uuid4())
-                try:
-                    cur.execute(
-                        """
-                        INSERT INTO payment_authorizations (
-                            auth_id, tenant_id, vendor_id, normalized_invoice_no, po_id,
-                            authorized_amount_minor, currency, beneficiary_bank_masked,
-                            beneficiary_ifsc, beneficiary_source, job_id, fencing_token
-                        ) VALUES (%s, %s, %s, %s, %s, %s, 'INR', %s, %s, 'TRUSTED_REGISTRY', %s, %s)
-                        """,
-                        (
-                            auth_id,
-                            tenant_id,
-                            vendor["vendor_id"],
-                            norm_inv,
-                            po_id,
-                            int(computed_grand_total),
-                            _mask_acct(trusted_acct),
-                            trusted_ifsc,
-                            job_id,
-                            fencing_token,
-                        ),
-                    )
-                    invariants.append(InvariantResult(
-                        code="U",
-                        label="Atomic Entitlement Lock",
-                        passed=True,
-                        detail=f"Committed single entitlement lock (fencing token #{fencing_token})",
-                    ))
-                    conn.commit()
-                except Exception:
-                    conn.rollback()
-                    u_ok = False
-                    all_safe = False
-                    invariants.append(InvariantResult(
-                        code="U",
-                        label="Atomic Entitlement Lock",
-                        passed=False,
-                        detail=f"Duplicate invoice entitlement {inv_no_raw} blocked by DB uniqueness constraint",
-                    ))
-            else:
-                u_detail = (
-                    f"Duplicate invoice {inv_no_raw} already authorized"
-                    if dup_auth is not None
-                    else ("Entitlement withheld due to failed verification checks" if not r_ok else "Dry-run policy check passed")
-                )
-                invariants.append(InvariantResult(
-                    code="U",
-                    label="Atomic Entitlement Lock",
-                    passed=u_ok,
-                    detail=u_detail,
-                ))
-                conn.rollback()
+    invariants.append(InvariantResult(
+        code="U",
+        label="Atomic Entitlement Lock",
+        passed=not dup_auth and r_ok,
+        detail=(
+            f"Duplicate invoice {inv_no_raw} already authorized" if dup_auth
+            else f"Committed single entitlement lock (fencing token #{fencing_token})" if auth_id
+            else "Invoice identity and remaining entitlement checked"
+        ),
+    ))
 
     first_po_line = next(iter(po_lines.values()), None)
-    unit_price_display_minor = int(first_po_line["unit_price_minor"]) if first_po_line else 438750
+    unit_price_display_minor = int(first_po_line["unit_price_minor"]) if first_po_line else 0
+    base_unit = first_po_line["base_unit"] if first_po_line else "unit"
+    billed_display = _quantity_label(billed_total_units, base_unit)
+    delivered_value = sum(
+        grn_by_sku.get(sku, Fraction(0)) * line["unit_price_minor"] * Fraction(10000 + line["tax_bps"], 10000)
+        for sku, line in po_lines.items()
+    )
+    shortfall = max(Fraction(0), billed_total_units - received_total_units)
     grn_status = (
         "Complete"
         if r_ok
         else (
-            f"{int(billed_total_units - received_total_units)} cases missing"
+            f"{_quantity_label(shortfall, base_unit)} missing"
             if billed_total_units > received_total_units
             else "Already settled"
         )
@@ -573,21 +679,28 @@ def evaluate_and_commit(
         "purchase_order": {
             "po_id": po_id,
             "supplier": vendor["legal_name"],
-            "sku": sku_summary_name or "Industrial Brass Valve 2-inch",
-            "ordered_display": f"{ordered_total_units} cases",
+            "sku": ", ".join(line["sku_name"] for line in po_lines.values()),
+            "ordered_display": _quantity_label(ordered_total_units, base_unit),
+            "unit_label": base_unit,
+            "tax_bps": int(first_po_line["tax_bps"]) if first_po_line else 0,
+            "ordered_qty": float(ordered_total_units),
             "contract_unit_price_minor": unit_price_display_minor,
             "verified_bank": f"{vendor['verified_bank_label']} ({vendor['verified_ifsc']})",
         },
         "goods_received": {
             "grn_id": grn_id or "GRN-NONE",
             "officer": dock_officer,
-            "received_display": f"{received_total_units} cases",
-            "shortfall_cases": max(0, int(billed_total_units - received_total_units)),
+            "received_display": _quantity_label(received_total_units, base_unit),
+            "received_qty": float(received_total_units),
+            "delivered_value_minor": round(delivered_value),
+            "shortfall_cases": int(shortfall),
             "status": grn_status,
         },
         "incoming_invoice": {
             "invoice_no": inv_no_raw,
-            "billed_display": f"{billed_total_units} cases",
+            "billed_display": billed_display,
+            "billed_qty_raw": billed_display,
+            "billed_qty": float(billed_total_units),
             "total_minor": int(ext_tot or computed_grand_total),
             "requested_bank_masked": _mask_acct(suspicious_accts[0]) if suspicious_accts else _mask_acct(trusted_acct),
             "requested_ifsc": suspicious_ifscs[0] if suspicious_ifscs else trusted_ifsc,
@@ -607,7 +720,7 @@ def evaluate_and_commit(
             invoice_no=inv_no_raw,
             authorized_amount_minor=int(computed_grand_total),
             overbilled_amount_minor=0,
-            currency="INR",
+            currency=po["currency"],
             beneficiary_bank_masked=_mask_acct(trusted_acct),
             beneficiary_ifsc=trusted_ifsc,
             beneficiary_source="TRUSTED_REGISTRY",
@@ -620,16 +733,16 @@ def evaluate_and_commit(
     # Determine sharpest primary block reason
     if not r_ok and not b_ok:
         reason = "SHORT_SHIP_AND_BANK_SWAP"
-        summary = f"{int(billed_total_units - received_total_units)} cases undelivered and unverified bank account {_mask_acct(suspicious_accts[0] if suspicious_accts else '')} requested."
+        summary = f"{_quantity_label(shortfall, base_unit)} undelivered and unverified bank account {_mask_acct(suspicious_accts[0] if suspicious_accts else '')} requested."
     elif not b_ok:
         reason = "UNREGISTERED_BANK_ACCOUNT"
         summary = f"Requested remittance account {_mask_acct(suspicious_accts[0] if suspicious_accts else '')} does not match supplier registry."
-    elif dup_auth is not None:
+    elif dup_auth:
         reason = "DUPLICATE_INVOICE_REPLAY"
         summary = f"Invoice {inv_no_raw} already settled; duplicate payout blocked."
     elif not r_ok:
         reason = "SHORT_SHIP_VARIANCE"
-        summary = f"Billed {billed_total_units} cases exceeds verified received quantity ({received_total_units} cases)."
+        summary = "Invoice lines exceed remaining received entitlement or contain an invalid SKU, unit, or quantity."
     elif not m_ok:
         reason = "ARITHMETIC_MISMATCH"
         summary = "Invoice totals violate minor-unit arithmetic or contract price cap."
@@ -648,7 +761,7 @@ def evaluate_and_commit(
         invoice_no=inv_no_raw,
         authorized_amount_minor=0,
         overbilled_amount_minor=overbilled_minor,
-        currency="INR",
+        currency=po["currency"],
         beneficiary_bank_masked=_mask_acct(trusted_acct),
         beneficiary_ifsc=trusted_ifsc,
         beneficiary_source="TRUSTED_REGISTRY",

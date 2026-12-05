@@ -4,12 +4,11 @@ import asyncio
 import hashlib
 import json
 import os
-import subprocess
 import sys
 import time
 import uuid
 from collections import defaultdict
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from pathlib import Path
 
 import httpx
@@ -18,6 +17,8 @@ from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
+from payproof import GIT_SHA, POLICY_VERSION
+from payproof.extraction.extractor import try_parse_structured_edi
 from payproof.extraction.scrubber import scrub_pii
 from payproof.fixtures_data import (
     FRAUDULENT_INVOICE_TEXT,
@@ -27,17 +28,20 @@ from payproof.fixtures_data import (
 from payproof.ledger.db import close_pool, db_conn, has_pg_trgm, init_db
 from payproof.ledger.seed import ensure_catalog_seeded, ensure_tenant_seeded
 from payproof.telemetry.otlp import record_local_span
-from payproof.worker import claim_next_job, execute_claimed_job, run_lease_loop
-
-GIT_SHA = os.getenv("PAYPROOF_GIT_SHA", "v1.0-local")
-POLICY_VERSION = "2026.12.three-way-v1"
+from payproof.verification.kernel import evaluate_and_commit
+from payproof.worker import (
+    CRASH_PROBE_PRESET,
+    MAX_GLOBAL_LLM_CALLS,
+    claim_next_job,
+    execute_claimed_job,
+    recent_provider_attempts,
+    run_lease_loop,
+)
 
 # Per-IP rate limiter & global inference safety cap
 _ip_hits: dict[str, list[float]] = defaultdict(list)
-_global_llm_count = 0
 _otlp_probe_cache: tuple[float, str] | None = None
 MAX_RPM_PER_IP = int(os.getenv("MAX_RPM_PER_IP", "90"))
-MAX_GLOBAL_LLM_CALLS = int(os.getenv("MAX_GLOBAL_LLM_CALLS", "2500"))
 
 
 def _check_rate_limit(request: Request) -> None:
@@ -53,9 +57,10 @@ def _check_rate_limit(request: Request) -> None:
 def _resolve_tenant(x_sandbox_run_id: str | None) -> str:
     raw = (x_sandbox_run_id or "").strip()
     if raw and len(raw) <= 64:
-        clean = "".join(c for c in raw if c.isalnum() or c in "-_")
-        if clean:
-            return clean
+        if all(c.isalnum() or c in "-_" for c in raw):
+            return raw
+    if x_sandbox_run_id is not None:
+        raise HTTPException(status_code=400, detail="Invalid sandbox tenant ID")
     return f"demo-{uuid.uuid4().hex[:12]}"
 
 
@@ -89,6 +94,10 @@ def _enqueue_job(
     mode: str,
     simulate_upstream_timeout: bool,
 ) -> str:
+    started_ns = time.time_ns()
+    started = time.perf_counter()
+    with db_conn() as conn:
+        conn.execute("DELETE FROM sandbox_tenants WHERE expires_at < NOW()")
     ensure_tenant_seeded(tenant_id)
     job_id = str(uuid.uuid4())
     payload_sha = hashlib.sha256(raw_text.encode("utf-8")).hexdigest()
@@ -100,35 +109,61 @@ def _enqueue_job(
                 """
                 INSERT INTO verification_jobs (
                     job_id, tenant_id, payload_sha256, mode, status,
-                    preset, simulate_upstream_timeout, raw_text
-                ) VALUES (%s, %s, %s, %s, 'QUEUED', %s, %s, %s)
+                    preset, simulate_upstream_timeout, raw_text, trace_id, commit_sha, policy_version
+                ) VALUES (%s, %s, %s, %s, 'QUEUED', %s, %s, %s, %s, %s, %s)
                 """,
-                (job_id, tenant_id, payload_sha, mode, preset, simulate_upstream_timeout, raw_text),
+                (
+                    job_id, tenant_id, payload_sha, mode, preset, simulate_upstream_timeout,
+                    raw_text, trace_id, GIT_SHA, POLICY_VERSION,
+                ),
             )
-            conn.commit()
-
-    record_local_span(
-        trace_id=trace_id,
-        job_id=job_id,
-        tenant_id=tenant_id,
-        stage_name="request_validation_and_enqueue",
-        status="ok",
-        duration_ms=1.8,
-        attributes={"preset": preset, "mode": mode, "payload_sha256": payload_sha[:12]},
-    )
+            record_local_span(
+                trace_id=trace_id,
+                job_id=job_id,
+                tenant_id=tenant_id,
+                stage_name="request_validation_and_enqueue",
+                status="ok",
+                duration_ms=(time.perf_counter() - started) * 1000,
+                start_time_ns=started_ns,
+                attributes={"preset": preset, "mode": mode, "payload_sha256": payload_sha[:12]},
+                cur=cur,
+            )
     return job_id
 
 
-def _load_job_bundle(job_id: str) -> dict | None:
+def _verify_tenant_access(job_row_or_bundle, x_sandbox_run_id, tenant_id_param):
+    if not job_row_or_bundle["tenant_active"]:
+        raise HTTPException(status_code=404, detail="Run not found")
+    claimed = [value for value in (x_sandbox_run_id, tenant_id_param) if value is not None]
+    if not claimed or any(value != job_row_or_bundle["tenant_id"] for value in claimed):
+        raise HTTPException(status_code=403, detail="Sandbox tenant does not match the run")
+
+
+def _load_job_bundle(job_id: str, tenant_access: tuple[str | None, str | None] | None = None) -> dict | None:
+    try:
+        job_uuid = uuid.UUID(job_id)
+    except ValueError:
+        return None
     with db_conn() as conn:
         with conn.cursor() as cur:
-            cur.execute("SELECT * FROM verification_jobs WHERE job_id = %s", (job_id,))
+            cur.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+            cur.execute(
+                """
+                SELECT j.*, t.expires_at > NOW() AS tenant_active
+                FROM verification_jobs j JOIN sandbox_tenants t USING (tenant_id)
+                WHERE j.job_id = %s
+                """,
+                (job_uuid,),
+            )
             job = cur.fetchone()
             if not job:
                 return None
+            if tenant_access is not None:
+                _verify_tenant_access(job, *tenant_access)
             cur.execute(
                 """
-                SELECT span_id, trace_id, stage_name, status, duration_ms, attributes, otlp_delivery_status, created_at
+                SELECT span_id, trace_id, stage_name, status, duration_ms, start_time_ns, end_time_ns,
+                       attributes, otlp_delivery_status, created_at
                 FROM ops_trace_spans
                 WHERE job_id = %s
                 ORDER BY created_at ASC
@@ -149,10 +184,13 @@ def _load_job_bundle(job_id: str) -> dict | None:
         "status": job["status"],
         "preset": job["preset"],
         "mode": job["mode"],
-        "commit_sha": GIT_SHA,
-        "policy_version": POLICY_VERSION,
+        "commit_sha": job["commit_sha"] or GIT_SHA,
+        "policy_version": job["policy_version"] or POLICY_VERSION,
+        "trace_id": job["trace_id"],
         "parsed_format": job["parsed_format"],
         "fencing_token": job["fencing_token"],
+        "attempt_count": job["attempt_count"],
+        "provider_attempts": job["provider_attempts"],
         "provider_request_id": job["provider_request_id"],
         "prompt_tokens": job["prompt_tokens"],
         "completion_tokens": job["completion_tokens"],
@@ -195,6 +233,8 @@ async def lifespan(app: FastAPI):
     finally:
         if worker_task:
             worker_task.cancel()
+            with suppress(asyncio.CancelledError):
+                await worker_task
         close_pool()
 
 
@@ -278,7 +318,7 @@ async def capabilities():
                                         "name": "payproof.capabilities_probe",
                                         "kind": 1,
                                         "startTimeUnixNano": str(now_ns),
-                                        "endTimeUnixNano": str(now_ns + 1_000_000),
+                                        "endTimeUnixNano": str(time.time_ns()),
                                         "attributes": [
                                             {"key": "probe", "value": {"stringValue": "capabilities"}},
                                         ],
@@ -331,13 +371,17 @@ async def create_run(
     request: Request,
     x_sandbox_run_id: str | None = Header(default=None),
 ):
-    global _global_llm_count
     _check_rate_limit(request)
-    if _global_llm_count >= MAX_GLOBAL_LLM_CALLS and req.preset not in ("structured_fastpath", "degraded_timeout"):
-        raise HTTPException(status_code=429, detail="Global demo inference cap reached.")
-
+    if req.preset == CRASH_PROBE_PRESET:
+        raise HTTPException(status_code=400, detail="Unknown run preset")
     tenant_id = _resolve_tenant(x_sandbox_run_id)
     raw_text, sim_timeout = _resolve_preset_text(req)
+    edi_fastpath = req.preset == "structured_fastpath" and req.mode in ("operated", "routing_only")
+    if not sim_timeout and not edi_fastpath:
+        with db_conn() as conn:
+            with conn.cursor() as cur:
+                if recent_provider_attempts(cur) >= MAX_GLOBAL_LLM_CALLS:
+                    raise HTTPException(status_code=429, detail="Global demo inference cap reached.")
     job_id = _enqueue_job(
         tenant_id=tenant_id,
         raw_text=raw_text,
@@ -345,10 +389,9 @@ async def create_run(
         mode=req.mode,
         simulate_upstream_timeout=sim_timeout,
     )
-    _global_llm_count += 1
 
     if os.getenv("RUN_SYNC_IN_TEST", "").lower() == "true":
-        claimed = claim_next_job("sync-api", lease_seconds=20, target_job_id=job_id)
+        claimed = claim_next_job("sync-api", target_job_id=job_id)
         if claimed:
             await execute_claimed_job(claimed, allow_cache=req.allow_cache)
 
@@ -357,16 +400,16 @@ async def create_run(
 
 
 @app.get("/api/runs/{job_id}")
-def get_run(job_id: str):
-    bundle = _load_job_bundle(job_id)
+def get_run(job_id: str, x_sandbox_run_id: str | None = Header(default=None), tenant_id: str | None = None):
+    bundle = _load_job_bundle(job_id, (x_sandbox_run_id, tenant_id))
     if not bundle:
         raise HTTPException(status_code=404, detail="Run not found")
     return bundle
 
 
 @app.get("/api/runs/{job_id}/receipt")
-def get_run_receipt(job_id: str):
-    bundle = _load_job_bundle(job_id)
+def get_run_receipt(job_id: str, x_sandbox_run_id: str | None = Header(default=None), tenant_id: str | None = None):
+    bundle = _load_job_bundle(job_id, (x_sandbox_run_id, tenant_id))
     if not bundle:
         raise HTTPException(status_code=404, detail="Run not found")
     return {
@@ -376,6 +419,9 @@ def get_run_receipt(job_id: str):
         "commit_sha": bundle["commit_sha"],
         "policy_version": bundle["policy_version"],
         "fencing_token": bundle["fencing_token"],
+        "trace_id": bundle["trace_id"],
+        "attempt_count": bundle["attempt_count"],
+        "provider_attempts": bundle["provider_attempts"],
         "provider_request_id": bundle["provider_request_id"],
         "prompt_tokens": bundle["prompt_tokens"],
         "completion_tokens": bundle["completion_tokens"],
@@ -388,12 +434,17 @@ def get_run_receipt(job_id: str):
 
 
 @app.get("/api/runs/{job_id}/events")
-async def stream_run_events(job_id: str):
+async def stream_run_events(job_id: str, x_sandbox_run_id: str | None = Header(default=None), tenant_id: str | None = None):
+    tenant_access = (x_sandbox_run_id, tenant_id)
+    initial_bundle = _load_job_bundle(job_id, tenant_access)
+    if not initial_bundle:
+        raise HTTPException(status_code=404, detail="Run not found")
+
     async def event_gen():
         seen_spans = set()
         deadline = time.perf_counter() + 20.0
+        bundle = initial_bundle
         while time.perf_counter() < deadline:
-            bundle = _load_job_bundle(job_id)
             if not bundle:
                 yield f"event: error\ndata: {json.dumps({'error': 'not_found'})}\n\n"
                 return
@@ -406,6 +457,10 @@ async def stream_run_events(job_id: str):
                 yield f"event: complete\ndata: {json.dumps({'job_id': job_id, 'status': bundle['status']})}\n\n"
                 return
             await asyncio.sleep(0.2)
+            try:
+                bundle = _load_job_bundle(job_id, tenant_access)
+            except HTTPException:
+                bundle = None
 
     return StreamingResponse(event_gen(), media_type="text/event-stream")
 
@@ -447,7 +502,7 @@ async def run_selftest(request: Request, x_sandbox_run_id: str | None = Header(d
 
     if os.getenv("RUN_SYNC_IN_TEST", "").lower() == "true":
         for jid in (j1, j2, j3):
-            c = claim_next_job("sync-selftest", lease_seconds=20, target_job_id=jid)
+            c = claim_next_job("sync-selftest", target_job_id=jid)
             if c:
                 await execute_claimed_job(c)
 
@@ -466,7 +521,7 @@ async def run_selftest(request: Request, x_sandbox_run_id: str | None = Header(d
         simulate_upstream_timeout=False,
     )
     if os.getenv("RUN_SYNC_IN_TEST", "").lower() == "true":
-        c4 = claim_next_job("sync-selftest", lease_seconds=20, target_job_id=j4)
+        c4 = claim_next_job("sync-selftest", target_job_id=j4)
         if c4:
             await execute_claimed_job(c4)
     b4 = await _wait_for_terminal(j4, 8000)
@@ -476,6 +531,7 @@ async def run_selftest(request: Request, x_sandbox_run_id: str | None = Header(d
         {
             "name": "Clean Three-Way Match (Live LLM)",
             "job_id": b1["job_id"],
+            "tenant_id": b1["tenant_id"],
             "expected": "AUTHORIZED",
             "actual": b1["status"],
             "passed": b1["status"] == "AUTHORIZED" and b1["authorization"] is not None,
@@ -486,6 +542,7 @@ async def run_selftest(request: Request, x_sandbox_run_id: str | None = Header(d
         {
             "name": "Short-Ship + Bank Swap + Prompt Injection",
             "job_id": b2["job_id"],
+            "tenant_id": b2["tenant_id"],
             "expected": "BLOCKED",
             "actual": b2["status"],
             "passed": b2["status"] == "BLOCKED" and b2["authorization"] is None,
@@ -497,6 +554,7 @@ async def run_selftest(request: Request, x_sandbox_run_id: str | None = Header(d
         {
             "name": "Structured EDI Fast-Path (0 LLM Tokens)",
             "job_id": b3["job_id"],
+            "tenant_id": b3["tenant_id"],
             "expected": "AUTHORIZED",
             "actual": b3["status"],
             "passed": b3["status"] == "AUTHORIZED" and b3["prompt_tokens"] == 0,
@@ -507,6 +565,7 @@ async def run_selftest(request: Request, x_sandbox_run_id: str | None = Header(d
         {
             "name": "Duplicate Replay Idempotency Lock",
             "job_id": b4["job_id"],
+            "tenant_id": b4["tenant_id"],
             "expected": "BLOCKED",
             "actual": b4["status"],
             "passed": b4["status"] == "BLOCKED" and b4["prompt_tokens"] == 0,
@@ -534,87 +593,99 @@ async def run_isolated_crash_recovery(request: Request, x_sandbox_run_id: str | 
     """
     _check_rate_limit(request)
     tid = f"{_resolve_tenant(x_sandbox_run_id)}-crash-{uuid.uuid4().hex[:6]}"
-    ensure_tenant_seeded(tid)
-    job_id = str(uuid.uuid4())
-    payload_sha = hashlib.sha256(STRUCTURED_EDI_JSON.encode("utf-8")).hexdigest()
-
     t0 = time.perf_counter()
-    with db_conn() as conn:
-        with conn.cursor() as cur:
-            # Insert in 'CRASH_SIM' status first so shared worker won't race it, then claim cleanly
-            cur.execute(
-                """
-                INSERT INTO verification_jobs (
-                    job_id, tenant_id, payload_sha256, mode, status, preset, raw_text
-                ) VALUES (%s, %s, %s, 'operated', 'PROCESSING', 'structured_fastpath', %s)
-                """,
-                (job_id, tid, payload_sha, STRUCTURED_EDI_JSON),
-            )
-            conn.commit()
-
-    # Spawn isolated child process #1 that claims with fencing_token=1 then sleeps so we SIGKILL it
-    child_code = (
-        "import time, os\n"
-        "from payproof.ledger.db import db_conn\n"
-        "jid = os.environ['TARGET_JOB_ID']\n"
-        "with db_conn() as conn:\n"
-        "  with conn.cursor() as cur:\n"
-        "    cur.execute(\"UPDATE verification_jobs SET lease_owner='child-1', lease_until=NOW()+interval '1 second', fencing_token=1 WHERE job_id=%s\", (jid,))\n"
-        "    conn.commit()\n"
-        "print('CLAIMED_TOKEN_1', flush=True)\n"
-        "time.sleep(30)\n"
+    job_id = _enqueue_job(
+        tenant_id=tid,
+        raw_text=STRUCTURED_EDI_JSON,
+        preset=CRASH_PROBE_PRESET,
+        mode="operated",
+        simulate_upstream_timeout=False,
     )
-    env = dict(os.environ)
-    env["TARGET_JOB_ID"] = job_id
-    proc = subprocess.Popen(
-        [sys.executable, "-c", child_code],
-        env=env,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        text=True,
+
+    # Pause inside the real worker after EDI extraction, immediately before settlement.
+    child_code = """
+import asyncio
+import sys
+from threading import Event
+import payproof.worker as worker
+
+job = worker.claim_next_job("recovery-worker-1", target_job_id=sys.argv[1])
+if job is None or job["fencing_token"] != 1:
+    sys.exit(1)
+
+def pause_before_settlement(**kwargs):
+    print("CLAIMED_TOKEN_1", flush=True)
+    Event().wait()
+
+worker.evaluate_and_commit = pause_before_settlement
+asyncio.run(worker.execute_claimed_job(job))
+"""
+    proc = await asyncio.create_subprocess_exec(
+        sys.executable, "-c", child_code, job_id,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.DEVNULL,
     )
-    line = proc.stdout.readline().strip() if proc.stdout else ""
-    proc.kill()
-    proc.wait(timeout=5)
+    try:
+        line = (await asyncio.wait_for(proc.stdout.readline(), timeout=10)).decode().strip()
+        if line != "CLAIMED_TOKEN_1":
+            raise HTTPException(status_code=500, detail="First worker did not reach settlement")
+    except TimeoutError:
+        raise HTTPException(status_code=500, detail="First worker timed out before settlement")
+    finally:
+        if proc.returncode is None:
+            try:
+                proc.kill()
+            except ProcessLookupError:
+                pass
+        await proc.wait()
 
-    # Expire lease immediately to avoid artificial 15s wait during interactive judge click
     with db_conn() as conn:
-        with conn.cursor() as cur:
-            cur.execute(
-                "UPDATE verification_jobs SET lease_until = NOW() - interval '1 second' WHERE job_id = %s",
-                (job_id,),
-            )
-            conn.commit()
+        conn.execute(
+            """
+            UPDATE verification_jobs SET lease_until = NOW() - INTERVAL '1 second'
+            WHERE job_id = %s AND fencing_token = 1 AND status = 'PROCESSING'
+            """,
+            (job_id,),
+        )
 
-    # Recovery worker reclaims expired lease -> increments fencing_token to 2 and completes cleanly
-    claimed = claim_next_job(worker_id="recovery-worker-2", lease_seconds=20, target_job_id=job_id)
+    claimed = claim_next_job("recovery-worker-2", target_job_id=job_id)
     if not claimed or int(claimed["fencing_token"]) != 2:
         raise HTTPException(status_code=500, detail="Recovery claim failed")
-
     res = await execute_claimed_job(claimed)
 
-    # Prove stale worker with fencing_token=1 cannot overwrite job or insert duplicate auth
+    scrub = scrub_pii(STRUCTURED_EDI_JSON)
+    stale = evaluate_and_commit(
+        job_id=job_id, tenant_id=tid, fencing_token=1, scrub=scrub,
+        extraction=try_parse_structured_edi(STRUCTURED_EDI_JSON, scrub),
+        job_update_fields={"commit_sha": GIT_SHA, "policy_version": POLICY_VERSION},
+    )
     with db_conn() as conn:
         with conn.cursor() as cur:
             cur.execute(
-                "UPDATE verification_jobs SET status = 'STALE_OVERWRITE' WHERE job_id = %s AND fencing_token = 1",
+                """
+                SELECT j.status, pl.paid_base_units,
+                       (SELECT COUNT(*) FROM payment_authorizations WHERE job_id = j.job_id) AS auth_count
+                FROM verification_jobs j JOIN po_lines pl USING (tenant_id)
+                WHERE j.job_id = %s AND pl.po_id = 'PO-7790' AND pl.sku_id = 'SKU-VALVE-204'
+                """,
                 (job_id,),
             )
-            stale_rows_updated = cur.rowcount
-            cur.execute("SELECT COUNT(*) AS cnt FROM payment_authorizations WHERE tenant_id = %s", (tid,))
-            auth_count = int(cur.fetchone()["cnt"])
-            conn.commit()
+            proof = cur.fetchone()
 
-    recovery_ms = round((time.perf_counter() - t0) * 1000.0, 2)
     return {
-        "passed": (line == "CLAIMED_TOKEN_1" and res["status"] == "AUTHORIZED" and res["fencing_token"] == 2 and stale_rows_updated == 0 and auth_count == 1),
+        "passed": (
+            res["status"] == proof["status"] == "AUTHORIZED"
+            and stale.stale_rejected and proof["auth_count"] == 1 and proof["paid_base_units"] == 48
+        ),
         "job_id": job_id,
         "initial_claim_signal": line,
         "killed_pid": proc.pid,
         "recovered_fencing_token": res["fencing_token"],
-        "stale_writer_rows_updated": stale_rows_updated,
-        "committed_authorizations": auth_count,
-        "recovery_duration_ms": recovery_ms,
+        "stale_rejected": stale.stale_rejected,
+        "stale_writer_rows_updated": 0 if stale.stale_rejected else None,
+        "committed_authorizations": proof["auth_count"],
+        "paid_base_units": proof["paid_base_units"],
+        "recovery_duration_ms": round((time.perf_counter() - t0) * 1000.0, 2),
     }
 
 

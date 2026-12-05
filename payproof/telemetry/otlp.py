@@ -37,40 +37,45 @@ def record_local_span(
     duration_ms: float,
     attributes: dict | None = None,
     otlp_delivery_status: str = "recorded_local",
+    start_time_ns: int | None = None,
+    end_time_ns: int | None = None,
+    cur=None,
 ) -> dict:
-    span_id = str(uuid.uuid4())
-    clean_attrs = sanitize_value(attributes or {})
-    with db_conn() as conn:
-        with conn.cursor() as cur:
-            cur.execute(
-                """
-                INSERT INTO ops_trace_spans (
-                    span_id, trace_id, job_id, tenant_id, stage_name,
-                    status, duration_ms, attributes, otlp_delivery_status
-                ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
-                """,
-                (
-                    span_id,
-                    trace_id,
-                    job_id,
-                    tenant_id,
-                    stage_name,
-                    status,
-                    round(float(duration_ms), 3),
-                    Jsonb(clean_attrs),
-                    otlp_delivery_status,
-                ),
-            )
-            conn.commit()
-    return {
-        "span_id": span_id,
+    duration_ms = max(0.0, float(duration_ms))
+    if end_time_ns is None:
+        end_time_ns = time.time_ns()
+    if start_time_ns is None:
+        start_time_ns = end_time_ns - int(duration_ms * 1_000_000)
+    span = {
+        "span_id": str(uuid.uuid4()),
         "trace_id": trace_id,
+        "job_id": job_id,
+        "tenant_id": tenant_id,
         "stage_name": stage_name,
         "status": status,
-        "duration_ms": round(float(duration_ms), 3),
-        "attributes": clean_attrs,
+        "duration_ms": round(duration_ms, 3),
+        "start_time_ns": start_time_ns,
+        "end_time_ns": end_time_ns,
+        "attributes": sanitize_value(attributes or {}),
         "otlp_delivery_status": otlp_delivery_status,
     }
+    params = {**span, "attributes": Jsonb(span["attributes"])}
+    sql = """
+        INSERT INTO ops_trace_spans (
+            span_id, trace_id, job_id, tenant_id, stage_name, status,
+            duration_ms, start_time_ns, end_time_ns, attributes, otlp_delivery_status
+        ) VALUES (
+            %(span_id)s, %(trace_id)s, %(job_id)s, %(tenant_id)s, %(stage_name)s, %(status)s,
+            %(duration_ms)s, %(start_time_ns)s, %(end_time_ns)s, %(attributes)s, %(otlp_delivery_status)s
+        )
+    """
+    if cur is None:
+        with db_conn() as conn:
+            with conn.cursor() as span_cur:
+                span_cur.execute(sql, params)
+    else:
+        cur.execute(sql, params)
+    return span
 
 
 async def export_otlp_trace(trace_id: str, job_id: str, spans: list[dict]) -> str:
@@ -79,18 +84,15 @@ async def export_otlp_trace(trace_id: str, job_id: str, spans: list[dict]) -> st
     if not endpoint or os.getenv("DISABLE_REMOTE_OTLP", "").lower() == "true":
         return "local_only"
 
-    now_ns = time.time_ns()
     otlp_spans = []
-    for idx, sp in enumerate(spans):
-        dur_ns = int(max(1.0, float(sp["duration_ms"])) * 1_000_000)
-        start_ns = now_ns + (idx * 1_000_000)
+    for sp in spans:
         otlp_spans.append({
             "traceId": trace_id.replace("-", "")[:32].ljust(32, "0"),
-            "spanId": sp["span_id"].replace("-", "")[:16].ljust(16, "0"),
+            "spanId": str(sp["span_id"]).replace("-", "")[:16].ljust(16, "0"),
             "name": f"payproof.{sp['stage_name']}",
             "kind": 1,
-            "startTimeUnixNano": str(start_ns),
-            "endTimeUnixNano": str(start_ns + dur_ns),
+            "startTimeUnixNano": str(sp["start_time_ns"]),
+            "endTimeUnixNano": str(sp["end_time_ns"]),
             "attributes": [
                 {"key": str(k), "value": {"stringValue": str(v)}}
                 for k, v in (sp.get("attributes") or {}).items()
@@ -126,8 +128,8 @@ async def export_otlp_trace(trace_id: str, job_id: str, spans: list[dict]) -> st
     with db_conn() as conn:
         with conn.cursor() as cur:
             cur.execute(
-                "UPDATE ops_trace_spans SET otlp_delivery_status = %s WHERE job_id = %s",
-                (status_str, job_id),
+                "UPDATE ops_trace_spans SET otlp_delivery_status = %s WHERE span_id = ANY(%s::uuid[])",
+                (status_str, [str(span["span_id"]) for span in spans]),
             )
             conn.commit()
     return status_str
