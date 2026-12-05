@@ -6,12 +6,12 @@ from dataclasses import dataclass, field
 
 
 _IFSC_RE = re.compile(r"\b([A-Z]{4}0[A-Z0-9]{6})\b", re.I)
-_IFSC_SEP_RE = re.compile(r"\b([A-Z](?:[\s-]?[A-Z]){3}[\s-]?0(?:[\s-]?[A-Z0-9]){6})\b", re.I)
+_IFSC_SEP_RE = re.compile(r"(?<![A-Za-z0-9-])([A-Z](?:[ \t-]?[A-Z]){3}[ \t-]?0(?:[ \t-]?[A-Z0-9]){6})(?![A-Za-z0-9-])", re.I)
 _IBAN_RE = re.compile(r"\b([A-Z]{2}\d{2}[A-Z0-9]{10,26})\b", re.I)
-_IBAN_SEP_RE = re.compile(r"\b([A-Z](?:[\s-]?[A-Z])(?:[\s-]?\d){2}(?:[\s-]?[A-Z0-9]){10,30})\b", re.I)
+_IBAN_SEP_RE = re.compile(r"(?<![A-Za-z0-9-])([A-Z](?:[ \t-]?[A-Z])(?:[ \t-]?\d){2}(?:[ \t-]?[A-Z0-9]){10,30})(?![A-Za-z0-9-])", re.I)
 _UUID_RE = re.compile(r"\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b", re.I)
 _ACCT_RE = re.compile(r"\b(\d{9,18})\b")
-_ACCT_SEP_RE = re.compile(r"\b(\d{2,6}(?:[\s-]\d{2,6}){1,5})\b")
+_ACCT_SEP_RE = re.compile(r"(?<![A-Za-z0-9-])(\d{2,6}(?:[ \t-]\d{2,6}){1,5})(?![A-Za-z0-9-])")
 _NON_BANK_ID_PREFIX_RE = re.compile(
     r"(?:invoice|inv|po|purchase\s+order|grn|order|ref(?:erence)?|challan|waybill|tel|phone|mobile|mob|call|contact|fax|gstin|pan)\s*"
     r"(?:no\.?|number|id|#)?\s*[:#\-]?\s*(?:\+\d{1,3}[-\s]?)?$",

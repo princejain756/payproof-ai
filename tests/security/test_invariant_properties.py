@@ -1119,10 +1119,14 @@ async def test_r17_e2e_canonical_po_unlabeled_bank_and_buyer_bypass(monkeypatch)
         with db_conn() as conn:
             conn.execute("DELETE FROM sandbox_tenants WHERE tenant_id = %s", (tid_po,))
 
-    # ReDoS guard: long non-matching IBAN-like prefix runs in bounded linear time
+    # ReDoS guard + cross-line / mid-hyphen doc-ID false-positive guards
     t0 = time.perf_counter()
     scrub_pii("AB12" + "A" * 200 + "_")
     assert (time.perf_counter() - t0) < 0.5
+    assert scrub_pii("INV-ADV-SUF-c05754\nPO-7792").detected_ifscs == []
+    assert scrub_pii("INV-ADV-SUF-c05754 PO-7792").detected_ifscs == []
+    assert scrub_pii("DE\n89\n3704\n0044\n0532\n0130\n00").detected_accounts == []
+    assert scrub_pii("Acct\n4092\n8173\n4201").detected_accounts == []
 
     # R16-P1-02: Unlabeled split IFSC ('IC-IC0009182', 'IC IC 0 009182') and split-country IBAN ('DE 89 3704 0044 0532 0130 00')
     # masked BEFORE LLM HTTP payload, blocked in evaluate_and_commit, and redacted in OTLP (while trace UUIDs stay intact)
