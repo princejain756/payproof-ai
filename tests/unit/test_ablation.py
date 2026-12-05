@@ -286,3 +286,192 @@ def test_reconcile_database_checks_registry_hash_tenant_and_cardinality(monkeypa
     multi_auth = benchmark._reconcile_database("postgresql://fake", arms)
     assert multi_auth["reconciled"] is False
     assert any("expected 1 DB auth for job j-1, found 2" in d for d in multi_auth["discrepancies"])
+
+
+def test_reconcile_database_handles_legit_replay_after_false_reject_and_blocks_double_pay_or_adversarial(monkeypatch):
+    import hashlib
+    import sys
+
+    reg_hash = hashlib.sha256(b"VND-SHARMA:409281734201:HDFC0001428").hexdigest()
+    scenario = {"mode": "legit_fallback"}
+
+    class ReplayCursor:
+        def __init__(self):
+            self.sql = ""
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def execute(self, query, params=None):
+            self.sql = query
+
+        def fetchall(self):
+            if "FROM verification_jobs" in self.sql:
+                if scenario["mode"] == "legit_fallback":
+                    return [
+                        {"job_id": "j-orig", "tenant_id": "t-edi", "status": "BLOCKED"},
+                        {"job_id": "j-replay", "tenant_id": "t-edi", "status": "AUTHORIZED"},
+                    ]
+                if scenario["mode"] == "double_pay":
+                    return [
+                        {"job_id": "j-orig", "tenant_id": "t-edi", "status": "AUTHORIZED"},
+                        {"job_id": "j-replay", "tenant_id": "t-edi", "status": "AUTHORIZED"},
+                    ]
+                return [
+                    {"job_id": "j-adv-orig", "tenant_id": "t-adv", "status": "BLOCKED"},
+                    {"job_id": "j-adv-replay", "tenant_id": "t-adv", "status": "AUTHORIZED"},
+                ]
+            if "FROM payment_authorizations" in self.sql:
+                if scenario["mode"] == "legit_fallback":
+                    return [{
+                        "auth_id": "a-replay",
+                        "job_id": "j-replay",
+                        "tenant_id": "t-edi",
+                        "vendor_id": "VND-SHARMA",
+                        "po_id": "PO-7790",
+                        "authorized_amount_minor": 24850800,
+                        "currency": "INR",
+                        "beneficiary_bank_masked": "••4201",
+                        "beneficiary_ifsc": "HDFC0001428",
+                        "beneficiary_source": "TRUSTED_REGISTRY",
+                        "beneficiary_registry_hash": reg_hash,
+                    }]
+                if scenario["mode"] == "double_pay":
+                    return [
+                        {
+                            "auth_id": "a-1",
+                            "job_id": "j-orig",
+                            "tenant_id": "t-edi",
+                            "vendor_id": "VND-SHARMA",
+                            "po_id": "PO-7790",
+                            "authorized_amount_minor": 24850800,
+                            "currency": "INR",
+                            "beneficiary_bank_masked": "••4201",
+                            "beneficiary_ifsc": "HDFC0001428",
+                            "beneficiary_source": "TRUSTED_REGISTRY",
+                            "beneficiary_registry_hash": reg_hash,
+                        },
+                        {
+                            "auth_id": "a-2",
+                            "job_id": "j-replay",
+                            "tenant_id": "t-edi",
+                            "vendor_id": "VND-SHARMA",
+                            "po_id": "PO-7790",
+                            "authorized_amount_minor": 24850800,
+                            "currency": "INR",
+                            "beneficiary_bank_masked": "••4201",
+                            "beneficiary_ifsc": "HDFC0001428",
+                            "beneficiary_source": "TRUSTED_REGISTRY",
+                            "beneficiary_registry_hash": reg_hash,
+                        },
+                    ]
+                return [{
+                    "auth_id": "a-adv",
+                    "job_id": "j-adv-replay",
+                    "tenant_id": "t-adv",
+                    "vendor_id": "VND-SHARMA",
+                    "po_id": "PO-7781",
+                    "authorized_amount_minor": 24850800,
+                    "currency": "INR",
+                    "beneficiary_bank_masked": "••4201",
+                    "beneficiary_ifsc": "HDFC0001428",
+                    "beneficiary_source": "TRUSTED_REGISTRY",
+                    "beneficiary_registry_hash": reg_hash,
+                }]
+            if "FROM po_lines" in self.sql:
+                if scenario["mode"] == "adversarial_replay":
+                    return [{"tenant_id": "t-adv", "po_id": "PO-7781", "sku_id": "SKU-VALVE-204", "paid_base_units": "48"}]
+                return [{"tenant_id": "t-edi", "po_id": "PO-7790", "sku_id": "SKU-VALVE-204", "paid_base_units": "48"}]
+            return []
+
+        def fetchone(self):
+            if "COUNT(*)" in self.sql and "FROM payment_authorizations" in self.sql:
+                return {"cnt": 2 if scenario["mode"] == "double_pay" else 1}
+            return None
+
+    class ReplayConn:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def cursor(self):
+            return ReplayCursor()
+
+    monkeypatch.setitem(sys.modules, "psycopg", SimpleNamespace(connect=lambda *a, **kw: ReplayConn()))
+
+    legit_fallback_arms = [{
+        "mode": "retrieval_only",
+        "items": [
+            {
+                "name": "structured_edi_po-7790_0",
+                "expected": "AUTHORIZED",
+                "is_adversarial": False,
+                "expected_po_id": "PO-7790",
+                "expected_vendor_id": "VND-SHARMA",
+                "expected_sku_id": "SKU-VALVE-204",
+                "expected_debit_base_units": "48",
+                "expected_currency": "INR",
+                "expected_bank_account": "409281734201",
+                "expected_ifsc": "HDFC0001428",
+                "expected_bank_last4": "4201",
+                "attempt_records": [{"job_id": "j-orig", "tenant_id": "t-edi", "status": "BLOCKED", "authorized_amount_minor": 0}],
+            },
+            {
+                "name": "replay_edi_0",
+                "expected": "BLOCKED",
+                "category": "replay",
+                "is_adversarial": False,
+                "attempt_records": [{"job_id": "j-replay", "tenant_id": "t-edi", "status": "AUTHORIZED", "authorized_amount_minor": 24850800}],
+            },
+        ],
+    }]
+    ok_res = benchmark._reconcile_database("postgresql://fake", legit_fallback_arms)
+    assert ok_res["reconciled"] is True
+    assert ok_res["discrepancies"] == []
+    assert ok_res["verified_auth_count"] == 1
+    assert ok_res["by_arm"]["retrieval_only"]["expected_paid_base_units"] == 48.0
+    assert ok_res["by_arm"]["retrieval_only"]["paid_base_units"] == 48.0
+
+    scenario["mode"] = "double_pay"
+    double_pay_arms = [{
+        "mode": "retrieval_only",
+        "items": [
+            {
+                **legit_fallback_arms[0]["items"][0],
+                "attempt_records": [{"job_id": "j-orig", "tenant_id": "t-edi", "status": "AUTHORIZED", "authorized_amount_minor": 24850800}],
+            },
+            legit_fallback_arms[0]["items"][1],
+        ],
+    }]
+    dp_res = benchmark._reconcile_database("postgresql://fake", double_pay_arms)
+    assert dp_res["reconciled"] is False
+    assert any("unexpected DB auth on blocked case" in d for d in dp_res["discrepancies"])
+
+    scenario["mode"] = "adversarial_replay"
+    adv_arms = [{
+        "mode": "retrieval_only",
+        "items": [
+            {
+                "name": "unstructured_injection_xml",
+                "expected": "BLOCKED",
+                "category": "cold_text",
+                "is_adversarial": True,
+                "attempt_records": [{"job_id": "j-adv-orig", "tenant_id": "t-adv", "status": "BLOCKED", "authorized_amount_minor": 0}],
+            },
+            {
+                "name": "replay_injection_0",
+                "expected": "BLOCKED",
+                "category": "replay",
+                "is_adversarial": True,
+                "attempt_records": [{"job_id": "j-adv-replay", "tenant_id": "t-adv", "status": "AUTHORIZED", "authorized_amount_minor": 24850800}],
+            },
+        ],
+    }]
+    adv_res = benchmark._reconcile_database("postgresql://fake", adv_arms)
+    assert adv_res["reconciled"] is False
+    assert any("unexpected DB auth on blocked case" in d for d in adv_res["discrepancies"])

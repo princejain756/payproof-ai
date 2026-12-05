@@ -760,16 +760,18 @@ def _reconcile_database(database_url: str, arms: list[dict], workload: list[dict
                 arm_auth_minor = 0
                 expected_debits: dict[tuple[str, str, str], Decimal] = {}
                 authorized_tenants: set[str] = set()
+                orig_spec_by_tenant: dict[str, dict] = {}
+                for row in arm["items"]:
+                    row_spec = workload_by_name.get(row["name"], row)
+                    if row.get("expected") == "AUTHORIZED" and not row_spec.get("is_adversarial", False):
+                        for rec in row["attempt_records"]:
+                            tid = rec.get("tenant_id")
+                            if tid and tid not in orig_spec_by_tenant:
+                                orig_spec_by_tenant[tid] = row_spec
+                auth_count_by_tenant: dict[str, int] = {}
+
                 for row in arm["items"]:
                     spec = workload_by_name.get(row["name"], row)
-                    exp_po = spec.get("expected_po_id")
-                    exp_vid = spec.get("expected_vendor_id")
-                    exp_sku = spec.get("expected_sku_id")
-                    exp_debit = Decimal(str(spec.get("expected_debit_base_units") or "0"))
-                    exp_currency = spec.get("expected_currency", "INR")
-                    exp_acct = spec.get("expected_bank_account")
-                    exp_ifsc = spec.get("expected_ifsc")
-                    exp_last4 = spec.get("expected_bank_last4")
 
                     for rec in row["attempt_records"]:
                         jid = rec.get("job_id")
@@ -779,14 +781,32 @@ def _reconcile_database(database_url: str, arms: list[dict], workload: list[dict
                             discrepancies.append(
                                 f"{mode}/{row['name']}: status api={rec.get('status')} db={db_jobs.get(jid)}"
                             )
-                        if rec.get("tenant_id") and db_job_tenants.get(jid) != rec.get("tenant_id"):
+                        tid = rec.get("tenant_id")
+                        if tid and db_job_tenants.get(jid) != tid:
                             discrepancies.append(
-                                f"{mode}/{row['name']}: job tenant mismatch api={rec.get('tenant_id')} db={db_job_tenants.get(jid)}"
+                                f"{mode}/{row['name']}: job tenant mismatch api={tid} db={db_job_tenants.get(jid)}"
                             )
                         db_a = db_auth_by_job.get(jid)
-                        if row["expected"] == "BLOCKED" and db_a is not None:
+                        is_legit_replay_fallback = (
+                            row["expected"] == "BLOCKED"
+                            and spec.get("category") == "replay"
+                            and spec.get("is_adversarial") is False
+                            and bool(tid)
+                            and tid in orig_spec_by_tenant
+                            and auth_count_by_tenant.get(tid, 0) == 0
+                        )
+                        if row["expected"] == "BLOCKED" and db_a is not None and not is_legit_replay_fallback:
                             discrepancies.append(f"{mode}/{row['name']}: unexpected DB auth on blocked case")
                         if rec.get("status") == "AUTHORIZED":
+                            eff_spec = orig_spec_by_tenant[tid] if is_legit_replay_fallback else spec
+                            exp_po = eff_spec.get("expected_po_id")
+                            exp_vid = eff_spec.get("expected_vendor_id")
+                            exp_sku = eff_spec.get("expected_sku_id")
+                            exp_debit = Decimal(str(eff_spec.get("expected_debit_base_units") or "0"))
+                            exp_currency = eff_spec.get("expected_currency", "INR")
+                            exp_acct = eff_spec.get("expected_bank_account")
+                            exp_ifsc = eff_spec.get("expected_ifsc")
+                            exp_last4 = eff_spec.get("expected_bank_last4")
                             if db_a is None or int(db_a["authorized_amount_minor"]) != int(rec.get("authorized_amount_minor") or 0):
                                 discrepancies.append(f"{mode}/{row['name']}: missing or mismatched DB auth amount")
                             else:
@@ -803,7 +823,7 @@ def _reconcile_database(database_url: str, arms: list[dict], workload: list[dict
                                     or len(reg_hash) != 64
                                     or (exp_hash and reg_hash != exp_hash)
                                     or (exp_vid and db_a.get("vendor_id") != exp_vid)
-                                    or (rec.get("tenant_id") and db_a.get("tenant_id") != rec.get("tenant_id"))
+                                    or (tid and db_a.get("tenant_id") != tid)
                                     or (exp_currency and db_a.get("currency") != exp_currency)
                                     or (exp_ifsc and db_a.get("beneficiary_ifsc") != exp_ifsc)
                                     or (exp_last4 and not str(db_a.get("beneficiary_bank_masked") or "").endswith(exp_last4))
@@ -813,6 +833,8 @@ def _reconcile_database(database_url: str, arms: list[dict], workload: list[dict
                                     discrepancies.append(
                                         f"{mode}/{row['name']}: beneficiary/currency/po mismatch in DB authorization"
                                     )
+                                auth_key = db_a["tenant_id"]
+                                auth_count_by_tenant[auth_key] = auth_count_by_tenant.get(auth_key, 0) + 1
                                 if exp_po and exp_sku and exp_debit > 0:
                                     k = (db_a["tenant_id"], exp_po, exp_sku)
                                     expected_debits[k] = expected_debits.get(k, Decimal("0")) + exp_debit
