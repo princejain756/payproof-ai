@@ -102,6 +102,42 @@ def init_db() -> bool:
             """)
             conn.commit()
             try:
+                api_pw = os.getenv("API_DB_PASSWORD", "payproof_api_local")
+                cur.execute("SELECT set_config('payproof.api_pw', %s, true)", (api_pw,))
+                cur.execute("""
+                    DO $$
+                    DECLARE
+                        pw TEXT := current_setting('payproof.api_pw', true);
+                        sch TEXT := current_schema();
+                    BEGIN
+                        IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'payproof_api') THEN
+                            EXECUTE format('CREATE ROLE payproof_api LOGIN PASSWORD %L', pw);
+                        ELSE
+                            EXECUTE format('ALTER ROLE payproof_api WITH LOGIN PASSWORD %L', pw);
+                        END IF;
+                        EXECUTE format('GRANT USAGE ON SCHEMA %I TO payproof_api', sch);
+                        EXECUTE format('GRANT SELECT ON ALL TABLES IN SCHEMA %I TO payproof_api', sch);
+                        EXECUTE format(
+                            'GRANT INSERT ON %I.sandbox_tenants, %I.vendors, %I.purchase_orders, %I.po_lines, %I.goods_receipts, %I.grn_lines, %I.verification_jobs, %I.ops_trace_spans TO payproof_api',
+                            sch, sch, sch, sch, sch, sch, sch, sch
+                        );
+                        EXECUTE format('REVOKE INSERT, UPDATE, DELETE ON %I.payment_authorizations FROM payproof_api', sch);
+                        EXECUTE format(
+                            'REVOKE UPDATE, DELETE ON %I.po_lines, %I.verification_jobs, %I.worker_heartbeats, %I.provider_usage_ledger, %I.sandbox_tenants, %I.vendors, %I.catalog_skus, %I.purchase_orders, %I.goods_receipts, %I.grn_lines FROM payproof_api',
+                            sch, sch, sch, sch, sch, sch, sch, sch, sch, sch
+                        );
+                        EXECUTE format(
+                            'REVOKE INSERT ON %I.catalog_skus, %I.worker_heartbeats, %I.provider_usage_ledger FROM payproof_api',
+                            sch, sch, sch
+                        );
+                    EXCEPTION WHEN insufficient_privilege THEN
+                        NULL;
+                    END $$;
+                """)
+                conn.commit()
+            except Exception:
+                conn.rollback()
+            try:
                 cur.execute("CREATE EXTENSION IF NOT EXISTS pg_trgm")
                 cur.execute("CREATE INDEX IF NOT EXISTS idx_catalog_skus_name_trgm ON catalog_skus USING gin (name gin_trgm_ops)")
                 cur.execute("CREATE INDEX IF NOT EXISTS idx_catalog_skus_search_trgm ON catalog_skus USING gin (search_text gin_trgm_ops)")

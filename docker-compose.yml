@@ -23,15 +23,20 @@ services:
     ports:
       - "127.0.0.1:8086:8000"
     environment:
-      DATABASE_URL: ${DATABASE_URL}
+      DATABASE_URL: ${API_DATABASE_URL:-postgresql://payproof_api:${API_DB_PASSWORD:-payproof_api_local}@postgres:5432/${POSTGRES_DB:-payproof}}
+      API_DB_PASSWORD: ${API_DB_PASSWORD:-payproof_api_local}
+      SKIP_DB_INIT: "true"
       OPENAI_BASE_URL: ${OPENAI_BASE_URL:-https://api.groq.com/openai/v1}
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
       OPENAI_MODEL: ${OPENAI_MODEL:-openai/gpt-oss-20b}
       INFRIQA_OTLP_ENDPOINT: ${INFRIQA_OTLP_ENDPOINT:-https://infriqa.ai/api/agent-ops/traces/ingest/otel-json}
       WORKER_MODE: ${WORKER_MODE:-split}
       WORKER_HEALTH_URL: http://verify-worker:8001/healthz
+      WORKER_INTERNAL_URL: http://verify-worker:8001
     depends_on:
       postgres:
+        condition: service_healthy
+      verify-worker:
         condition: service_healthy
     healthcheck:
       test: ["CMD-SHELL", "python -c \"import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health/live', timeout=3)\""]
@@ -50,6 +55,7 @@ services:
       - "8001"
     environment:
       DATABASE_URL: ${DATABASE_URL}
+      API_DB_PASSWORD: ${API_DB_PASSWORD:-payproof_api_local}
       OPENAI_BASE_URL: ${OPENAI_BASE_URL:-https://api.groq.com/openai/v1}
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
       OPENAI_MODEL: ${OPENAI_MODEL:-openai/gpt-oss-20b}

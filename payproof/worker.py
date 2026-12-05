@@ -9,7 +9,7 @@ import time
 import uuid
 from contextlib import suppress
 from functools import partial
-from http.server import BaseHTTPRequestHandler, HTTPServer
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from payproof import GIT_SHA, POLICY_VERSION
 
@@ -30,6 +30,7 @@ _WORKER_ERROR_VERDICT = {
     "reason_code": "MALFORMED_OR_WORKER_ERROR",
     "summary": "Verification could not complete within the worker retry limit.",
 }
+_crash_probe_sem = threading.BoundedSemaphore(2)
 
 
 class HealthHandler(BaseHTTPRequestHandler):
@@ -45,13 +46,44 @@ class HealthHandler(BaseHTTPRequestHandler):
             self.send_response(404)
             self.end_headers()
 
+    def do_POST(self):
+        if self.path != "/internal/crash-recovery-test":
+            self.send_response(404)
+            self.end_headers()
+            return
+        if not _crash_probe_sem.acquire(blocking=False):
+            self.send_response(429)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(json.dumps({"detail": "Crash recovery probe busy; retry momentarily."}).encode())
+            return
+        try:
+            length = int(self.headers.get("Content-Length") or "0")
+            body = self.rfile.read(length) if length > 0 else b"{}"
+            payload = json.loads(body.decode("utf-8")) if body else {}
+            prefix = str(payload.get("tenant_prefix") or f"probe-{uuid.uuid4().hex[:8]}")
+            from payproof.crash_probe import run_crash_recovery_probe
+
+            result = asyncio.run(run_crash_recovery_probe(prefix))
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(json.dumps(result).encode())
+        except Exception as exc:
+            self.send_response(500)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(json.dumps({"detail": f"Crash recovery probe failed: {type(exc).__name__}"}).encode())
+        finally:
+            _crash_probe_sem.release()
+
     def log_message(self, format, *args):
         return
 
 
 def start_health_server():
     port = int(os.getenv("WORKER_HEALTH_PORT", "8001"))
-    server = HTTPServer(("0.0.0.0", port), HealthHandler)
+    server = ThreadingHTTPServer(("0.0.0.0", port), HealthHandler)
     t = threading.Thread(target=server.serve_forever, daemon=True)
     t.start()
     return server
@@ -166,14 +198,14 @@ async def _heartbeat(job: dict) -> None:
 
 def recent_provider_attempts(cur) -> int:
     cur.execute("""
-        SELECT COALESCE(SUM(provider_attempts), 0) AS attempts
-        FROM verification_jobs WHERE created_at > NOW() - INTERVAL '24 hours'
+        SELECT COUNT(*) AS attempts
+        FROM provider_usage_ledger WHERE recorded_at > NOW() - INTERVAL '24 hours'
     """)
     return int(cur.fetchone()["attempts"])
 
 
 def _reserve_provider_attempt(job_id: str, fencing_token: int) -> bool:
-    # Serialize the budget check across worker processes and count before sending.
+    # Serialize the budget check across worker processes and record usage permanently before sending.
     with db_conn() as conn:
         with conn.cursor() as cur:
             cur.execute("SELECT pg_advisory_xact_lock(794102)")
@@ -184,10 +216,18 @@ def _reserve_provider_attempt(job_id: str, fencing_token: int) -> bool:
                 UPDATE verification_jobs SET provider_attempts = provider_attempts + 1
                 WHERE job_id = %s AND fencing_token = %s AND status = 'PROCESSING'
                   AND lease_until > NOW()
+                RETURNING tenant_id
                 """,
                 (job_id, fencing_token),
             )
-            return cur.rowcount == 1
+            row = cur.fetchone()
+            if not row:
+                return False
+            cur.execute(
+                "INSERT INTO provider_usage_ledger (job_id, tenant_id) VALUES (%s, %s)",
+                (job_id, row["tenant_id"]),
+            )
+            return True
 
 
 def _record_provider_usage(job_id: str, fencing_token: int, prompt: int, completion: int) -> None:
@@ -413,32 +453,69 @@ def record_worker_heartbeat(worker_id: str) -> None:
             conn.commit()
 
 
+def _cleanup_expired_sandboxes() -> int:
+    with db_conn() as conn:
+        with conn.cursor() as cur:
+            cur.execute("DELETE FROM sandbox_tenants WHERE expires_at < NOW()")
+            deleted = cur.rowcount
+            conn.commit()
+            return int(deleted)
+
+
+async def _service_heartbeat_loop(worker_id: str, interval: float = 5.0) -> None:
+    while True:
+        try:
+            await asyncio.to_thread(record_worker_heartbeat, worker_id)
+        except Exception as exc:
+            print(f"[payproof-worker] heartbeat failed: {type(exc).__name__}")
+        await asyncio.sleep(interval)
+
+
+async def _otlp_drain_loop(interval: float = 5.0) -> None:
+    while True:
+        try:
+            await drain_pending_otlp_traces(limit=5)
+        except Exception as exc:
+            print(f"[payproof-worker] otlp drain failed: {type(exc).__name__}")
+        await asyncio.sleep(interval)
+
+
+async def _sandbox_cleanup_loop(interval: float = 60.0) -> None:
+    while True:
+        try:
+            await asyncio.to_thread(_cleanup_expired_sandboxes)
+        except Exception as exc:
+            print(f"[payproof-worker] sandbox cleanup failed: {type(exc).__name__}")
+        await asyncio.sleep(interval)
+
+
 async def run_lease_loop(poll_interval: float = 0.25):
     worker_id = f"{socket.gethostname()}-{os.getpid()}"
-    last_hb = 0.0
-    last_drain = 0.0
-    while True:
-        now = time.monotonic()
-        if now - last_hb >= 5.0:
+    try:
+        record_worker_heartbeat(worker_id)
+    except Exception as exc:
+        print(f"[payproof-worker] initial heartbeat failed: {type(exc).__name__}")
+
+    bg_tasks = [
+        asyncio.create_task(_service_heartbeat_loop(worker_id)),
+        asyncio.create_task(_otlp_drain_loop()),
+        asyncio.create_task(_sandbox_cleanup_loop()),
+    ]
+    try:
+        while True:
             try:
-                record_worker_heartbeat(worker_id)
-                last_hb = now
+                job = claim_next_job(worker_id=worker_id)
+                if job:
+                    await execute_claimed_job(job)
+                    continue
             except Exception as exc:
-                print(f"[payproof-worker] heartbeat failed: {type(exc).__name__}")
-        try:
-            job = claim_next_job(worker_id=worker_id)
-            if job:
-                await execute_claimed_job(job)
-                continue
-        except Exception as exc:
-            print(f"[payproof-worker] loop error: {type(exc).__name__}")
-        if now - last_drain >= 5.0:
-            try:
-                await drain_pending_otlp_traces(limit=5)
-            except Exception as exc:
-                print(f"[payproof-worker] otlp drain failed: {type(exc).__name__}")
-            last_drain = time.monotonic()
-        await asyncio.sleep(poll_interval)
+                print(f"[payproof-worker] loop error: {type(exc).__name__}")
+            await asyncio.sleep(poll_interval)
+    finally:
+        for task in bg_tasks:
+            task.cancel()
+            with suppress(asyncio.CancelledError):
+                await task
 
 
 if __name__ == "__main__":

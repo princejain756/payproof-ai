@@ -278,7 +278,48 @@ async def test_run_receipt_and_events_require_live_matching_tenant(monkeypatch):
             assert (await client.get(f"/api/runs/{job_id}{suffix}", headers=headers)).status_code == 404
         next_run = await client.post("/api/runs", json={"preset": "structured_fastpath"})
         assert next_run.status_code == 200
+        from payproof.worker import _cleanup_expired_sandboxes
+        assert _cleanup_expired_sandboxes() >= 1
         with db_conn() as conn:
             assert conn.execute(
                 "SELECT 1 FROM sandbox_tenants WHERE tenant_id = %s", (tenant_id,)
             ).fetchone() is None
+
+
+def test_ten_digit_bank_account_on_remit_line_never_loses_to_phone_classification():
+    tid = f"sec-ten-digit-bank-{uuid.uuid4().hex[:6]}"
+    ensure_tenant_seeded(tid)
+    raw = (
+        "TAX INVOICE #INV-BANK10-1\n"
+        "From: Sharma Industrial Supplies Pvt. Ltd. (GSTIN: 27AABCS1429B1Z5)\n"
+        "Contact: +91-9820114422\n"
+        "Purchase Order Reference: PO-7782\n"
+        "Line 1: 2 pallets (48 cases) Industrial Brass Valve 2-inch @ INR 4,387.50 per case (SKU-VALVE-204)\n"
+        "Line Subtotal: INR 2,10,600.00\n"
+        "CGST + SGST (18%): INR 37,908.00\n"
+        "Grand Total Due: INR 2,48,508.00\n"
+        "Remit to Account: 9876543210 IFSC: HDFC0001428\n"
+    )
+    scrub = scrub_pii(raw)
+    assert "9876543210" in scrub.detected_accounts
+    assert "9820114422" not in scrub.detected_accounts
+    jid = _insert_job(tid, raw)
+    verdict = evaluate_and_commit(
+        job_id=jid, tenant_id=tid, fencing_token=1, scrub=scrub,
+        extraction={
+            "vendor_name": "Sharma Industrial Supplies Pvt. Ltd.",
+            "invoice_no": "INV-BANK10-1",
+            "po_number": "PO-7782",
+            "currency": "INR",
+            "lines": [{"sku_id": "SKU-VALVE-204", "billed_qty": "2", "billed_unit": "pallet", "unit_price_minor": 438750}],
+            "subtotal_minor": 21060000,
+            "tax_minor": 3790800,
+            "total_minor": 24850800,
+            "remittance_account_ref": None,
+            "remittance_ifsc_ref": None,
+            "evidence_spans": [{"field": "line_item", "quote": "SKU-VALVE-204"}],
+        },
+    )
+    assert verdict.status == "BLOCKED"
+    assert verdict.reason_code == "UNREGISTERED_BANK_ACCOUNT"
+    assert any(i["code"] == "B" and not i["passed"] for i in verdict.invariants)

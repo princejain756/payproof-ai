@@ -152,4 +152,13 @@ CREATE TABLE IF NOT EXISTS worker_heartbeats (
     last_seen_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     commit_sha TEXT NOT NULL DEFAULT ''
 );
+
+CREATE TABLE IF NOT EXISTS provider_usage_ledger (
+    usage_id BIGSERIAL PRIMARY KEY,
+    job_id UUID,
+    tenant_id TEXT NOT NULL,
+    recorded_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_provider_usage_recorded_at ON provider_usage_ledger (recorded_at);
 """

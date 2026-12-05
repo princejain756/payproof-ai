@@ -86,6 +86,7 @@ async def export_otlp_trace(
     *,
     max_attempts: int = 1,
     timeout_s: float = 1.5,
+    keep_retry_pending: bool = True,
 ) -> str:
     """Ship sanitized OTLP JSON spans to Infriqa Agent Ops and return exact delivery status."""
     endpoint = os.getenv("INFRIQA_OTLP_ENDPOINT", "https://infriqa.ai/api/agent-ops/traces/ingest/otel-json").strip()
@@ -142,7 +143,7 @@ async def export_otlp_trace(
                 await asyncio.sleep(0.25 * (attempt + 1))
 
     transient_fail = raw_status.startswith("err_") or raw_status in ("http_429", "http_500", "http_502", "http_503", "http_504")
-    stored_status = "retry_pending" if transient_fail and max_attempts == 1 else raw_status
+    stored_status = "retry_pending" if (transient_fail and keep_retry_pending) else raw_status
 
     with db_conn() as conn:
         with conn.cursor() as cur:
@@ -163,12 +164,13 @@ async def drain_pending_otlp_traces(limit: int = 5, target_job_id: str | None = 
         with conn.cursor() as cur:
             cur.execute(
                 """
-                SELECT DISTINCT j.job_id, j.trace_id, j.updated_at
+                SELECT DISTINCT j.job_id, j.trace_id, j.updated_at,
+                       (j.updated_at > NOW() - INTERVAL '23 hours 50 minutes') AS keep_retrying
                 FROM verification_jobs j
                 JOIN ops_trace_spans s ON s.job_id = j.job_id
                 WHERE j.status IN ('AUTHORIZED', 'BLOCKED', 'HELD_UPSTREAM_DEGRADED')
                   AND s.otlp_delivery_status IN ('retry_pending', 'recorded_local', 'pending')
-                  AND j.updated_at > NOW() - INTERVAL '15 minutes'
+                  AND j.updated_at > NOW() - INTERVAL '24 hours'
                   AND j.updated_at < NOW() - INTERVAL '2 seconds'
                   AND (%s::uuid IS NULL OR j.job_id = %s::uuid)
                 ORDER BY j.updated_at ASC
@@ -182,6 +184,7 @@ async def drain_pending_otlp_traces(limit: int = 5, target_job_id: str | None = 
     for row in jobs:
         job_id = str(row["job_id"])
         trace_id = row["trace_id"] or uuid.uuid4().hex
+        keep_retrying = bool(row["keep_retrying"])
         with db_conn() as conn:
             with conn.cursor() as cur:
                 cur.execute(
@@ -195,6 +198,8 @@ async def drain_pending_otlp_traces(limit: int = 5, target_job_id: str | None = 
                 )
                 spans = list(cur.fetchall())
         if spans:
-            await export_otlp_trace(trace_id, job_id, spans, max_attempts=2, timeout_s=2.0)
+            await export_otlp_trace(
+                trace_id, job_id, spans, max_attempts=2, timeout_s=2.0, keep_retry_pending=keep_retrying
+            )
             drained += 1
     return drained

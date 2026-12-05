@@ -10,7 +10,12 @@ from fractions import Fraction
 from psycopg.types.json import Jsonb
 
 from payproof.extraction.extractor import try_parse_structured_edi
-from payproof.extraction.scrubber import ScrubResult, _GSTIN_RE
+from payproof.extraction.scrubber import (
+    ScrubResult,
+    _GSTIN_RE,
+    _UNRESOLVED_ADJUSTMENT_RE,
+    extract_labeled_totals_minor,
+)
 from payproof.ledger.db import db_conn
 from payproof.telemetry.otlp import record_local_span
 
@@ -340,45 +345,61 @@ def _billed_quantities(line: tuple, po_line: dict) -> set[tuple[Fraction, str]]:
     return {(billed_qty, billed_unit), (billed_base, po_line["base_unit"])}
 
 
-def _line_items_grounded(raw_text: str, lines_ext: list, po_lines: dict, *, source_edi: dict | None = None) -> bool:
+def _ground_line_item_rows(
+    raw_text: str, lines_ext: list, po_lines: dict, *, source_edi: dict | None = None
+) -> list[tuple[int, int]] | None:
     if source_edi is not None:
         source_lines = Counter()
         for item in source_edi["lines"]:
             sku_id = item["sku_id"].strip().upper()
             if sku_id not in po_lines:
-                return False
+                return None
             unit = _unit_name(item["billed_unit"].strip().lower())
             factor = po_lines[sku_id]["pack_conversions"].get(unit)
             if factor is None:
-                return False
+                return None
             base = Fraction(str(item["billed_qty"])) * Fraction(str(factor))
             source_lines[sku_id, base, item["unit_price_minor"]] += 1
-        return source_lines == Counter((sku, base, price) for sku, _, _, base, price, _, _ in lines_ext)
+        matched = source_lines == Counter((sku, base, price) for sku, _, _, base, price, _, _ in lines_ext)
+        return [] if matched and lines_ext else None
 
-    rows = raw_text.splitlines()
+    raw_rows = raw_text.splitlines(keepends=True)
+    row_offsets: list[tuple[int, int, str]] = []
+    pos = 0
+    for seg in raw_rows:
+        stripped = seg.rstrip("\r\n")
+        row_offsets.append((pos, pos + len(stripped), stripped))
+        pos += len(seg)
+
     used_rows = set()
+    matched_ranges: list[tuple[int, int]] = []
     for line in lines_ext:
         sku_id, _, _, _, price, subtotal, gross = line
         po_line = po_lines[sku_id]
         quantities = _billed_quantities(line, po_line)
         line_amounts = {amount / Decimal(100) for amount in (subtotal, price, gross)}
-        for i, row in enumerate(rows):
+        for i, (_, _, row) in enumerate(row_offsets):
             if i in used_rows or not _item_grounded(row, sku_id, po_line):
                 continue
             # Free-text invoices can print quantity and line pricing on continuation lines for that item row.
             block_indices = [i]
-            for j in range(i + 1, min(len(rows), i + 3)):
-                if j in used_rows or not _LINE_CONTINUATION_RE.match(rows[j]):
+            for j in range(i + 1, min(len(row_offsets), i + 3)):
+                if j in used_rows or not _LINE_CONTINUATION_RE.match(row_offsets[j][2]):
                     break
                 block_indices.append(j)
-            block_text = " ".join(rows[idx] for idx in block_indices)
+            block_text = " ".join(row_offsets[idx][2] for idx in block_indices)
             row_numbers = {Decimal(m.group().replace(",", "")) for m in _SOURCE_NUMBER_RE.finditer(block_text)}
             if (quantities & _source_quantities(block_text)) and (row_numbers & line_amounts):
                 used_rows.update(block_indices)
+                matched_ranges.append((row_offsets[block_indices[0]][0], row_offsets[block_indices[-1]][1]))
                 break
         else:
-            return False
-    return bool(lines_ext)
+            return None
+    return matched_ranges if lines_ext else None
+
+
+def _line_items_grounded(raw_text: str, lines_ext: list, po_lines: dict, *, source_edi: dict | None = None) -> bool:
+    return _ground_line_item_rows(raw_text, lines_ext, po_lines, source_edi=source_edi) is not None
 
 
 def _evaluate_in_tx(cur, job_id, tenant_id, fencing_token, scrub, extraction, commit_entitlement):
@@ -670,6 +691,8 @@ def _evaluate_in_tx(cur, job_id, tenant_id, fencing_token, scrub, extraction, co
         m_ok = False
         m_details.append(f"Invoice currency differs from purchase order currency {po['currency']}")
 
+    source_totals = extract_labeled_totals_minor(source_text) if source_edi is None else []
+    unresolved_adjustment = bool(source_edi is None and _UNRESOLVED_ADJUSTMENT_RE.search(source_text))
     if (
         computed_subtotal_minor <= 0
         or not 0 < computed_grand_total <= 2**63 - 1
@@ -679,9 +702,14 @@ def _evaluate_in_tx(cur, job_id, tenant_id, fencing_token, scrub, extraction, co
     ):
         m_ok = False
         m_details.append(f"Invoice math mismatch: billed {ext_tot} minor units vs computed {computed_grand_total}")
-    elif any(total != computed_grand_total for total in scrub.detected_totals_minor):
+    elif unresolved_adjustment:
         m_ok = False
-        m_details.append("Source document grand total disagrees with computed total")
+        m_details.append("Unresolved deposit, credit, advance, or tax deduction requires manual payable reconciliation")
+    elif any(total != computed_grand_total for total in source_totals) or any(
+        total != computed_grand_total for total in scrub.detected_totals_minor
+    ):
+        m_ok = False
+        m_details.append("Source document payable total disagrees with computed total")
     elif not m_details:
         m_details.append(f"Exact minor-unit total verified: {int(computed_grand_total)}")
 
@@ -766,22 +794,51 @@ def _evaluate_in_tx(cur, job_id, tenant_id, fencing_token, scrub, extraction, co
     money_grounded = _money_grounded(source_text, computed_grand_total, source_lines, structured=source_edi is not None)
     if source_edi is not None:
         money_grounded = money_grounded and source_edi["total_minor"] == computed_grand_total
-    lines_grounded = len(source_lines) == len(lines_ext) and _line_items_grounded(
-        source_text, source_lines, po_lines, source_edi=source_edi
-    )
+    else:
+        money_grounded = (
+            money_grounded
+            and bool(source_totals)
+            and all(total == computed_grand_total for total in source_totals)
+            and not unresolved_adjustment
+        )
+    grounded_line_ranges = _ground_line_item_rows(source_text, source_lines, po_lines, source_edi=source_edi)
+    lines_grounded = len(source_lines) == len(lines_ext) and grounded_line_ranges is not None
     currency_grounded = _currency_grounded(source_text, po["currency"])
-    valid_spans = [
-        span["quote"] for span in extractor_spans
+    valid_span_objs = [
+        span for span in extractor_spans
         if span["quote"] == source_text[span["start"]:span["end"]]
     ]
-    all_lines_cited = bool(source_lines) and all(
-        any(
-            _item_grounded(quote, line[0], po_lines[line[0]])
-            or bool(_source_quantities(quote) & _billed_quantities(line, po_lines[line[0]]))
-            for quote in valid_spans
+    if not source_lines:
+        all_lines_cited = False
+    elif source_edi is not None:
+        all_lines_cited = all(
+            any(
+                _item_grounded(span["quote"], line[0], po_lines[line[0]])
+                or bool(_source_quantities(span["quote"]) & _billed_quantities(line, po_lines[line[0]]))
+                for span in valid_span_objs
+            )
+            for line in source_lines
         )
-        for line in source_lines
-    )
+    elif grounded_line_ranges is None or len(grounded_line_ranges) != len(source_lines):
+        all_lines_cited = False
+    else:
+        used_span_indices: set[int] = set()
+        all_lines_cited = True
+        for line, (row_start, row_end) in zip(source_lines, grounded_line_ranges, strict=True):
+            matched_idx = None
+            for idx, span in enumerate(valid_span_objs):
+                if idx in used_span_indices:
+                    continue
+                if span["start"] < row_end and span["end"] > row_start and (
+                    _item_grounded(span["quote"], line[0], po_lines[line[0]])
+                    or bool(_source_quantities(span["quote"]) & _billed_quantities(line, po_lines[line[0]]))
+                ):
+                    matched_idx = idx
+                    break
+            if matched_idx is None:
+                all_lines_cited = False
+                break
+            used_span_indices.add(matched_idx)
     e_ok = bool(
         supplier_grounded
         and inv_grounded
@@ -865,15 +922,27 @@ def _evaluate_in_tx(cur, job_id, tenant_id, fencing_token, scrub, extraction, co
         for sku, line in po_lines.items()
     )
     shortfall = max(Fraction(0), billed_total_units - received_total_units)
+    quantity_match_type = (
+        "exact"
+        if (r_ok and billed_total_units == received_total_units)
+        else ("partial_within_grn" if r_ok else "variance")
+    )
     grn_status = (
         "Complete"
-        if r_ok
+        if (r_ok and billed_total_units == received_total_units)
         else (
-            f"{_quantity_label(shortfall, base_unit)} missing"
-            if billed_total_units > received_total_units
-            else "Already settled"
+            "Within Remaining GRN"
+            if r_ok
+            else (
+                f"{_quantity_label(shortfall, base_unit)} missing"
+                if billed_total_units > received_total_units
+                else "Already settled"
+            )
         )
     )
+    stated_accts = [a for a in [*scrub.detected_accounts, *([ext_acct] if ext_acct else [])] if a]
+    stated_ifscs = [i.upper() for i in [*scrub.detected_ifscs, *([ext_ifsc] if ext_ifsc else [])] if i]
+    bank_stated = bool(stated_accts or stated_ifscs)
     columns = {
         "purchase_order": {
             "po_id": po_id,
@@ -894,6 +963,7 @@ def _evaluate_in_tx(cur, job_id, tenant_id, fencing_token, scrub, extraction, co
             "delivered_value_minor": round(delivered_value),
             "shortfall_cases": int(shortfall),
             "status": grn_status,
+            "quantity_match_type": quantity_match_type,
         },
         "incoming_invoice": {
             "invoice_no": inv_no_raw,
@@ -901,9 +971,18 @@ def _evaluate_in_tx(cur, job_id, tenant_id, fencing_token, scrub, extraction, co
             "billed_qty_raw": billed_display,
             "billed_qty": float(billed_total_units),
             "total_minor": int(ext_tot or computed_grand_total),
-            "requested_bank_masked": _mask_acct(suspicious_accts[0]) if suspicious_accts else _mask_acct(trusted_acct),
-            "requested_ifsc": suspicious_ifscs[0] if suspicious_ifscs else trusted_ifsc,
+            "requested_bank_masked": (
+                _mask_acct(suspicious_accts[0])
+                if suspicious_accts
+                else (_mask_acct(stated_accts[0]) if stated_accts else "Not stated in invoice")
+            ),
+            "requested_ifsc": (
+                suspicious_ifscs[0]
+                if suspicious_ifscs
+                else (stated_ifscs[0] if stated_ifscs else "Not stated in invoice")
+            ),
             "bank_matches_registry": b_ok,
+            "bank_stated_in_invoice": bank_stated,
         },
     }
 

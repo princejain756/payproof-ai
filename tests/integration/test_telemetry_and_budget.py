@@ -276,14 +276,17 @@ async def test_readiness_detects_expired_processing_lease_and_otlp_retries(monke
         with db_conn() as conn:
             conn.execute("UPDATE verification_jobs SET status = 'BLOCKED' WHERE job_id = %s", (job_id,))
 
-    # Verify OTLP exporter marks retry_pending on hot-path outage and drains to http_201 in background
+    # Verify OTLP exporter survives 4 consecutive 503s across 2 drain cycles, then drains to http_201
     monkeypatch.setenv("DISABLE_REMOTE_OTLP", "false")
     monkeypatch.setenv("INFRIQA_OTLP_ENDPOINT", "https://telemetry.test/otel-json")
     attempts = []
 
     def otlp_handler(request):
         attempts.append(request.url.path)
-        return httpx.Response(503 if len(attempts) < 2 else 201)
+        # Attempt 1 (hot-path): 503
+        # Cycle 1 drain (max_attempts=2 -> attempts 2, 3): 503, 503 -> must remain retry_pending
+        # Cycle 2 drain (max_attempts=2 -> attempts 4, 5): 503, 201 -> transitions to http_201
+        return httpx.Response(503 if len(attempts) < 5 else 201)
 
     factory = lambda **kwargs: httpx.AsyncClient(transport=httpx.MockTransport(otlp_handler), **kwargs)
     monkeypatch.setattr(otlp, "httpx", SimpleNamespace(AsyncClient=factory, HTTPError=httpx.HTTPError))
@@ -300,12 +303,68 @@ async def test_readiness_detects_expired_processing_lease_and_otlp_retries(monke
         spans = conn.execute("SELECT * FROM ops_trace_spans WHERE job_id = %s", (jid2,)).fetchall()
     hot_status = await otlp.export_otlp_trace("t" * 32, jid2, spans)
     assert hot_status == "retry_pending"
-    drained = await otlp.drain_pending_otlp_traces(limit=10, target_job_id=jid2)
-    assert drained == 1
+
+    drained1 = await otlp.drain_pending_otlp_traces(limit=10, target_job_id=jid2)
+    assert drained1 == 1
+    with db_conn() as conn:
+        mid_statuses = {
+            r["otlp_delivery_status"]
+            for r in conn.execute("SELECT otlp_delivery_status FROM ops_trace_spans WHERE job_id = %s", (jid2,)).fetchall()
+        }
+    assert mid_statuses == {"retry_pending"}
+
+    drained2 = await otlp.drain_pending_otlp_traces(limit=10, target_job_id=jid2)
+    assert drained2 == 1
     with db_conn() as conn:
         statuses = {
             r["otlp_delivery_status"]
             for r in conn.execute("SELECT otlp_delivery_status FROM ops_trace_spans WHERE job_id = %s", (jid2,)).fetchall()
         }
+        # Clean up synthetic AUTHORIZED test row so live stats never inflate
+        conn.execute("DELETE FROM sandbox_tenants WHERE tenant_id = %s", (tid2,))
     assert statuses == {"http_201"}
-    assert len(attempts) == 2
+    assert len(attempts) == 5
+
+
+@pytest.mark.asyncio
+async def test_service_heartbeat_runs_during_slow_inference_and_budget_survives_tenant_expiry():
+    hb_worker = f"slow-hb-{uuid.uuid4().hex[:8]}"
+    task = main.asyncio.create_task(worker._service_heartbeat_loop(hb_worker, interval=0.1))
+    try:
+        await main.asyncio.sleep(0.35)
+        with db_conn() as conn:
+            row = conn.execute(
+                "SELECT worker_id, last_seen_at FROM worker_heartbeats WHERE worker_id = %s", (hb_worker,)
+            ).fetchone()
+        assert row is not None
+    finally:
+        task.cancel()
+        try:
+            await task
+        except main.asyncio.CancelledError:
+            pass
+        with db_conn() as conn:
+            conn.execute("DELETE FROM worker_heartbeats WHERE worker_id = %s", (hb_worker,))
+
+    tid = f"budget-survive-{uuid.uuid4().hex[:8]}"
+    jid = main._enqueue_job(
+        tenant_id=tid, raw_text=STRUCTURED_EDI_JSON, preset="structured_fastpath",
+        mode="operated", simulate_upstream_timeout=False,
+    )
+    claimed = worker.claim_next_job("budget-worker", target_job_id=jid)
+    assert claimed is not None
+    with db_conn() as conn:
+        with conn.cursor() as cur:
+            before = worker.recent_provider_attempts(cur)
+    assert worker._reserve_provider_attempt(jid, claimed["fencing_token"]) is True
+    with db_conn() as conn:
+        conn.execute(
+            "UPDATE sandbox_tenants SET expires_at = NOW() - INTERVAL '1 minute' WHERE tenant_id = %s",
+            (tid,),
+        )
+    assert worker._cleanup_expired_sandboxes() >= 1
+    with db_conn() as conn:
+        with conn.cursor() as cur:
+            after = worker.recent_provider_attempts(cur)
+        conn.execute("DELETE FROM provider_usage_ledger WHERE job_id = %s", (jid,))
+    assert after == before + 1

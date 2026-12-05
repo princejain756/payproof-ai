@@ -32,7 +32,8 @@ def expire_lease(job_id):
 
 
 @pytest.mark.asyncio
-async def test_worker_crash_recovery_and_stale_fencing_rejection():
+async def test_worker_crash_recovery_and_stale_fencing_rejection(monkeypatch):
+    monkeypatch.setenv("WORKER_MODE", "inline")
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as client:
         resp = await client.post(

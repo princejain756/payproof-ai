@@ -50,21 +50,30 @@ jobs:
           trap cleanup EXIT
 
           docker run --rm -d --name payproof-worker-smoke --network host \
-            -e DATABASE_URL -e DISABLE_REMOTE_OTLP=true payproof-worker:ci
+            -e DATABASE_URL -e API_DB_PASSWORD=payproof_api_ci -e DISABLE_REMOTE_OTLP=true payproof-worker:ci
+          curl --fail --silent --show-error --retry 20 --retry-connrefused --retry-delay 1 \
+            http://127.0.0.1:8001/healthz >/dev/null
           docker run --rm -d --name payproof-api-smoke --network host \
-            -e DATABASE_URL -e WORKER_MODE=split -e DISABLE_REMOTE_OTLP=true \
-            -e WORKER_HEALTH_URL=http://127.0.0.1:8001/healthz payproof-api:commit
+            -e DATABASE_URL=postgresql://payproof_api:payproof_api_ci@127.0.0.1:5432/payproof \
+            -e SKIP_DB_INIT=true -e WORKER_MODE=split -e DISABLE_REMOTE_OTLP=true \
+            -e WORKER_HEALTH_URL=http://127.0.0.1:8001/healthz \
+            -e WORKER_INTERNAL_URL=http://127.0.0.1:8001 payproof-api:commit
 
           curl --fail --silent --show-error --retry 15 --retry-connrefused --retry-delay 1 \
             http://127.0.0.1:8001/health/live | jq -e --arg sha "$GITHUB_SHA" '.commit_sha == $sha'
           curl --fail --silent --show-error --retry 15 --retry-connrefused --retry-delay 1 \
             http://127.0.0.1:8000/health/ready | jq -e --arg sha "$GITHUB_SHA" '.commit_sha == $sha and .worker_mode == "split" and .db == "ok" and .active_workers >= 1'
+          curl --fail --silent --show-error http://127.0.0.1:8000/api/capabilities | jq -e '.db_role == "payproof_api" and .worker_health == "http_200"'
 
           curl --fail --silent --show-error -X POST http://127.0.0.1:8000/api/runs \
             -H 'Content-Type: application/json' -H 'X-Sandbox-Run-Id: ci-release-stack' \
             -d '{"preset":"structured_fastpath","mode":"operated","wait_ms":15000}' |
             jq -e --arg sha "$GITHUB_SHA" \
               '.status == "AUTHORIZED" and .authorization.authorized_amount_minor == 24850800 and .commit_sha == $sha'
+
+          curl --fail --silent --show-error -X POST http://127.0.0.1:8000/api/runs/crash-recovery-test \
+            -H 'X-Sandbox-Run-Id: ci-release-crash' |
+            jq -e '.passed == true and .recovered_fencing_token == 2 and .stale_rejected == true and .committed_authorizations == 1'
 
   frontend-build:
     runs-on: ubuntu-latest

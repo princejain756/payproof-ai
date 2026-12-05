@@ -18,7 +18,6 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from payproof import GIT_SHA, POLICY_VERSION
-from payproof.extraction.extractor import try_parse_structured_edi
 from payproof.extraction.scrubber import scrub_pii
 from payproof.fixtures_data import (
     FRAUDULENT_INVOICE_TEXT,
@@ -28,7 +27,6 @@ from payproof.fixtures_data import (
 from payproof.ledger.db import close_pool, db_conn, has_pg_trgm, init_db
 from payproof.ledger.seed import ensure_catalog_seeded, ensure_tenant_seeded
 from payproof.telemetry.otlp import record_local_span
-from payproof.verification.kernel import evaluate_and_commit
 from payproof.worker import (
     CRASH_PROBE_PRESET,
     claim_next_job,
@@ -96,8 +94,6 @@ def _enqueue_job(
 ) -> str:
     started_ns = time.time_ns()
     started = time.perf_counter()
-    with db_conn() as conn:
-        conn.execute("DELETE FROM sandbox_tenants WHERE expires_at < NOW()")
     ensure_tenant_seeded(tenant_id)
     job_id = str(uuid.uuid4())
     payload_sha = hashlib.sha256(raw_text.encode("utf-8")).hexdigest()
@@ -243,8 +239,9 @@ async def _wait_for_terminal(job_id: str, wait_ms: int) -> dict | None:
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    init_db()
-    ensure_catalog_seeded()
+    if os.getenv("SKIP_DB_INIT", "").lower() != "true":
+        init_db()
+        ensure_catalog_seeded()
     worker_task = None
     if os.getenv("WORKER_MODE", "split").lower() == "inline":
         worker_task = asyncio.create_task(run_lease_loop())
@@ -328,12 +325,13 @@ def health_ready():
 @app.get("/api/capabilities")
 async def capabilities():
     db_status = "ok"
+    db_role = "unknown"
     pg_trgm_ok = False
     try:
         with db_conn() as conn:
             with conn.cursor() as cur:
-                cur.execute("SELECT 1")
-                cur.fetchone()
+                cur.execute("SELECT current_user AS db_role")
+                db_role = cur.fetchone()["db_role"]
         pg_trgm_ok = has_pg_trgm()
     except Exception as exc:
         db_status = f"error:{type(exc).__name__}"
@@ -409,6 +407,7 @@ async def capabilities():
 
     return {
         "db": db_status,
+        "db_role": db_role,
         "pg_trgm": pg_trgm_ok,
         "worker_mode": worker_mode,
         "worker_health": worker_health,
@@ -653,104 +652,26 @@ async def run_isolated_crash_recovery(request: Request, x_sandbox_run_id: str | 
 
 
 async def _execute_crash_recovery_probe(x_sandbox_run_id: str | None) -> dict:
-    from payproof.worker import LEASE_SECONDS
-    tid = f"{_resolve_tenant(x_sandbox_run_id)}-crash-{uuid.uuid4().hex[:6]}"
-    t0 = time.perf_counter()
-    job_id = _enqueue_job(
-        tenant_id=tid,
-        raw_text=STRUCTURED_EDI_JSON,
-        preset=CRASH_PROBE_PRESET,
-        mode="operated",
-        simulate_upstream_timeout=False,
-    )
+    tenant_prefix = _resolve_tenant(x_sandbox_run_id)
+    if os.getenv("WORKER_MODE", "split").lower() == "inline":
+        from payproof.crash_probe import run_crash_recovery_probe
 
-    # Pause inside the real worker after EDI extraction, immediately before settlement.
-    child_code = """
-import asyncio
-import sys
-from threading import Event
-import payproof.worker as worker
+        try:
+            return await run_crash_recovery_probe(tenant_prefix)
+        except Exception as exc:
+            raise HTTPException(status_code=500, detail=str(exc)) from exc
 
-job = worker.claim_next_job("recovery-worker-1", target_job_id=sys.argv[1])
-if job is None or job["fencing_token"] != 1:
-    sys.exit(1)
-
-def pause_before_settlement(**kwargs):
-    print("CLAIMED_TOKEN_1", flush=True)
-    Event().wait()
-
-worker.evaluate_and_commit = pause_before_settlement
-asyncio.run(worker.execute_claimed_job(job))
-"""
-    proc = await asyncio.create_subprocess_exec(
-        sys.executable, "-c", child_code, job_id,
-        stdout=asyncio.subprocess.PIPE,
-        stderr=asyncio.subprocess.DEVNULL,
-    )
-    try:
-        line = (await asyncio.wait_for(proc.stdout.readline(), timeout=10)).decode().strip()
-        if line != "CLAIMED_TOKEN_1":
-            raise HTTPException(status_code=500, detail="First worker did not reach settlement")
-    except TimeoutError:
-        raise HTTPException(status_code=500, detail="First worker timed out before settlement")
-    finally:
-        if proc.returncode is None:
-            try:
-                proc.kill()
-            except ProcessLookupError:
-                pass
-        await proc.wait()
-
-    with db_conn() as conn:
-        conn.execute(
-            """
-            UPDATE verification_jobs SET lease_until = NOW() - INTERVAL '1 second'
-            WHERE job_id = %s AND fencing_token = 1 AND status = 'PROCESSING'
-            """,
-            (job_id,),
+    worker_base = os.getenv("WORKER_INTERNAL_URL", "http://verify-worker:8001").rstrip("/")
+    async with httpx.AsyncClient(timeout=30.0) as client:
+        r = await client.post(
+            f"{worker_base}/internal/crash-recovery-test",
+            json={"tenant_prefix": tenant_prefix},
         )
-
-    claimed = claim_next_job("recovery-worker-2", target_job_id=job_id)
-    if not claimed or int(claimed["fencing_token"]) != 2:
-        raise HTTPException(status_code=500, detail="Recovery claim failed")
-    res = await execute_claimed_job(claimed)
-
-    scrub = scrub_pii(STRUCTURED_EDI_JSON)
-    stale = evaluate_and_commit(
-        job_id=job_id, tenant_id=tid, fencing_token=1, scrub=scrub,
-        extraction=try_parse_structured_edi(STRUCTURED_EDI_JSON, scrub),
-        job_update_fields={"commit_sha": GIT_SHA, "policy_version": POLICY_VERSION},
-    )
-    with db_conn() as conn:
-        with conn.cursor() as cur:
-            cur.execute(
-                """
-                SELECT j.status, pl.paid_base_units,
-                       (SELECT COUNT(*) FROM payment_authorizations WHERE job_id = j.job_id) AS auth_count
-                FROM verification_jobs j JOIN po_lines pl USING (tenant_id)
-                WHERE j.job_id = %s AND pl.po_id = 'PO-7790' AND pl.sku_id = 'SKU-VALVE-204'
-                """,
-                (job_id,),
-            )
-            proof = cur.fetchone()
-
-    return {
-        "passed": (
-            res["status"] == proof["status"] == "AUTHORIZED"
-            and stale.stale_rejected and proof["auth_count"] == 1 and proof["paid_base_units"] == 48
-        ),
-        "probe_mode": "accelerated_fencing_probe",
-        "configured_production_lease_seconds": LEASE_SECONDS,
-        "job_id": job_id,
-        "initial_claim_signal": line,
-        "killed_pid": proc.pid,
-        "recovered_fencing_token": res["fencing_token"],
-        "stale_rejected": stale.stale_rejected,
-        "stale_writer_rows_updated": 0 if stale.stale_rejected else None,
-        "committed_authorizations": proof["auth_count"],
-        "paid_base_units": proof["paid_base_units"],
-        "recovery_duration_ms": round((time.perf_counter() - t0) * 1000.0, 2),
-    }
+    if r.status_code == 429:
+        raise HTTPException(status_code=429, detail="Crash recovery probe busy; retry momentarily.")
+    if r.status_code >= 400:
+        raise HTTPException(status_code=502, detail=f"Worker crash probe error ({r.status_code})")
+    return r.json()
 
 
 @app.get("/api/operate/metrics")
@@ -761,7 +682,10 @@ def get_operate_metrics():
                 """
                 SELECT
                     COUNT(*) AS total_jobs,
-                    COUNT(*) FILTER (WHERE status = 'AUTHORIZED') AS authorized_jobs,
+                    COUNT(*) FILTER (
+                        WHERE status = 'AUTHORIZED'
+                          AND EXISTS (SELECT 1 FROM payment_authorizations pa WHERE pa.job_id = verification_jobs.job_id)
+                    ) AS authorized_jobs,
                     COUNT(*) FILTER (WHERE status = 'BLOCKED') AS blocked_jobs,
                     COUNT(*) FILTER (WHERE status = 'HELD_UPSTREAM_DEGRADED') AS degraded_jobs,
                     COALESCE(SUM(prompt_tokens), 0) AS total_prompt_tokens,

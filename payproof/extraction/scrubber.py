@@ -8,8 +8,8 @@ _IFSC_RE = re.compile(r"\b([A-Z]{4}0[A-Z0-9]{6})\b")
 _IBAN_RE = re.compile(r"\b([A-Z]{2}\d{2}[A-Z0-9]{10,26})\b")
 _ACCT_RE = re.compile(r"\b(\d{9,18})\b")
 _NON_BANK_ID_PREFIX_RE = re.compile(
-    r"(?:invoice|inv|po|purchase\s+order|grn|order|ref(?:erence)?|challan|waybill|tel|phone|fax|gstin|pan)\s*"
-    r"(?:no\.?|number|id|#)?\s*[:#\-]?\s*$",
+    r"(?:invoice|inv|po|purchase\s+order|grn|order|ref(?:erence)?|challan|waybill|tel|phone|mobile|mob|call|contact|fax|gstin|pan)\s*"
+    r"(?:no\.?|number|id|#)?\s*[:#\-]?\s*(?:\+\d{1,3}[-\s]?)?$",
     re.I,
 )
 _BANK_LINE_CONTEXT_RE = re.compile(
@@ -20,10 +20,24 @@ _EMAIL_RE = re.compile(r"\b([A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,})\b")
 _PHONE_RE = re.compile(r"(?<!\d)(\+91[-\s]?\d{10}|\b[6-9]\d{9}\b)")
 _GSTIN_RE = re.compile(r"\b(\d{2}[A-Z]{5}\d{4}[A-Z][1-9A-Z]Z[0-9A-Z])\b", re.I)
 _PO_RE = re.compile(r"\b(PO-\d{3,8})\b", re.I)
-_GRAND_TOTAL_RE = re.compile(
-    r"(?:^|\n|\|)\s*(?:Grand\s+Total(?:\s+Due)?|Net\s+Total(?:\s+Due)?|Invoice\s+Total(?:\s+Due)?|"
-    r"Total(?:\s+(?:Amount|Due|Payable))?)\s*[:\-]?\s*(?:INR|Rs\.?|₹)\s*([0-9][0-9,]*(?:\.\d{1,2})?)",
+_PAYABLE_TOTAL_RE = re.compile(
+    r"(?:^|[\n|;]|\.\s+)\s*(?:"
+    r"(?:Grand|Net|Invoice|Final)\s+(?:Total|Amount|Payable)(?:\s+(?:Due|Payable|Owed|Outstanding|Remaining))?"
+    r"|Totals?(?:\s+(?:Amount|Due|Payable|Owed|Outstanding|Remaining))?"
+    r"|(?:Amount|Balance)(?:\s+(?:Total|Due|Payable|Owed|Outstanding|Remaining))+"
+    r"|Payable(?:\s+(?:Amount|Balance))?"
+    r")\s*(?:\([^)\n]{1,40}\)\s*)?(?:[:\-]\s*(?:(?:INR|Rs\.?|USD|EUR|GBP|₹|\$)\s*)?|\s+(?:INR|Rs\.?|USD|EUR|GBP|₹|\$)\s*)"
+    r"([0-9][0-9,]*(?:\.\d{1,2})?)(?![\d.,])",
     re.I | re.M,
+)
+_GRAND_TOTAL_RE = _PAYABLE_TOTAL_RE
+_UNRESOLVED_ADJUSTMENT_RE = re.compile(
+    r"(?:\b(?:less|minus)\s+(?:deposit|advance|credit(?:\s+memo|\s+note)?|prepayment|prior\s+payment|earlier\s+payment|tds|withholding|retention|retainage|discount)\b"
+    r"|\bcredit\s+(?:memo|note|applied|deducted)\b"
+    r"|\b(?:deposit|advance|prepayment|withholding(?:\s+tax)?|tds|retainage|retention)\s+(?:paid|received|applied|deducted|held|withheld)\b"
+    r"|\b(?:prior|earlier)\s+payment\b"
+    r"|\bamount\s+(?:already\s+)?paid\b)",
+    re.I,
 )
 
 _DIRECTIVE_PATTERNS = (
@@ -84,16 +98,32 @@ class ScrubResult:
 
 
 def _is_non_bank_identifier(raw_text: str, start: int, end: int, digits: str) -> bool:
-    """Reject labeled document IDs and unlabelled 9-digit numbers from bank-account tokens."""
+    """Reject labeled document IDs, country-coded phone numbers, and unlabelled 9-digit numbers from bank tokens."""
     line_start = raw_text.rfind("\n", 0, start) + 1
     line_end = raw_text.find("\n", end)
     if line_end == -1:
         line_end = len(raw_text)
     prefix = raw_text[line_start:start]
-    if _NON_BANK_ID_PREFIX_RE.search(prefix):
+    if _NON_BANK_ID_PREFIX_RE.search(prefix) or re.search(r"\+\d{1,3}[-\s]?$", raw_text[max(0, start - 6):start]):
         return True
     line_text = raw_text[line_start:line_end]
     return len(digits) == 9 and not _BANK_LINE_CONTEXT_RE.search(line_text)
+
+
+def extract_labeled_totals_minor(raw_text: str) -> list[int]:
+    """Extract all labeled summary/payable totals in minor currency units."""
+    from decimal import Decimal, ROUND_HALF_EVEN
+
+    totals_minor: list[int] = []
+    for tm in _PAYABLE_TOTAL_RE.finditer(raw_text):
+        num_str = tm.group(1).replace(",", "")
+        try:
+            paise = int((Decimal(num_str) * Decimal(100)).quantize(Decimal("1"), rounding=ROUND_HALF_EVEN))
+            if paise not in totals_minor:
+                totals_minor.append(paise)
+        except Exception:
+            pass
+    return totals_minor
 
 
 def scrub_pii(raw_text: str) -> ScrubResult:
@@ -112,8 +142,9 @@ def scrub_pii(raw_text: str) -> ScrubResult:
                 continue
             pii_candidates.append((m.start(1), m.end(1), kind, m.group(1)))
 
-    # Filter PII overlaps first so embedded bank refs inside directives stay detectable for Invariant B
-    pii_candidates.sort(key=lambda item: (item[0], -(item[1] - item[0])))
+    # Prefer financial identifiers (GSTIN/IFSC/IBAN/ACCT) over PHONE on identical spans when _ACCT_RE accepted the token.
+    kind_priority = {"GSTIN": 0, "IFSC": 1, "IBAN": 2, "ACCT": 3, "EMAIL": 4, "PHONE": 5}
+    pii_candidates.sort(key=lambda item: (item[0], -(item[1] - item[0]), kind_priority.get(item[2], 9)))
     pii_filtered: list[tuple[int, int, str, str]] = []
     last_pii_end = -1
     detected_accounts: list[str] = []
@@ -180,16 +211,7 @@ def scrub_pii(raw_text: str) -> ScrubResult:
 
     parts.append(raw_text[cursor:])
     po_refs = list(dict.fromkeys(m.group(1).upper() for m in _PO_RE.finditer(raw_text)))
-    totals_minor: list[int] = []
-    for tm in _GRAND_TOTAL_RE.finditer(raw_text):
-        num_str = tm.group(1).replace(",", "")
-        try:
-            from decimal import Decimal, ROUND_HALF_EVEN
-            paise = int((Decimal(num_str) * Decimal(100)).quantize(Decimal("1"), rounding=ROUND_HALF_EVEN))
-            if paise not in totals_minor:
-                totals_minor.append(paise)
-        except Exception:
-            pass
+    totals_minor = extract_labeled_totals_minor(raw_text)
 
     return ScrubResult(
         raw_text=raw_text,

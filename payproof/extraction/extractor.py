@@ -274,7 +274,7 @@ async def extract_invoice(
         "CRITICAL: unit_price_minor is strictly the PER-BASE-UNIT price (e.g. 12550 for INR 125.50/case), NEVER the line subtotal. "
         "billed_qty MUST be strictly numeric (e.g. '3' or '16') with zero unit words or parentheses. "
         "billed_unit must be singular lowercase like 'pallet', 'case', 'box', or 'unit'. "
-        "Use the full supplier legal name as printed. Quote each line's SKU, item name, or billed quantity with its unit in evidence_spans. "
+        "Use the full supplier legal name as printed. Quote a distinct verbatim substring from each invoice line (including its line label, SKU, item name, or billed quantity with unit) in evidence_spans. "
         "Every quote MUST appear verbatim in the tokenized invoice text, including tokens like [ACCT_TOKEN_1]."
     )
 

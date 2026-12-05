@@ -48,6 +48,18 @@ export function ReconciliationTape({
 
   const deliveredTotalMinor = grn?.delivered_value_minor;
   const billedQuantity = inv?.billed_qty_raw ?? inv?.billed_display;
+  const isExactQty = Boolean(
+    qtyOk &&
+      (grn?.quantity_match_type === "exact" ||
+        (inv?.billed_qty != null &&
+          grn?.received_qty != null &&
+          inv.billed_qty === grn.received_qty))
+  );
+  const bankOmitted = Boolean(
+    inv &&
+      (inv.bank_stated_in_invoice === false ||
+        inv.requested_bank_masked === "Not stated in invoice")
+  );
   const currency = verdict?.currency ?? "INR";
   const formatMoney = (minor: number) => formatMoneyFromMinor(minor, currency);
 
@@ -69,7 +81,7 @@ export function ReconciliationTape({
         : "Pending count",
       invVal: billedQuantity ? `${billedQuantity} billed` : "Pending count",
       ok: Boolean(qtyOk),
-      statusLabel: qtyOk ? "Exact Match" : grn?.status ?? "Variance",
+      statusLabel: qtyOk ? (isExactQty ? "Exact Match" : "Within Remaining GRN") : grn?.status ?? "Variance",
       quote: grn && grn.shortfall_cases > 0 ? billedQuantity ?? null : null,
     },
     {
@@ -98,9 +110,22 @@ export function ReconciliationTape({
       field: "Beneficiary Bank",
       poVal: po?.verified_bank ?? "Unavailable",
       grnVal: po && bankCheck != null ? "Locked to PO vendor registry" : "Unavailable",
-      invVal: inv ? `${inv.requested_bank_masked} (${inv.requested_ifsc})` : "Unavailable",
+      invVal: bankOmitted
+        ? "Not stated in invoice (uses PO registry)"
+        : inv
+          ? `${inv.requested_bank_masked} (${inv.requested_ifsc})`
+          : "Unavailable",
       ok: bankComparable ? bankCheck : undefined,
-      statusLabel: bankCheck == null ? "Unverified" : !bankComparable ? "Unavailable" : bankCheck ? "Matches Registry" : "Account Swap",
+      statusLabel:
+        bankCheck == null
+          ? "Unverified"
+          : !bankComparable
+            ? "Unavailable"
+            : bankOmitted
+              ? "Registry Fallback"
+              : bankCheck
+                ? "Matches Registry"
+                : "Account Swap",
       quote: bankComparable && bankCheck === false ? inv?.requested_ifsc ?? null : null,
     },
   ];
@@ -245,7 +270,7 @@ export function ReconciliationTape({
         <div className="app-card p-2.5 space-y-1.5 min-w-0">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <span className="text-[11px] font-semibold uppercase tracking-[0.07em] text-muted">
-              7-Gate Kernel Control Rail (A = S ∧ P ∧ R ∧ M ∧ B ∧ U ∧ E)
+              Settlement Invariants (A = S ∧ P ∧ R ∧ M ∧ B ∧ U ∧ E)
             </span>
             <span className="font-mono text-[11px] text-muted numeral">
               {invariants.filter((i) => i.passed).length} / {invariants.length} Passed

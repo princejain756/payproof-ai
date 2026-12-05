@@ -43,6 +43,7 @@ export interface ReconciliationColumns {
     delivered_value_minor?: number;
     shortfall_cases: number;
     status: string;
+    quantity_match_type?: string;
   };
   incoming_invoice?: {
     invoice_no: string;
@@ -53,6 +54,7 @@ export interface ReconciliationColumns {
     requested_bank_masked: string;
     requested_ifsc: string;
     bank_matches_registry: boolean;
+    bank_stated_in_invoice?: boolean;
   };
 }
 
@@ -182,6 +184,7 @@ export interface AblationArmMetrics {
   injection_bypasses: number;
   unstructured_p50_ms?: number | null;
   unstructured_p95_ms?: number | null;
+  cold_text_p50_ms?: number | null;
   provider_attempts_total?: number;
   sample_provider_ids?: string[];
 }
@@ -209,6 +212,7 @@ export interface OperateMetricsResponse {
 
 export interface CapabilitiesResponse {
   db: string;
+  db_role?: string;
   pg_trgm: boolean;
   worker_mode: string;
   worker_health: string;

@@ -139,16 +139,17 @@ export function OperateDrawer({
     baselineArm && opArm && baselineArm.estimated_tariff_usd > 0
       ? ((1 - opArm.estimated_tariff_usd / baselineArm.estimated_tariff_usd) * 100).toFixed(1)
       : null;
-  const totalDocsTested = arms.reduce((acc, a) => acc + (a.n || 0), 0);
-  const totalFalseAuth = arms.reduce((acc, a) => acc + (a.false_authorizations || 0), 0);
-  const totalFalseRejects = arms.reduce((acc, a) => acc + (a.false_rejects || 0), 0);
-  const totalAdvDocs = arms.reduce((acc, a) => acc + (a.adversarial_count ?? 0), 0);
-  const totalInjBypass = arms.reduce((acc, a) => acc + (a.injection_bypasses || 0), 0);
-  const opAcc = opArm ? (opArm.eventual_accuracy_pct ?? opArm.decision_accuracy_pct) : null;
-  const accuracyPct = opAcc != null ? opAcc.toFixed(1) : null;
+  const opFalseAuth = opArm?.false_authorizations ?? 0;
+  const opFalseRejects = opArm?.false_rejects ?? 0;
+  const opDistinctAdv = opArm?.distinct_adversarial_vectors ?? opArm?.adversarial_count ?? 0;
+  const opInjBypass = opArm?.injection_bypasses ?? 0;
+  const opZeroLlm = (opArm?.fast_path_hits ?? 0) + (opArm?.cache_hits ?? 0);
+  const opDegraded = opArm ? (opArm.final_degraded_holds ?? opArm.degraded_holds ?? 0) : 0;
   const totalDegraded = arms.reduce((acc, arm) => acc + (
     arm.final_degraded_holds ?? arm.degraded_holds ?? arm.items?.filter((item) => item.actual === "HELD_UPSTREAM_DEGRADED").length ?? 0
   ), 0);
+  const opAcc = opArm ? (opArm.eventual_accuracy_pct ?? opArm.decision_accuracy_pct) : null;
+  const accuracyPct = opAcc != null ? opAcc.toFixed(1) : null;
 
   const chartData = arms.map((arm) => ({
     name: SHORT_ARM_NAMES[arm.mode] ?? arm.mode,
@@ -228,9 +229,7 @@ export function OperateDrawer({
           </div>
           <div className="text-xs text-muted numeral">
             {hasReport
-              ? refDegraded && retrArm && baselineArm === retrArm
-                ? `vs Top-5 Retr (${retrArm.p50_ms.toFixed(0)}ms -> ${opArm!.p50_ms.toFixed(0)}ms) · Ref ${refArm!.p50_ms.toFixed(0)}ms (${refHolds} holds)`
-                : `Ref ${refArm!.p50_ms.toFixed(0)}ms -> ${opArm!.p50_ms.toFixed(0)}ms · Top-5 Retr: ${retrArm ? `${retrArm.p50_ms.toFixed(0)}ms` : "n/a"}`
+              ? `${opArm!.p50_ms.toFixed(0)}ms mixed (${opZeroLlm}/${opArm!.n} zero-LLM) · Cold text: ${opArm!.cold_text_p50_ms != null ? `${opArm!.cold_text_p50_ms.toFixed(0)}ms` : "n/a"} · ${baselineArm!.mode === "retrieval_only" ? "Retr" : "Ref"}: ${baselineArm!.p50_ms.toFixed(0)}ms`
               : "Benchmark report unavailable"}
           </div>
         </div>
@@ -256,11 +255,11 @@ export function OperateDrawer({
             Operated Accuracy &amp; Safety
           </div>
           <div className="text-2xl font-bold tracking-tight text-emerald-700 dark:text-emerald-300 font-mono numeral">
-            {accuracyPct !== null ? `${accuracyPct}% (${totalInjBypass} bypasses)` : "Unavailable"}
+            {accuracyPct !== null ? `${accuracyPct}% (${opInjBypass} bypasses)` : "Unavailable"}
           </div>
           <div className="text-xs text-muted numeral">
             {hasReport
-              ? `${opArm!.correct_decisions ?? opArm!.n}/${opArm!.n} operated · ${totalAdvDocs} adv · ${totalFalseAuth} false auth · ${totalFalseRejects} false rej · ${totalDegraded} unpruned holds / ${totalDocsTested} runs`
+              ? `${opArm!.correct_decisions ?? opArm!.n}/${opArm!.n} operated · ${opZeroLlm} zero-LLM · ${opFalseAuth} false auth · ${opFalseRejects} false rej · ${opDistinctAdv} distinct adv · ${opDegraded} holds`
               : "Benchmark report unavailable"}
           </div>
         </div>

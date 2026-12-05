@@ -101,3 +101,34 @@ def test_retry_cost_and_accuracy_use_all_attempts_in_interleaved_order(monkeypat
         workload[0],
         {"status": "AUTHORIZED", "reason_code": "VERIFIED_THREE_WAY_MATCH", "has_authorization": True, "authorized_amount_minor": 24850800, "beneficiary_ifsc": "ICIC0009182", "beneficiary_bank_masked": "••4201"},
     )
+    wrong_amt_summary = benchmark._summarize_arm(
+        "operated",
+        [workload[0]],
+        [{
+            "name": workload[0]["name"],
+            "category": workload[0]["category"],
+            "expected": "AUTHORIZED",
+            "first_actual": "AUTHORIZED",
+            "final_actual": "AUTHORIZED",
+            "actual": "AUTHORIZED",
+            "reason_code": "VERIFIED_THREE_WAY_MATCH",
+            "authorized_amount_minor": 100,
+            "beneficiary_ifsc": "HDFC0001428",
+            "beneficiary_bank_masked": "••4201",
+            "first_correct": False,
+            "correct": False,
+            "parsed_format": "unstructured_text",
+            "provider_request_id": "r1",
+            "first_elapsed_ms": 10.0,
+            "attempt_records": [{
+                "attempt": 1, "job_id": "j1", "status": "AUTHORIZED", "reason_code": "VERIFIED_THREE_WAY_MATCH",
+                "has_authorization": True, "authorized_amount_minor": 100, "beneficiary_ifsc": "HDFC0001428",
+                "beneficiary_bank_masked": "••4201", "provider_attempts": 1, "prompt_tokens": 10,
+                "completion_tokens": 2, "estimated_tariff_usd": 0.001, "elapsed_ms": 10.0,
+                "parsed_format": "unstructured_text", "provider_request_id": "r1",
+            }],
+            "provider_attempts": 1, "prompt_tokens": 10, "completion_tokens": 2,
+            "estimated_tariff_usd": 0.001, "elapsed_ms": 10.0,
+        }],
+    )
+    assert wrong_amt_summary["false_authorizations"] == 1

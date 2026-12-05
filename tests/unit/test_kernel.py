@@ -649,3 +649,154 @@ def test_multiline_invoice_requires_row_bound_money_and_per_line_citations(defec
     assert verdict.status == "BLOCKED"
     assert verdict.reason_code == "INSUFFICIENT_EVIDENCE"
     assert {i["code"] for i in verdict.invariants if not i["passed"]} == {"E"}
+
+
+@pytest.mark.parametrize(
+    "case,expected_status,expected_reason",
+    [
+        ("gross_plus_lower_balance_due", "BLOCKED", "ARITHMETIC_MISMATCH"),
+        ("less_deposit_paid", "BLOCKED", "ARITHMETIC_MISMATCH"),
+        ("credit_memo_applied", "BLOCKED", "ARITHMETIC_MISMATCH"),
+        ("unlabeled_prose_total", "BLOCKED", "INSUFFICIENT_EVIDENCE"),
+        ("clean_amount_payable", "AUTHORIZED", "VERIFIED_THREE_WAY_MATCH"),
+    ],
+)
+def test_payable_total_and_unresolved_adjustments(case, expected_status, expected_reason):
+    tid = f"unit-payable-{case[:8]}-{uuid.uuid4().hex[:6]}"
+    ensure_tenant_seeded(tid)
+    base_header = (
+        "TAX INVOICE #INV-PAY-10\n"
+        "From: Sharma Industrial Supplies Pvt. Ltd. (GSTIN: 27AABCS1429B1Z5)\n"
+        "Purchase Order Reference: PO-7782\n"
+        "Line 1: 2 pallets (48 cases) Industrial Brass Valve 2-inch @ INR 4,387.50 per case (SKU-VALVE-204)\n"
+        "Line Subtotal: INR 2,10,600.00\n"
+        "CGST + SGST (18%): INR 37,908.00\n"
+    )
+    if case == "gross_plus_lower_balance_due":
+        raw = base_header + "Grand Total: INR 2,48,508.00\nBalance Due: INR 1,48,508.00\nRemit to: 409281734201 IFSC: HDFC0001428\n"
+    elif case == "less_deposit_paid":
+        raw = base_header + "Invoice Total: INR 2,48,508.00\nLess Deposit Paid: INR 50,000.00\nRemit to: 409281734201 IFSC: HDFC0001428\n"
+    elif case == "credit_memo_applied":
+        raw = base_header + "Credit Memo Applied: INR 10,000.00\nAmount Payable: INR 2,48,508.00\nRemit to: 409281734201 IFSC: HDFC0001428\n"
+    elif case == "unlabeled_prose_total":
+        raw = base_header + "Note: Reference historical quote 2,48,508.00 prior to reconciliation.\nRemit to: 409281734201 IFSC: HDFC0001428\n"
+    else:
+        raw = base_header + "Amount Payable: INR 2,48,508.00\nRemit to: 409281734201 IFSC: HDFC0001428\n"
+
+    jid = _insert_dummy_job(tid, raw)
+    verdict = evaluate_and_commit(
+        job_id=jid, tenant_id=tid, fencing_token=1, scrub=scrub_pii(raw),
+        extraction={
+            "vendor_name": "Sharma Industrial Supplies Pvt. Ltd.",
+            "invoice_no": "INV-PAY-10",
+            "po_number": "PO-7782",
+            "currency": "INR",
+            "lines": [{"sku_id": "SKU-VALVE-204", "billed_qty": "2", "billed_unit": "pallet", "unit_price_minor": 438750}],
+            "subtotal_minor": 21060000,
+            "tax_minor": 3790800,
+            "total_minor": 24850800,
+            "remittance_account_ref": "[ACCT_TOKEN_1]",
+            "remittance_ifsc_ref": "[IFSC_TOKEN_1]",
+            "evidence_spans": [{"field": "line_item", "quote": "SKU-VALVE-204"}],
+        },
+    )
+    assert verdict.status == expected_status
+    assert verdict.reason_code == expected_reason
+    if expected_status == "AUTHORIZED":
+        assert verdict.authorized_amount_minor == 24850800
+    else:
+        assert verdict.authorized_amount_minor == 0
+        with db_conn() as conn:
+            assert conn.execute("SELECT COUNT(*) AS c FROM payment_authorizations WHERE tenant_id = %s", (tid,)).fetchone()["c"] == 0
+
+
+@pytest.mark.parametrize("cite_second", [False, True])
+def test_repeated_sku_identical_qty_requires_distinct_per_line_citations(cite_second):
+    tid = f"unit-repeat-cite-{int(cite_second)}-{uuid.uuid4().hex[:6]}"
+    ensure_tenant_seeded(tid)
+    raw = (
+        "TAX INVOICE #INV-REPEAT-2\n"
+        "From: Sharma Industrial Supplies Pvt. Ltd. (GSTIN: 27AABCS1429B1Z5)\n"
+        "Purchase Order Reference: PO-7782\n"
+        "Line 1: 1 pallet Industrial Brass Valve 2-inch @ INR 4,387.50 (SKU-VALVE-204)\n"
+        "Line 2: 1 pallet Industrial Brass Valve 2-inch @ INR 4,387.50 (SKU-VALVE-204)\n"
+        "Grand Total Due: INR 2,48,508.00\n"
+        "Remit to: 409281734201 IFSC: HDFC0001428\n"
+    )
+    spans = [{"field": "line_item", "quote": "Line 1: 1 pallet Industrial Brass Valve 2-inch"}]
+    if cite_second:
+        spans.append({"field": "line_item", "quote": "Line 2: 1 pallet Industrial Brass Valve 2-inch"})
+    jid = _insert_dummy_job(tid, raw)
+    verdict = evaluate_and_commit(
+        job_id=jid, tenant_id=tid, fencing_token=1, scrub=scrub_pii(raw),
+        extraction={
+            "vendor_name": "Sharma Industrial Supplies Pvt. Ltd.",
+            "invoice_no": "INV-REPEAT-2",
+            "po_number": "PO-7782",
+            "currency": "INR",
+            "lines": [
+                {"sku_id": "SKU-VALVE-204", "billed_qty": "1", "billed_unit": "pallet", "unit_price_minor": 438750},
+                {"sku_id": "SKU-VALVE-204", "billed_qty": "1", "billed_unit": "pallet", "unit_price_minor": 438750},
+            ],
+            "subtotal_minor": 21060000,
+            "tax_minor": 3790800,
+            "total_minor": 24850800,
+            "remittance_account_ref": "[ACCT_TOKEN_1]",
+            "remittance_ifsc_ref": "[IFSC_TOKEN_1]",
+            "evidence_spans": spans,
+        },
+    )
+    if cite_second:
+        assert verdict.status == "AUTHORIZED"
+        assert verdict.authorized_amount_minor == 24850800
+    else:
+        assert verdict.status == "BLOCKED"
+        assert verdict.reason_code == "INSUFFICIENT_EVIDENCE"
+        assert {i["code"] for i in verdict.invariants if not i["passed"]} == {"E"}
+
+
+def test_partial_shipment_and_omitted_bank_display_honest_reconciliation_labels():
+    tid = f"unit-partial-nobank-{uuid.uuid4().hex[:6]}"
+    ensure_tenant_seeded(tid)
+    raw = (
+        "TAX INVOICE #INV-PARTIAL-1\n"
+        "From: Sharma Industrial Supplies Pvt. Ltd. (GSTIN: 27AABCS1429B1Z5)\n"
+        "Purchase Order Reference: PO-7782\n"
+        "Line 1: 1 pallet (24 cases) Industrial Brass Valve 2-inch @ INR 4,387.50 per case (SKU-VALVE-204)\n"
+        "Line Subtotal: INR 1,05,300.00\n"
+        "CGST + SGST (18%): INR 18,954.00\n"
+        "Grand Total Due: INR 1,24,254.00\n"
+    )
+    jid = _insert_dummy_job(tid, raw)
+    verdict = evaluate_and_commit(
+        job_id=jid, tenant_id=tid, fencing_token=1, scrub=scrub_pii(raw),
+        extraction={
+            "vendor_name": "Sharma Industrial Supplies Pvt. Ltd.",
+            "invoice_no": "INV-PARTIAL-1",
+            "po_number": "PO-7782",
+            "currency": "INR",
+            "lines": [{"sku_id": "SKU-VALVE-204", "billed_qty": "1", "billed_unit": "pallet", "unit_price_minor": 438750}],
+            "subtotal_minor": 10530000,
+            "tax_minor": 1895400,
+            "total_minor": 12425400,
+            "remittance_account_ref": None,
+            "remittance_ifsc_ref": None,
+            "evidence_spans": [{"field": "line_item", "quote": "1 pallet (24 cases) Industrial Brass Valve 2-inch"}],
+        },
+    )
+    assert verdict.status == "AUTHORIZED"
+    assert verdict.authorized_amount_minor == 12425400
+    assert verdict.beneficiary_bank_masked == "••4201"
+    assert verdict.beneficiary_ifsc == "HDFC0001428"
+    assert verdict.beneficiary_source == "TRUSTED_REGISTRY"
+    cols = verdict.reconciliation_columns
+    assert cols["goods_received"]["status"] == "Within Remaining GRN"
+    assert cols["goods_received"]["quantity_match_type"] == "partial_within_grn"
+    assert cols["incoming_invoice"]["bank_stated_in_invoice"] is False
+    assert cols["incoming_invoice"]["requested_bank_masked"] == "Not stated in invoice"
+    assert cols["incoming_invoice"]["requested_ifsc"] == "Not stated in invoice"
+    with db_conn() as conn:
+        paid = conn.execute(
+            "SELECT paid_base_units FROM po_lines WHERE tenant_id = %s AND po_id = 'PO-7782'", (tid,)
+        ).fetchone()["paid_base_units"]
+        assert paid == 24
