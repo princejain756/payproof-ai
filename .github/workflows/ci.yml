@@ -78,9 +78,9 @@ jobs:
           wait_ready "$GITHUB_SHA"
           docker compose -p "$COMPOSE_PROJECT" exec -T verify-worker python -c \
             "import urllib.request; print(urllib.request.urlopen('http://127.0.0.1:8001/health/live').read().decode())" |
-            jq -e --arg sha "$GITHUB_SHA" '.commit_sha == $sha'
+            jq -e --arg sha "$GITHUB_SHA" '.commit_sha == $sha and .db_role == "payproof_worker" and .is_superuser == false'
           curl --fail --silent --show-error http://127.0.0.1:8086/api/capabilities |
-            jq -e '.db_role == "payproof_api" and .worker_health == "http_200"'
+            jq -e '.db_role == "payproof_api" and .worker_health == "http_200" and .worker_db_role == "payproof_worker" and .worker_is_superuser == false'
 
           AUTH_RUN=$(curl --fail --silent --show-error -X POST http://127.0.0.1:8086/api/runs \
             -H 'Content-Type: application/json' -H 'X-Sandbox-Run-Id: ci-release-stack' \

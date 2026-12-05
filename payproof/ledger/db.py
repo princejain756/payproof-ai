@@ -72,8 +72,16 @@ def init_db() -> bool:
                 ALTER TABLE vendors ADD COLUMN IF NOT EXISTS gstin TEXT NOT NULL DEFAULT '';
                 ALTER TABLE sandbox_tenants ADD COLUMN IF NOT EXISTS is_demo BOOLEAN NOT NULL DEFAULT TRUE;
                 ALTER TABLE sandbox_tenants ALTER COLUMN expires_at DROP NOT NULL;
+                ALTER TABLE provider_usage_ledger ADD COLUMN IF NOT EXISTS is_demo BOOLEAN NOT NULL DEFAULT TRUE;
                 CREATE INDEX IF NOT EXISTS idx_provider_usage_tenant_recorded ON provider_usage_ledger (tenant_id, recorded_at);
+                CREATE INDEX IF NOT EXISTS idx_provider_usage_demo_recorded ON provider_usage_ledger (is_demo, recorded_at);
                 CREATE UNIQUE INDEX IF NOT EXISTS uq_po_lines_sku ON po_lines (tenant_id, po_id, sku_id);
+                UPDATE provider_usage_ledger pul
+                SET is_demo = FALSE
+                FROM sandbox_tenants st
+                WHERE st.tenant_id = pul.tenant_id
+                  AND st.is_demo IS FALSE
+                  AND pul.is_demo IS TRUE;
                 ALTER TABLE verification_jobs
                     ADD COLUMN IF NOT EXISTS trace_id TEXT NOT NULL DEFAULT '',
                     ADD COLUMN IF NOT EXISTS commit_sha TEXT NOT NULL DEFAULT '',
@@ -102,6 +110,57 @@ def init_db() -> bool:
                     ) THEN
                         ALTER TABLE verification_jobs ADD CONSTRAINT chk_processing_requires_lease
                             CHECK (status <> 'PROCESSING' OR lease_until IS NOT NULL) NOT VALID;
+                    END IF;
+                    IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'chk_tcs_price_pos' AND conrelid = 'tenant_catalog_skus'::regclass) THEN
+                        ALTER TABLE tenant_catalog_skus ADD CONSTRAINT chk_tcs_price_pos CHECK (contract_unit_price_minor > 0) NOT VALID;
+                    END IF;
+                    IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'chk_tcs_tax_bps' AND conrelid = 'tenant_catalog_skus'::regclass) THEN
+                        ALTER TABLE tenant_catalog_skus ADD CONSTRAINT chk_tcs_tax_bps CHECK (tax_bps >= 0 AND tax_bps <= 10000) NOT VALID;
+                    END IF;
+                    IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'chk_tcs_tol_bps' AND conrelid = 'tenant_catalog_skus'::regclass) THEN
+                        ALTER TABLE tenant_catalog_skus ADD CONSTRAINT chk_tcs_tol_bps CHECK (tolerance_bps >= 0 AND tolerance_bps <= 10000) NOT VALID;
+                    END IF;
+                    IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'fk_tcs_vendor' AND conrelid = 'tenant_catalog_skus'::regclass) THEN
+                        ALTER TABLE tenant_catalog_skus ADD CONSTRAINT fk_tcs_vendor FOREIGN KEY (tenant_id, vendor_id) REFERENCES vendors(tenant_id, vendor_id) ON DELETE CASCADE NOT VALID;
+                    END IF;
+                    IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'fk_po_vendor' AND conrelid = 'purchase_orders'::regclass) THEN
+                        ALTER TABLE purchase_orders ADD CONSTRAINT fk_po_vendor FOREIGN KEY (tenant_id, vendor_id) REFERENCES vendors(tenant_id, vendor_id) ON DELETE CASCADE NOT VALID;
+                    END IF;
+                    IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'chk_po_currency' AND conrelid = 'purchase_orders'::regclass) THEN
+                        ALTER TABLE purchase_orders ADD CONSTRAINT chk_po_currency CHECK (currency ~ '^[A-Z]{3}$') NOT VALID;
+                    END IF;
+                    IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'chk_po_status' AND conrelid = 'purchase_orders'::regclass) THEN
+                        ALTER TABLE purchase_orders ADD CONSTRAINT chk_po_status CHECK (status IN ('OPEN', 'CLOSED', 'CANCELLED')) NOT VALID;
+                    END IF;
+                    IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'chk_po_lines_ordered_pos' AND conrelid = 'po_lines'::regclass) THEN
+                        ALTER TABLE po_lines ADD CONSTRAINT chk_po_lines_ordered_pos CHECK (ordered_base_units > 0) NOT VALID;
+                    END IF;
+                    IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'chk_po_lines_price_pos' AND conrelid = 'po_lines'::regclass) THEN
+                        ALTER TABLE po_lines ADD CONSTRAINT chk_po_lines_price_pos CHECK (unit_price_minor > 0) NOT VALID;
+                    END IF;
+                    IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'chk_po_lines_tax_bps' AND conrelid = 'po_lines'::regclass) THEN
+                        ALTER TABLE po_lines ADD CONSTRAINT chk_po_lines_tax_bps CHECK (tax_bps >= 0 AND tax_bps <= 10000) NOT VALID;
+                    END IF;
+                    IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'chk_po_lines_tol_bps' AND conrelid = 'po_lines'::regclass) THEN
+                        ALTER TABLE po_lines ADD CONSTRAINT chk_po_lines_tol_bps CHECK (tolerance_bps >= 0 AND tolerance_bps <= 10000) NOT VALID;
+                    END IF;
+                    IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'chk_po_lines_paid_nonneg' AND conrelid = 'po_lines'::regclass) THEN
+                        ALTER TABLE po_lines ADD CONSTRAINT chk_po_lines_paid_nonneg CHECK (paid_base_units >= 0) NOT VALID;
+                    END IF;
+                    IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'uq_goods_receipts_tenant_grn_po' AND conrelid = 'goods_receipts'::regclass) THEN
+                        ALTER TABLE goods_receipts ADD CONSTRAINT uq_goods_receipts_tenant_grn_po UNIQUE (tenant_id, grn_id, po_id);
+                    END IF;
+                    IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'fk_grn_po' AND conrelid = 'goods_receipts'::regclass) THEN
+                        ALTER TABLE goods_receipts ADD CONSTRAINT fk_grn_po FOREIGN KEY (tenant_id, po_id) REFERENCES purchase_orders(tenant_id, po_id) ON DELETE CASCADE NOT VALID;
+                    END IF;
+                    IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'chk_grn_lines_received_nonneg' AND conrelid = 'grn_lines'::regclass) THEN
+                        ALTER TABLE grn_lines ADD CONSTRAINT chk_grn_lines_received_nonneg CHECK (received_base_units >= 0) NOT VALID;
+                    END IF;
+                    IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'fk_grn_lines_grn_po' AND conrelid = 'grn_lines'::regclass) THEN
+                        ALTER TABLE grn_lines ADD CONSTRAINT fk_grn_lines_grn_po FOREIGN KEY (tenant_id, grn_id, po_id) REFERENCES goods_receipts(tenant_id, grn_id, po_id) ON DELETE CASCADE NOT VALID;
+                    END IF;
+                    IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'fk_grn_lines_po_sku' AND conrelid = 'grn_lines'::regclass) THEN
+                        ALTER TABLE grn_lines ADD CONSTRAINT fk_grn_lines_po_sku FOREIGN KEY (tenant_id, po_id, sku_id) REFERENCES po_lines(tenant_id, po_id, sku_id) ON DELETE CASCADE NOT VALID;
                     END IF;
                 END $$;
                 ALTER TABLE po_lines DROP CONSTRAINT IF EXISTS po_lines_sku_id_fkey;
@@ -137,16 +196,24 @@ def init_db() -> bool:
             sch_id = sql.Identifier(schema_name)
             try:
                 api_pw = os.getenv("API_DB_PASSWORD", "payproof_api_local")
+                worker_pw = os.getenv("WORKER_DB_PASSWORD", "payproof_worker_local")
                 cur.execute("SELECT set_config('payproof.api_pw', %s, true)", (api_pw,))
+                cur.execute("SELECT set_config('payproof.worker_pw', %s, true)", (worker_pw,))
                 cur.execute("""
                     DO $$
                     DECLARE
-                        pw TEXT := current_setting('payproof.api_pw', true);
+                        api_pw TEXT := current_setting('payproof.api_pw', true);
+                        worker_pw TEXT := current_setting('payproof.worker_pw', true);
                     BEGIN
                         IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'payproof_api') THEN
-                            EXECUTE format('CREATE ROLE payproof_api LOGIN PASSWORD %L', pw);
+                            EXECUTE format('CREATE ROLE payproof_api LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOREPLICATION NOBYPASSRLS PASSWORD %L', api_pw);
                         ELSE
-                            EXECUTE format('ALTER ROLE payproof_api WITH LOGIN PASSWORD %L', pw);
+                            EXECUTE format('ALTER ROLE payproof_api WITH LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOREPLICATION NOBYPASSRLS PASSWORD %L', api_pw);
+                        END IF;
+                        IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'payproof_worker') THEN
+                            EXECUTE format('CREATE ROLE payproof_worker LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOREPLICATION NOBYPASSRLS PASSWORD %L', worker_pw);
+                        ELSE
+                            EXECUTE format('ALTER ROLE payproof_worker WITH LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOREPLICATION NOBYPASSRLS PASSWORD %L', worker_pw);
                         END IF;
                     EXCEPTION WHEN insufficient_privilege THEN
                         NULL;
@@ -433,14 +500,30 @@ def init_db() -> bool:
                     AS $fn$
                     SELECT jsonb_build_object(
                         'stalled_jobs', (
-                            SELECT COUNT(*) FROM {sch}.verification_jobs
-                            WHERE status = 'QUEUED' AND preset <> 'crash_recovery_test'
-                              AND created_at < NOW() - INTERVAL '30 seconds'
+                            SELECT COUNT(*) FROM {sch}.verification_jobs vj
+                            JOIN {sch}.sandbox_tenants st ON st.tenant_id = vj.tenant_id
+                            WHERE st.is_demo IS TRUE
+                              AND vj.status = 'QUEUED' AND vj.preset <> 'crash_recovery_test'
+                              AND vj.created_at < NOW() - INTERVAL '30 seconds'
                         ),
                         'expired_processing_jobs', (
-                            SELECT COUNT(*) FROM {sch}.verification_jobs
-                            WHERE status = 'PROCESSING' AND preset <> 'crash_recovery_test'
-                              AND (lease_until IS NULL OR lease_until < pg_catalog.clock_timestamp() - INTERVAL '30 seconds')
+                            SELECT COUNT(*) FROM {sch}.verification_jobs vj
+                            JOIN {sch}.sandbox_tenants st ON st.tenant_id = vj.tenant_id
+                            WHERE st.is_demo IS TRUE
+                              AND vj.status = 'PROCESSING' AND vj.preset <> 'crash_recovery_test'
+                              AND (vj.lease_until IS NULL OR vj.lease_until < pg_catalog.clock_timestamp() - INTERVAL '30 seconds')
+                        ),
+                        'production_queue_unhealthy', (
+                            SELECT EXISTS (
+                                SELECT 1 FROM {sch}.verification_jobs vj
+                                JOIN {sch}.sandbox_tenants st ON st.tenant_id = vj.tenant_id
+                                WHERE st.is_demo IS FALSE
+                                  AND vj.preset <> 'crash_recovery_test'
+                                  AND (
+                                      (vj.status = 'QUEUED' AND vj.created_at < NOW() - INTERVAL '30 seconds')
+                                      OR (vj.status = 'PROCESSING' AND (vj.lease_until IS NULL OR vj.lease_until < pg_catalog.clock_timestamp() - INTERVAL '30 seconds'))
+                                  )
+                            )
                         ),
                         'active_workers', (
                             SELECT COUNT(*) FROM {sch}.worker_heartbeats
@@ -550,15 +633,27 @@ def init_db() -> bool:
                     AS $fn$
                     DECLARE
                         v_is_demo BOOLEAN;
+                        v_sku_vendor TEXT;
+                        v_po_vendor TEXT;
                     BEGIN
                         SELECT is_demo INTO v_is_demo
                         FROM {sch}.sandbox_tenants
                         WHERE tenant_id = NEW.tenant_id;
 
-                        IF EXISTS (
-                            SELECT 1 FROM {sch}.tenant_catalog_skus
-                            WHERE tenant_id = NEW.tenant_id AND sku_id = NEW.sku_id
-                        ) THEN
+                        SELECT vendor_id INTO v_sku_vendor
+                        FROM {sch}.tenant_catalog_skus
+                        WHERE tenant_id = NEW.tenant_id AND sku_id = NEW.sku_id;
+                        IF FOUND THEN
+                            IF v_is_demo IS FALSE AND TG_TABLE_NAME = 'po_lines' THEN
+                                SELECT vendor_id INTO v_po_vendor
+                                FROM {sch}.purchase_orders
+                                WHERE tenant_id = NEW.tenant_id AND po_id = NEW.po_id;
+                                IF v_po_vendor IS NOT NULL AND v_po_vendor <> v_sku_vendor THEN
+                                    RAISE EXCEPTION 'SKU % vendor % does not match PO % vendor %',
+                                        NEW.sku_id, v_sku_vendor, NEW.po_id, v_po_vendor
+                                        USING ERRCODE = '23503';
+                                END IF;
+                            END IF;
                             RETURN NEW;
                         END IF;
 
@@ -604,6 +699,20 @@ def init_db() -> bool:
                         ) TO payproof_api;
                         GRANT EXECUTE ON FUNCTION {sch}.get_sandbox_job_bundle(TEXT, UUID) TO payproof_api;
                         GRANT EXECUTE ON FUNCTION {sch}.get_api_health_and_metrics() TO payproof_api;
+
+                        REVOKE ALL ON ALL TABLES IN SCHEMA {sch} FROM payproof_worker;
+                        REVOKE ALL ON ALL SEQUENCES IN SCHEMA {sch} FROM payproof_worker;
+                        REVOKE CREATE ON SCHEMA {sch} FROM payproof_worker;
+                        REVOKE CREATE ON SCHEMA public FROM payproof_worker;
+                        GRANT USAGE ON SCHEMA {sch} TO payproof_worker;
+                        GRANT SELECT ON {sch}.catalog_skus, {sch}.tenant_catalog_skus TO payproof_worker;
+                        GRANT SELECT, INSERT, UPDATE, DELETE ON {sch}.sandbox_tenants TO payproof_worker;
+                        GRANT SELECT, INSERT ON {sch}.vendors, {sch}.purchase_orders, {sch}.goods_receipts, {sch}.grn_lines TO payproof_worker;
+                        GRANT SELECT, INSERT ON {sch}.po_lines TO payproof_worker;
+                        GRANT UPDATE (paid_base_units) ON {sch}.po_lines TO payproof_worker;
+                        GRANT SELECT, INSERT, UPDATE ON {sch}.verification_jobs, {sch}.ops_trace_spans, {sch}.worker_heartbeats TO payproof_worker;
+                        GRANT SELECT, INSERT ON {sch}.payment_authorizations, {sch}.provider_usage_ledger TO payproof_worker;
+                        GRANT USAGE, SELECT ON SEQUENCE {sch}.provider_usage_ledger_usage_id_seq TO payproof_worker;
                     EXCEPTION WHEN undefined_object OR insufficient_privilege THEN
                         NULL;
                     END $$;

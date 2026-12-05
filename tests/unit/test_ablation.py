@@ -169,3 +169,100 @@ def test_retry_cost_and_accuracy_use_all_attempts_in_interleaved_order(monkeypat
         }],
     )
     assert leaked_auth_summary["false_authorizations"] == 1
+
+
+def test_reconcile_database_checks_registry_hash_tenant_and_cardinality(monkeypatch):
+    import hashlib
+    import sys
+
+    reg_hash = hashlib.sha256(b"VND-SHARMA:409281734201:HDFC0001428").hexdigest()
+    state = {"reg_hash": reg_hash, "auth_tenant": "t-ok", "tenant_auth_total": 1}
+
+    class FakeCursor:
+        def __init__(self):
+            self.sql = ""
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def execute(self, query, params=None):
+            self.sql = query
+
+        def fetchall(self):
+            if "FROM verification_jobs" in self.sql:
+                return [{"job_id": "j-1", "tenant_id": "t-ok", "status": "AUTHORIZED"}]
+            if "FROM payment_authorizations" in self.sql:
+                return [{
+                    "auth_id": "a-1",
+                    "job_id": "j-1",
+                    "tenant_id": state["auth_tenant"],
+                    "vendor_id": "VND-SHARMA",
+                    "po_id": "PO-7790",
+                    "authorized_amount_minor": 24850800,
+                    "currency": "INR",
+                    "beneficiary_bank_masked": "••4201",
+                    "beneficiary_ifsc": "HDFC0001428",
+                    "beneficiary_source": "TRUSTED_REGISTRY",
+                    "beneficiary_registry_hash": state["reg_hash"],
+                }]
+            if "FROM po_lines" in self.sql:
+                return [{"tenant_id": "t-ok", "po_id": "PO-7790", "sku_id": "SKU-VALVE-204", "paid_base_units": "48"}]
+            return []
+
+        def fetchone(self):
+            if "COUNT(*)" in self.sql and "FROM payment_authorizations" in self.sql:
+                return {"cnt": state["tenant_auth_total"]}
+            return None
+
+    class FakeConn:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def cursor(self):
+            return FakeCursor()
+
+    monkeypatch.setitem(sys.modules, "psycopg", SimpleNamespace(connect=lambda *a, **kw: FakeConn()))
+    arms = [{
+        "mode": "operated",
+        "items": [{
+            "name": "structured_edi_po-7790_0",
+            "expected": "AUTHORIZED",
+            "expected_po_id": "PO-7790",
+            "expected_vendor_id": "VND-SHARMA",
+            "expected_sku_id": "SKU-VALVE-204",
+            "expected_debit_base_units": "48",
+            "expected_currency": "INR",
+            "expected_bank_account": "409281734201",
+            "expected_ifsc": "HDFC0001428",
+            "expected_bank_last4": "4201",
+            "attempt_records": [{
+                "job_id": "j-1",
+                "tenant_id": "t-ok",
+                "status": "AUTHORIZED",
+                "authorized_amount_minor": 24850800,
+            }],
+        }],
+    }]
+
+    ok_res = benchmark._reconcile_database("postgresql://fake", arms)
+    assert ok_res["reconciled"] is True and ok_res["discrepancies"] == []
+
+    state["reg_hash"] = "0" * 64
+    bad_hash = benchmark._reconcile_database("postgresql://fake", arms)
+    assert bad_hash["reconciled"] is False
+
+    state["reg_hash"] = reg_hash
+    state["auth_tenant"] = "t-wrong"
+    bad_tenant = benchmark._reconcile_database("postgresql://fake", arms)
+    assert bad_tenant["reconciled"] is False
+
+    state["auth_tenant"] = "t-ok"
+    state["tenant_auth_total"] = 2
+    stray_auth = benchmark._reconcile_database("postgresql://fake", arms)
+    assert stray_auth["reconciled"] is False

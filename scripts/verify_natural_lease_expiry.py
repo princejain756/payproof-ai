@@ -23,8 +23,9 @@ import payproof.worker as worker
 
 
 def main() -> None:
-    init_db()
-    ensure_catalog_seeded()
+    if os.getenv("SKIP_DB_INIT", "").lower() != "true":
+        init_db()
+        ensure_catalog_seeded()
 
     tid = f"natural-lease-{uuid.uuid4().hex[:8]}"
     t0 = time.perf_counter()

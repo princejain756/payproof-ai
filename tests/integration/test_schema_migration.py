@@ -1,3 +1,4 @@
+import re
 import uuid
 from contextlib import contextmanager
 
@@ -19,12 +20,14 @@ def test_init_db_migrates_existing_ledger_in_place(monkeypatch):
     legacy_columns = (
         "gstin", "is_demo", "trace_id TEXT NOT NULL DEFAULT", "commit_sha TEXT NOT NULL DEFAULT '',", "policy_version",
         "attempt_count", "provider_attempts", "allow_cache", "start_time_ns", "end_time_ns",
-        "CONSTRAINT uq_po_lines_sku",
+        "CONSTRAINT uq_po_lines_sku", "CONSTRAINT fk_", "CONSTRAINT chk_", "CONSTRAINT uq_goods_receipts_",
+        "CREATE INDEX IF NOT EXISTS idx_provider_usage_demo_recorded",
     )
     legacy_schema = "\n".join(
         line for line in legacy_schema.splitlines()
         if not line.lstrip().startswith(legacy_columns)
     )
+    legacy_schema = re.sub(r",(\s*\n\s*\);)", r"\1", legacy_schema)
     with db.db_conn() as conn:
         conn.execute(sql.SQL("CREATE SCHEMA {}").format(sql.Identifier(schema)))
 
@@ -90,6 +93,18 @@ def test_init_db_migrates_existing_ledger_in_place(monkeypatch):
             assert conn.execute(
                 "SELECT is_demo FROM sandbox_tenants WHERE tenant_id = 'existing'"
             ).fetchone()["is_demo"] is True
+            assert conn.execute(
+                "SELECT 1 FROM information_schema.columns WHERE table_schema = %s AND table_name = 'provider_usage_ledger' AND column_name = 'is_demo'",
+                (schema,),
+            ).fetchone() is not None
+            for con in (
+                "fk_tcs_vendor", "fk_po_vendor", "fk_grn_po", "fk_grn_lines_grn_po",
+                "fk_grn_lines_po_sku", "uq_goods_receipts_tenant_grn_po", "chk_po_lines_ordered_pos",
+            ):
+                assert conn.execute(
+                    "SELECT 1 FROM pg_constraint c JOIN pg_namespace n ON n.oid = c.connamespace WHERE n.nspname = %s AND c.conname = %s",
+                    (schema, con),
+                ).fetchone() is not None
             assert conn.execute(
                 "SELECT authorized_amount_minor FROM payment_authorizations"
             ).fetchone()["authorized_amount_minor"] == -10

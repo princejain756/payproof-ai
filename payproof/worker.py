@@ -51,8 +51,27 @@ class HealthHandler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         if self.path in ("/healthz", "/health/live", "/"):
+            db_role = "unknown"
+            is_superuser = None
+            try:
+                with db_conn() as conn:
+                    with conn.cursor() as cur:
+                        cur.execute(
+                            "SELECT current_user AS db_role, rolsuper AS is_superuser "
+                            "FROM pg_roles WHERE rolname = current_user"
+                        )
+                        row = cur.fetchone()
+                        if row:
+                            db_role = row["db_role"]
+                            is_superuser = bool(row["is_superuser"])
+            except Exception:
+                pass
             self._send_json(200, {
-                "status": "ok", "service": "payproof-verify-worker", "commit_sha": GIT_SHA,
+                "status": "ok",
+                "service": "payproof-verify-worker",
+                "commit_sha": GIT_SHA,
+                "db_role": db_role,
+                "is_superuser": is_superuser,
             })
         else:
             self._send_json(404, {"detail": "Not found"})
@@ -130,8 +149,10 @@ def claim_next_job(worker_id: str, lease_seconds: int = LEASE_SECONDS, target_jo
             cur.execute(
                 f"""
                 SELECT vj.job_id, vj.trace_id FROM verification_jobs vj
+                JOIN sandbox_tenants st ON st.tenant_id = vj.tenant_id
                 WHERE {available} AND {scope} AND vj.attempt_count < %s
                 ORDER BY
+                    st.is_demo ASC,
                     (SELECT COUNT(*) FROM verification_jobs act
                      WHERE act.tenant_id = vj.tenant_id AND act.status = 'PROCESSING' AND act.lease_until IS NOT NULL AND act.lease_until > clock_timestamp()) ASC,
                     (SELECT COUNT(*) FROM provider_usage_ledger pul
@@ -231,10 +252,9 @@ def recent_provider_attempts(cur) -> int:
 def recent_demo_provider_attempts(cur) -> int:
     cur.execute("""
         SELECT COUNT(*) AS attempts
-        FROM provider_usage_ledger pul
-        JOIN sandbox_tenants st ON st.tenant_id = pul.tenant_id
-        WHERE st.is_demo IS TRUE
-          AND pul.recorded_at > clock_timestamp() - INTERVAL '24 hours'
+        FROM provider_usage_ledger
+        WHERE is_demo IS TRUE
+          AND recorded_at > clock_timestamp() - INTERVAL '24 hours'
     """)
     return int(cur.fetchone()["attempts"])
 
@@ -288,8 +308,8 @@ def _reserve_provider_attempt(job_id: str, fencing_token: int) -> bool:
             if not updated:
                 return False
             cur.execute(
-                "INSERT INTO provider_usage_ledger (job_id, tenant_id) VALUES (%s, %s)",
-                (job_id, updated["tenant_id"]),
+                "INSERT INTO provider_usage_ledger (job_id, tenant_id, is_demo) VALUES (%s, %s, %s)",
+                (job_id, updated["tenant_id"], bool(row["is_demo"])),
             )
             return True
 
@@ -420,6 +440,7 @@ async def _process_job(job, trace_id, allow_cache, commit_entitlement):
         status="ok",
         duration_ms=scrub_ms,
         start_time_ns=scrub_started_ns,
+        fencing_token=fencing_token,
         attributes={
             "tokens_masked": len(scrub.mappings),
             "quarantined_directives_count": len(scrub.quarantined_directives),
@@ -449,6 +470,7 @@ async def _process_job(job, trace_id, allow_cache, commit_entitlement):
         status="error" if ext.upstream_error else "ok",
         duration_ms=ext_ms,
         start_time_ns=extract_started_ns,
+        fencing_token=fencing_token,
         attributes={
             "retrieval_engine": ext.retrieval_engine,
             "candidate_sku_count": ext.candidate_sku_count,
@@ -617,7 +639,8 @@ async def run_lease_loop(poll_interval: float = 0.25):
 
 
 if __name__ == "__main__":
-    init_db()
-    ensure_catalog_seeded()
+    if os.getenv("SKIP_DB_INIT", "").lower() != "true":
+        init_db()
+        ensure_catalog_seeded()
     start_health_server()
     asyncio.run(run_lease_loop())

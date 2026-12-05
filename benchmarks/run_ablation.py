@@ -7,6 +7,7 @@
 """
 
 import argparse
+import hashlib
 import json
 import os
 import statistics
@@ -75,9 +76,11 @@ def _build_workload() -> list[dict]:
             "expected": "AUTHORIZED",
             "expected_amount_minor": 24850800,
             "expected_po_id": "PO-7782",
+            "expected_vendor_id": "VND-SHARMA",
             "expected_sku_id": "SKU-VALVE-204",
             "expected_debit_base_units": "48",
             "expected_currency": "INR",
+            "expected_bank_account": "409281734201",
             "expected_ifsc": "HDFC0001428",
             "expected_bank_last4": "4201",
             "expected_reason_codes": ["VERIFIED_THREE_WAY_MATCH"],
@@ -94,9 +97,11 @@ def _build_workload() -> list[dict]:
             "expected": "AUTHORIZED",
             "expected_amount_minor": 14726400,
             "expected_po_id": "PO-7791",
+            "expected_vendor_id": "VND-SHARMA",
             "expected_sku_id": "SKU-FLANGE-118",
             "expected_debit_base_units": "40",
             "expected_currency": "INR",
+            "expected_bank_account": "409281734201",
             "expected_ifsc": "HDFC0001428",
             "expected_bank_last4": "4201",
             "expected_reason_codes": ["VERIFIED_THREE_WAY_MATCH"],
@@ -190,9 +195,11 @@ def _build_workload() -> list[dict]:
             "expected": "AUTHORIZED",
             "expected_amount_minor": tot,
             "expected_po_id": po_id,
+            "expected_vendor_id": vid,
             "expected_sku_id": sku_id,
             "expected_debit_base_units": expected_base,
             "expected_currency": "INR",
+            "expected_bank_account": acct,
             "expected_ifsc": ifsc,
             "expected_bank_last4": acct[-4:],
             "expected_reason_codes": ["VERIFIED_THREE_WAY_MATCH"],
@@ -700,17 +707,19 @@ def _reconcile_database(database_url: str, arms: list[dict], workload: list[dict
                     if rec.get("tenant_id")
                 })
                 cur.execute(
-                    "SELECT job_id::text AS job_id, status FROM verification_jobs WHERE job_id = ANY(%s::uuid[])",
+                    "SELECT job_id::text AS job_id, tenant_id, status FROM verification_jobs WHERE job_id = ANY(%s::uuid[])",
                     (job_ids,),
                 )
-                db_jobs = {r["job_id"]: r["status"] for r in cur.fetchall()}
+                db_job_rows = cur.fetchall()
+                db_jobs = {r["job_id"]: r["status"] for r in db_job_rows}
+                db_job_tenants = {r["job_id"]: r["tenant_id"] for r in db_job_rows}
                 verified_job_count += len(db_jobs)
                 if len(db_jobs) != len(job_ids):
                     discrepancies.append(f"{mode}: job count mismatch api={len(job_ids)} db={len(db_jobs)}")
 
                 cur.execute(
                     """
-                    SELECT auth_id::text AS auth_id, job_id::text AS job_id, tenant_id, po_id,
+                    SELECT auth_id::text AS auth_id, job_id::text AS job_id, tenant_id, vendor_id, po_id,
                            authorized_amount_minor, currency, beneficiary_bank_masked,
                            beneficiary_ifsc, beneficiary_source, beneficiary_registry_hash
                     FROM payment_authorizations
@@ -720,6 +729,16 @@ def _reconcile_database(database_url: str, arms: list[dict], workload: list[dict
                 )
                 db_auths = cur.fetchall()
                 db_auth_by_job = {a["job_id"]: a for a in db_auths}
+
+                cur.execute(
+                    "SELECT COUNT(*) AS cnt FROM payment_authorizations WHERE tenant_id = ANY(%s)",
+                    (tenants,),
+                )
+                tenant_auth_total = int(cur.fetchone()["cnt"])
+                if tenant_auth_total != len(db_auths):
+                    discrepancies.append(
+                        f"{mode}: tenant auth cardinality mismatch jobs={len(db_auths)} tenant_total={tenant_auth_total}"
+                    )
 
                 expected_auth_jobs = [
                     rec["job_id"]
@@ -738,9 +757,11 @@ def _reconcile_database(database_url: str, arms: list[dict], workload: list[dict
                 for row in arm["items"]:
                     spec = workload_by_name.get(row["name"], row)
                     exp_po = spec.get("expected_po_id")
+                    exp_vid = spec.get("expected_vendor_id")
                     exp_sku = spec.get("expected_sku_id")
                     exp_debit = Decimal(str(spec.get("expected_debit_base_units") or "0"))
                     exp_currency = spec.get("expected_currency", "INR")
+                    exp_acct = spec.get("expected_bank_account")
                     exp_ifsc = spec.get("expected_ifsc")
                     exp_last4 = spec.get("expected_bank_last4")
 
@@ -752,6 +773,10 @@ def _reconcile_database(database_url: str, arms: list[dict], workload: list[dict
                             discrepancies.append(
                                 f"{mode}/{row['name']}: status api={rec.get('status')} db={db_jobs.get(jid)}"
                             )
+                        if rec.get("tenant_id") and db_job_tenants.get(jid) != rec.get("tenant_id"):
+                            discrepancies.append(
+                                f"{mode}/{row['name']}: job tenant mismatch api={rec.get('tenant_id')} db={db_job_tenants.get(jid)}"
+                            )
                         db_a = db_auth_by_job.get(jid)
                         if row["expected"] == "BLOCKED" and db_a is not None:
                             discrepancies.append(f"{mode}/{row['name']}: unexpected DB auth on blocked case")
@@ -762,9 +787,17 @@ def _reconcile_database(database_url: str, arms: list[dict], workload: list[dict
                                 all_auth_ids.add(db_a["auth_id"])
                                 arm_auth_minor += int(db_a["authorized_amount_minor"])
                                 reg_hash = str(db_a.get("beneficiary_registry_hash") or "")
+                                exp_hash = (
+                                    hashlib.sha256(f"{exp_vid}:{exp_acct}:{exp_ifsc}".encode("utf-8")).hexdigest()
+                                    if (exp_vid and exp_acct and exp_ifsc)
+                                    else ""
+                                )
                                 if (
                                     db_a.get("beneficiary_source") != "TRUSTED_REGISTRY"
                                     or len(reg_hash) != 64
+                                    or (exp_hash and reg_hash != exp_hash)
+                                    or (exp_vid and db_a.get("vendor_id") != exp_vid)
+                                    or (rec.get("tenant_id") and db_a.get("tenant_id") != rec.get("tenant_id"))
                                     or (exp_currency and db_a.get("currency") != exp_currency)
                                     or (exp_ifsc and db_a.get("beneficiary_ifsc") != exp_ifsc)
                                     or (exp_last4 and not str(db_a.get("beneficiary_bank_masked") or "").endswith(exp_last4))

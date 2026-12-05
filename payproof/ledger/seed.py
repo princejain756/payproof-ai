@@ -1,5 +1,6 @@
 """Global 250-SKU industrial catalog and isolated per-tenant PO/GRN seeding."""
 
+from decimal import Decimal
 import json
 from payproof.ledger.db import db_conn
 
@@ -168,6 +169,42 @@ def enroll_production_reference_data(
             t_row = cur.fetchone()
             if not t_row or t_row["is_demo"] is not False:
                 raise ValueError("Authoritative enrollment requires a pre-provisioned production tenant (is_demo=FALSE)")
+            if vendors:
+                for v in vendors:
+                    gstin_val = v.get("gstin", "")
+                    active_val = bool(v.get("active", True))
+                    cur.execute(
+                        """
+                        SELECT legal_name, verified_bank_account, verified_ifsc, verified_bank_label, gstin, active
+                        FROM vendors WHERE tenant_id = %s AND vendor_id = %s
+                        """,
+                        (clean, v["vendor_id"]),
+                    )
+                    existing_v = cur.fetchone()
+                    if existing_v is not None:
+                        if (
+                            existing_v["legal_name"] != v["legal_name"]
+                            or existing_v["verified_bank_account"] != v["verified_bank_account"]
+                            or existing_v["verified_ifsc"] != v["verified_ifsc"]
+                            or existing_v["verified_bank_label"] != v["verified_bank_label"]
+                            or existing_v["gstin"] != gstin_val
+                            or bool(existing_v["active"]) != active_val
+                        ):
+                            conn.rollback()
+                            raise ValueError(f"Conflicting vendor enrollment for {clean}/{v['vendor_id']}")
+                        continue
+                    cur.execute(
+                        """
+                        INSERT INTO vendors (
+                            tenant_id, vendor_id, legal_name, verified_bank_account,
+                            verified_ifsc, verified_bank_label, gstin, active
+                        ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
+                        """,
+                        (
+                            clean, v["vendor_id"], v["legal_name"], v["verified_bank_account"],
+                            v["verified_ifsc"], v["verified_bank_label"], gstin_val, active_val,
+                        ),
+                    )
             if catalog_skus:
                 for sku in catalog_skus:
                     aliases = list(sku.get("aliases") or [])
@@ -214,61 +251,111 @@ def enroll_production_reference_data(
                             unit_price_minor, tax_bps, tolerance_bps,
                         ),
                     )
-            for v in vendors:
-                cur.execute(
-                    """
-                    INSERT INTO vendors (
-                        tenant_id, vendor_id, legal_name, verified_bank_account,
-                        verified_ifsc, verified_bank_label, gstin, active
-                    ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
-                    ON CONFLICT (tenant_id, vendor_id) DO NOTHING
-                    """,
-                    (
-                        clean, v["vendor_id"], v["legal_name"], v["verified_bank_account"],
-                        v["verified_ifsc"], v["verified_bank_label"], v.get("gstin", ""),
-                        bool(v.get("active", True)),
-                    ),
-                )
             for po in purchase_orders:
+                cur_val = po.get("currency", "INR")
+                status_val = po.get("status", "OPEN")
+                cur.execute(
+                    "SELECT vendor_id, currency, status FROM purchase_orders WHERE tenant_id = %s AND po_id = %s",
+                    (clean, po["po_id"]),
+                )
+                existing_po = cur.fetchone()
+                if existing_po is not None:
+                    if (
+                        existing_po["vendor_id"] != po["vendor_id"]
+                        or existing_po["currency"] != cur_val
+                        or existing_po["status"] != status_val
+                    ):
+                        conn.rollback()
+                        raise ValueError(f"Conflicting PO enrollment for {clean}/{po['po_id']}")
+                    continue
                 cur.execute(
                     """
                     INSERT INTO purchase_orders (tenant_id, po_id, vendor_id, currency, status)
                     VALUES (%s, %s, %s, %s, %s)
-                    ON CONFLICT (tenant_id, po_id) DO NOTHING
                     """,
-                    (clean, po["po_id"], po["vendor_id"], po.get("currency", "INR"), po.get("status", "OPEN")),
+                    (clean, po["po_id"], po["vendor_id"], cur_val, status_val),
                 )
             for pl in po_lines:
+                line_no = int(pl["line_no"])
+                ordered_qty = Decimal(str(pl["ordered_base_units"]))
+                unit_price_minor = int(pl["unit_price_minor"])
+                tax_bps = int(pl.get("tax_bps", 1800))
+                tolerance_bps = int(pl.get("tolerance_bps", 50))
+                cur.execute(
+                    """
+                    SELECT sku_id, ordered_base_units, unit_price_minor, tax_bps, tolerance_bps
+                    FROM po_lines WHERE tenant_id = %s AND po_id = %s AND line_no = %s
+                    """,
+                    (clean, pl["po_id"], line_no),
+                )
+                existing_pl = cur.fetchone()
+                if existing_pl is not None:
+                    if (
+                        existing_pl["sku_id"] != pl["sku_id"]
+                        or Decimal(str(existing_pl["ordered_base_units"])) != ordered_qty
+                        or int(existing_pl["unit_price_minor"]) != unit_price_minor
+                        or int(existing_pl["tax_bps"]) != tax_bps
+                        or int(existing_pl["tolerance_bps"]) != tolerance_bps
+                    ):
+                        conn.rollback()
+                        raise ValueError(f"Conflicting PO line enrollment for {clean}/{pl['po_id']}#{line_no}")
+                    continue
                 cur.execute(
                     """
                     INSERT INTO po_lines (
                         tenant_id, po_id, line_no, sku_id, ordered_base_units,
                         unit_price_minor, tax_bps, tolerance_bps
                     ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
-                    ON CONFLICT (tenant_id, po_id, line_no) DO NOTHING
                     """,
                     (
-                        clean, pl["po_id"], int(pl["line_no"]), pl["sku_id"], pl["ordered_base_units"],
-                        int(pl["unit_price_minor"]), int(pl.get("tax_bps", 1800)), int(pl.get("tolerance_bps", 50)),
+                        clean, pl["po_id"], line_no, pl["sku_id"], ordered_qty,
+                        unit_price_minor, tax_bps, tolerance_bps,
                     ),
                 )
             for grn in goods_receipts:
                 cur.execute(
+                    "SELECT po_id, dock_officer FROM goods_receipts WHERE tenant_id = %s AND grn_id = %s",
+                    (clean, grn["grn_id"]),
+                )
+                existing_grn = cur.fetchone()
+                if existing_grn is not None:
+                    if existing_grn["po_id"] != grn["po_id"] or existing_grn["dock_officer"] != grn["dock_officer"]:
+                        conn.rollback()
+                        raise ValueError(f"Conflicting GRN enrollment for {clean}/{grn['grn_id']}")
+                    continue
+                cur.execute(
                     """
                     INSERT INTO goods_receipts (tenant_id, grn_id, po_id, dock_officer)
                     VALUES (%s, %s, %s, %s)
-                    ON CONFLICT (tenant_id, grn_id) DO NOTHING
                     """,
                     (clean, grn["grn_id"], grn["po_id"], grn["dock_officer"]),
                 )
             for gl in grn_lines:
+                line_no = int(gl["line_no"])
+                rec_qty = Decimal(str(gl["received_base_units"]))
+                cur.execute(
+                    """
+                    SELECT po_id, sku_id, received_base_units
+                    FROM grn_lines WHERE tenant_id = %s AND grn_id = %s AND line_no = %s
+                    """,
+                    (clean, gl["grn_id"], line_no),
+                )
+                existing_gl = cur.fetchone()
+                if existing_gl is not None:
+                    if (
+                        existing_gl["po_id"] != gl["po_id"]
+                        or existing_gl["sku_id"] != gl["sku_id"]
+                        or Decimal(str(existing_gl["received_base_units"])) != rec_qty
+                    ):
+                        conn.rollback()
+                        raise ValueError(f"Conflicting GRN line enrollment for {clean}/{gl['grn_id']}#{line_no}")
+                    continue
                 cur.execute(
                     """
                     INSERT INTO grn_lines (tenant_id, grn_id, po_id, line_no, sku_id, received_base_units)
                     VALUES (%s, %s, %s, %s, %s, %s)
-                    ON CONFLICT (tenant_id, grn_id, line_no) DO NOTHING
                     """,
-                    (clean, gl["grn_id"], gl["po_id"], int(gl["line_no"]), gl["sku_id"], gl["received_base_units"]),
+                    (clean, gl["grn_id"], gl["po_id"], line_no, gl["sku_id"], rec_qty),
                 )
             conn.commit()
 

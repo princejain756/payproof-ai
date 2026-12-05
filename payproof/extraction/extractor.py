@@ -229,6 +229,10 @@ def _parse_edi_fields(payload: dict) -> dict | None:
     for key in ("remittance_account", "remittance_ifsc", "buyer_gstin", "vendor_gstin", "gstin"):
         if key in payload and payload[key] is not None and not isinstance(payload[key], str):
             return None
+    if not _valid_invoice_lines(payload.get("lines")):
+        return None
+    if any(type(payload.get(key)) is not int for key in ("subtotal_minor", "tax_minor", "total_minor")):
+        return None
     vg = (payload.get("vendor_gstin") or "").strip().upper()
     gg = (payload.get("gstin") or "").strip().upper()
     edi_gstin_conflict = bool(vg and gg and vg != gg)
@@ -244,18 +248,13 @@ def _parse_edi_fields(payload: dict) -> dict | None:
         str(payload.get("po_number") or ""),
         *(
             f"{item.get('sku_id') or ''} {item.get('description') or ''}"
-            for item in (payload.get("lines") or [])
-            if isinstance(item, dict)
+            for item in payload["lines"]
         ),
     ):
         for m in _EDI_GSTIN_VALUE_RE.finditer(text_val.upper()):
             tok = m.group(1)
             if tok not in supplier_gstins:
                 supplier_gstins.append(tok)
-    if not _valid_invoice_lines(payload.get("lines")):
-        return None
-    if any(type(payload.get(key)) is not int for key in ("subtotal_minor", "tax_minor", "total_minor")):
-        return None
 
     total_minor = int(payload["total_minor"])
     edi_unresolved_adjustment = False
@@ -319,8 +318,8 @@ def _parse_edi_fields(payload: dict) -> dict | None:
         "subtotal_minor": int(payload["subtotal_minor"]),
         "tax_minor": int(payload["tax_minor"]),
         "total_minor": total_minor,
-        "remittance_account_ref": str(payload.get("remittance_account", "")),
-        "remittance_ifsc_ref": str(payload.get("remittance_ifsc", "")),
+        "remittance_account_ref": (payload.get("remittance_account") or "").strip(),
+        "remittance_ifsc_ref": (payload.get("remittance_ifsc") or "").strip(),
         "edi_unresolved_adjustment": edi_unresolved_adjustment,
         "edi_payable_conflict": edi_payable_conflict,
         "evidence_spans": spans,

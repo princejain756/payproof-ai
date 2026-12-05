@@ -21,21 +21,6 @@ CREATE TABLE IF NOT EXISTS catalog_skus (
     tolerance_bps INT NOT NULL DEFAULT 50
 );
 
-CREATE TABLE IF NOT EXISTS tenant_catalog_skus (
-    tenant_id TEXT NOT NULL REFERENCES sandbox_tenants(tenant_id) ON DELETE CASCADE,
-    sku_id TEXT NOT NULL,
-    vendor_id TEXT NOT NULL,
-    name TEXT NOT NULL,
-    aliases TEXT[] NOT NULL DEFAULT '{}',
-    search_text TEXT NOT NULL DEFAULT '',
-    base_unit TEXT NOT NULL,
-    pack_conversions JSONB NOT NULL,
-    contract_unit_price_minor BIGINT NOT NULL,
-    tax_bps INT NOT NULL DEFAULT 1800,
-    tolerance_bps INT NOT NULL DEFAULT 50,
-    PRIMARY KEY (tenant_id, sku_id)
-);
-
 CREATE TABLE IF NOT EXISTS vendors (
     tenant_id TEXT NOT NULL REFERENCES sandbox_tenants(tenant_id) ON DELETE CASCADE,
     vendor_id TEXT NOT NULL,
@@ -48,6 +33,25 @@ CREATE TABLE IF NOT EXISTS vendors (
     PRIMARY KEY (tenant_id, vendor_id)
 );
 
+CREATE TABLE IF NOT EXISTS tenant_catalog_skus (
+    tenant_id TEXT NOT NULL REFERENCES sandbox_tenants(tenant_id) ON DELETE CASCADE,
+    sku_id TEXT NOT NULL,
+    vendor_id TEXT NOT NULL,
+    name TEXT NOT NULL,
+    aliases TEXT[] NOT NULL DEFAULT '{}',
+    search_text TEXT NOT NULL DEFAULT '',
+    base_unit TEXT NOT NULL,
+    pack_conversions JSONB NOT NULL,
+    contract_unit_price_minor BIGINT NOT NULL,
+    tax_bps INT NOT NULL DEFAULT 1800,
+    tolerance_bps INT NOT NULL DEFAULT 50,
+    PRIMARY KEY (tenant_id, sku_id),
+    CONSTRAINT fk_tcs_vendor FOREIGN KEY (tenant_id, vendor_id) REFERENCES vendors(tenant_id, vendor_id) ON DELETE CASCADE,
+    CONSTRAINT chk_tcs_price_pos CHECK (contract_unit_price_minor > 0),
+    CONSTRAINT chk_tcs_tax_bps CHECK (tax_bps >= 0 AND tax_bps <= 10000),
+    CONSTRAINT chk_tcs_tol_bps CHECK (tolerance_bps >= 0 AND tolerance_bps <= 10000)
+);
+
 CREATE TABLE IF NOT EXISTS purchase_orders (
     tenant_id TEXT NOT NULL REFERENCES sandbox_tenants(tenant_id) ON DELETE CASCADE,
     po_id TEXT NOT NULL,
@@ -55,7 +59,10 @@ CREATE TABLE IF NOT EXISTS purchase_orders (
     currency TEXT NOT NULL DEFAULT 'INR',
     status TEXT NOT NULL DEFAULT 'OPEN',
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-    PRIMARY KEY (tenant_id, po_id)
+    PRIMARY KEY (tenant_id, po_id),
+    CONSTRAINT fk_po_vendor FOREIGN KEY (tenant_id, vendor_id) REFERENCES vendors(tenant_id, vendor_id) ON DELETE CASCADE,
+    CONSTRAINT chk_po_currency CHECK (currency ~ '^[A-Z]{3}$'),
+    CONSTRAINT chk_po_status CHECK (status IN ('OPEN', 'CLOSED', 'CANCELLED'))
 );
 
 CREATE TABLE IF NOT EXISTS po_lines (
@@ -70,6 +77,11 @@ CREATE TABLE IF NOT EXISTS po_lines (
     paid_base_units NUMERIC(18, 6) NOT NULL DEFAULT 0,
     PRIMARY KEY (tenant_id, po_id, line_no),
     CONSTRAINT uq_po_lines_sku UNIQUE (tenant_id, po_id, sku_id),
+    CONSTRAINT chk_po_lines_ordered_pos CHECK (ordered_base_units > 0),
+    CONSTRAINT chk_po_lines_price_pos CHECK (unit_price_minor > 0),
+    CONSTRAINT chk_po_lines_tax_bps CHECK (tax_bps >= 0 AND tax_bps <= 10000),
+    CONSTRAINT chk_po_lines_tol_bps CHECK (tolerance_bps >= 0 AND tolerance_bps <= 10000),
+    CONSTRAINT chk_po_lines_paid_nonneg CHECK (paid_base_units >= 0),
     FOREIGN KEY (tenant_id, po_id) REFERENCES purchase_orders(tenant_id, po_id) ON DELETE CASCADE
 );
 
@@ -79,7 +91,9 @@ CREATE TABLE IF NOT EXISTS goods_receipts (
     po_id TEXT NOT NULL,
     received_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     dock_officer TEXT NOT NULL,
-    PRIMARY KEY (tenant_id, grn_id)
+    PRIMARY KEY (tenant_id, grn_id),
+    CONSTRAINT uq_goods_receipts_tenant_grn_po UNIQUE (tenant_id, grn_id, po_id),
+    CONSTRAINT fk_grn_po FOREIGN KEY (tenant_id, po_id) REFERENCES purchase_orders(tenant_id, po_id) ON DELETE CASCADE
 );
 
 CREATE TABLE IF NOT EXISTS grn_lines (
@@ -90,7 +104,9 @@ CREATE TABLE IF NOT EXISTS grn_lines (
     sku_id TEXT NOT NULL,
     received_base_units NUMERIC(18, 6) NOT NULL,
     PRIMARY KEY (tenant_id, grn_id, line_no),
-    FOREIGN KEY (tenant_id, grn_id) REFERENCES goods_receipts(tenant_id, grn_id) ON DELETE CASCADE
+    CONSTRAINT chk_grn_lines_received_nonneg CHECK (received_base_units >= 0),
+    CONSTRAINT fk_grn_lines_grn_po FOREIGN KEY (tenant_id, grn_id, po_id) REFERENCES goods_receipts(tenant_id, grn_id, po_id) ON DELETE CASCADE,
+    CONSTRAINT fk_grn_lines_po_sku FOREIGN KEY (tenant_id, po_id, sku_id) REFERENCES po_lines(tenant_id, po_id, sku_id) ON DELETE CASCADE
 );
 
 CREATE TABLE IF NOT EXISTS verification_jobs (
@@ -174,6 +190,7 @@ CREATE TABLE IF NOT EXISTS provider_usage_ledger (
     usage_id BIGSERIAL PRIMARY KEY,
     job_id UUID,
     tenant_id TEXT NOT NULL,
+    is_demo BOOLEAN NOT NULL DEFAULT TRUE,
     recorded_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 

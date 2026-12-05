@@ -8,7 +8,7 @@ import os
 import sys
 import time
 import uuid
-from collections import defaultdict
+from collections import OrderedDict, defaultdict
 from contextlib import asynccontextmanager, suppress
 from pathlib import Path
 
@@ -38,21 +38,90 @@ from payproof.worker import (
     run_lease_loop,
 )
 
-# Per-IP API rate limiter
-_ip_hits: dict[str, list[float]] = defaultdict(list)
-_otlp_probe_cache: tuple[float, str] | None = None
+# Bounded per-IP rate limiters, SSE concurrency guards, and coalesced capability probes
+_ip_hits: OrderedDict[str, list[float]] = OrderedDict()
+_read_ip_hits: OrderedDict[str, list[float]] = OrderedDict()
+_sse_ip_counts: dict[str, int] = defaultdict(int)
+_sse_active = 0
+_probe_lock = asyncio.Lock()
+_worker_probe_cache: tuple[float, str, dict] | None = None
+_otlp_probe_cache: tuple[float, str, str] | None = None
+_llm_probe_cache: tuple[float, str, str] | None = None
 _crash_probe_sem = asyncio.Semaphore(2)
 MAX_RPM_PER_IP = int(os.getenv("MAX_RPM_PER_IP", "90"))
+MAX_READ_RPM_PER_IP = int(os.getenv("MAX_READ_RPM_PER_IP", "240"))
+MAX_TRACKED_IPS = int(os.getenv("MAX_TRACKED_IPS", "4096"))
+MAX_REQUEST_BODY_BYTES = int(os.getenv("MAX_REQUEST_BODY_BYTES", "65536"))
+MAX_CONCURRENT_SSE = int(os.getenv("MAX_CONCURRENT_SSE", "32"))
+MAX_SSE_PER_IP = int(os.getenv("MAX_SSE_PER_IP", "4"))
 
 
-def _check_rate_limit(request: Request) -> None:
-    ip = request.client.host if request.client else "unknown"
+def _client_ip(request: Request) -> str:
+    return request.client.host if request.client else "unknown"
+
+
+def _check_rate_limit(request: Request, *, bucket: str = "write") -> None:
+    ip = _client_ip(request)
     now = time.time()
-    recent = [t for t in _ip_hits[ip] if now - t < 60.0]
-    if len(recent) >= MAX_RPM_PER_IP:
+    store = _ip_hits if bucket == "write" else _read_ip_hits
+    limit = MAX_RPM_PER_IP if bucket == "write" else MAX_READ_RPM_PER_IP
+    recent = [t for t in store.get(ip, ()) if now - t < 60.0]
+    if len(recent) >= limit:
+        store[ip] = recent
+        store.move_to_end(ip)
         raise HTTPException(status_code=429, detail="Rate limit exceeded; retry in 60s.")
+    if ip not in store and len(store) >= MAX_TRACKED_IPS:
+        stale_ips = [k for k, ts in store.items() if not any(now - t < 60.0 for t in ts)]
+        for k in stale_ips:
+            store.pop(k, None)
+        while len(store) >= MAX_TRACKED_IPS:
+            store.popitem(last=False)
     recent.append(now)
-    _ip_hits[ip] = recent
+    store[ip] = recent
+    store.move_to_end(ip)
+
+
+class _BodyLimitExceeded(Exception):
+    pass
+
+
+class BodySizeLimitMiddleware:
+    """Reject oversized HTTP request bodies before JSON parsing."""
+
+    def __init__(self, app, max_bytes: int = MAX_REQUEST_BODY_BYTES):
+        self.app = app
+        self.max_bytes = max_bytes
+
+    async def __call__(self, scope, receive, send):
+        if scope.get("type") != "http":
+            await self.app(scope, receive, send)
+            return
+        max_bytes = MAX_REQUEST_BODY_BYTES if self.max_bytes == MAX_REQUEST_BODY_BYTES else self.max_bytes
+        for name, val in scope.get("headers") or ():
+            if name == b"content-length":
+                try:
+                    if int(val.decode("ascii")) > max_bytes:
+                        resp = JSONResponse(status_code=413, content={"detail": "Request payload too large"})
+                        await resp(scope, receive, send)
+                        return
+                except ValueError:
+                    pass
+        seen_bytes = 0
+
+        async def limited_receive():
+            nonlocal seen_bytes
+            msg = await receive()
+            if msg.get("type") == "http.request":
+                seen_bytes += len(msg.get("body") or b"")
+                if seen_bytes > max_bytes:
+                    raise _BodyLimitExceeded()
+            return msg
+
+        try:
+            await self.app(scope, limited_receive, send)
+        except _BodyLimitExceeded:
+            resp = JSONResponse(status_code=413, content={"detail": "Request payload too large"})
+            await resp(scope, receive, send)
 
 
 def _load_tenant_api_keys() -> dict[str, str]:
@@ -98,8 +167,11 @@ def _resolve_tenant(x_sandbox_run_id: str | None, authorization: str | None = No
     raw = (x_sandbox_run_id or "").strip()
     if raw and len(raw) <= 64:
         if all(c.isalnum() or c in "-_" for c in raw):
-            if raw.lower().startswith("org-"):
+            low = raw.lower()
+            if low.startswith("org-"):
                 raise HTTPException(status_code=403, detail="Production organization tenant requires bearer authentication")
+            if low.startswith("diag-"):
+                raise HTTPException(status_code=403, detail="Reserved diagnostic namespace")
             return raw
     if x_sandbox_run_id is not None:
         raise HTTPException(status_code=400, detail="Invalid sandbox tenant ID")
@@ -117,8 +189,12 @@ def _resolve_read_tenant(
     if os.getenv("PAYPROOF_AUTH_MODE", "demo_sandbox").strip().lower() == "strict_bearer":
         raise HTTPException(status_code=401, detail="Bearer authentication required")
     for candidate in (x_sandbox_run_id, tenant_id):
-        if candidate is not None and candidate.strip().lower().startswith("org-"):
-            raise HTTPException(status_code=403, detail="Production organization tenant requires bearer authentication")
+        if candidate is not None:
+            low = candidate.strip().lower()
+            if low.startswith("org-"):
+                raise HTTPException(status_code=403, detail="Production organization tenant requires bearer authentication")
+            if low.startswith("diag-"):
+                raise HTTPException(status_code=403, detail="Reserved diagnostic namespace")
     return (x_sandbox_run_id, tenant_id)
 
 
@@ -348,6 +424,7 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(title="PayProof Payment Firewall", version="1.0.0", lifespan=lifespan)
+app.add_middleware(BodySizeLimitMiddleware)
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 if (STATIC_DIR / "assets").is_dir():
@@ -377,19 +454,23 @@ def health_ready():
                 row = cur.fetchone()["metrics"]
                 stalled_jobs = int(row["stalled_jobs"])
                 expired_processing_jobs = int(row["expired_processing_jobs"])
+                prod_unhealthy = bool(row.get("production_queue_unhealthy"))
                 active_workers = int(row["active_workers"])
     except Exception as exc:
         return JSONResponse(status_code=503, content={"db": f"error: {type(exc).__name__}"})
 
     missing_worker = (worker_mode == "split" and active_workers == 0)
-    unhealthy = bool(stalled_jobs or expired_processing_jobs or missing_worker)
+    queue_unhealthy = bool(stalled_jobs or expired_processing_jobs or prod_unhealthy)
+    unhealthy = bool(queue_unhealthy or missing_worker)
     payload = {
+        "metrics_scope": "demo_only",
         "db": "ok",
         "pg_trgm": has_pg_trgm(),
         "worker_mode": worker_mode,
         "active_workers": active_workers,
         "llm_configured": bool(os.getenv("OPENAI_API_KEY")),
         "commit_sha": GIT_SHA,
+        "queue_healthy": not queue_unhealthy,
         "stalled_queued_jobs": stalled_jobs,
         "expired_processing_jobs": expired_processing_jobs,
     }
@@ -397,7 +478,8 @@ def health_ready():
 
 
 @app.get("/api/capabilities")
-async def capabilities():
+async def capabilities(request: Request):
+    _check_rate_limit(request, bucket="read")
     db_status = "ok"
     db_role = "unknown"
     pg_trgm_ok = False
@@ -411,80 +493,112 @@ async def capabilities():
         db_status = f"error:{type(exc).__name__}"
 
     worker_mode = os.getenv("WORKER_MODE", "split").lower()
-    worker_health = "inline" if worker_mode == "inline" else "unknown"
-    if worker_mode != "inline":
-        try:
-            async with httpx.AsyncClient(timeout=2.0) as client:
-                r = await client.get(os.getenv("WORKER_HEALTH_URL", "http://verify-worker:8001/healthz"))
-                worker_health = f"http_{r.status_code}"
-        except Exception as exc:
-            worker_health = f"unreachable:{type(exc).__name__}"
-
-    global _otlp_probe_cache
+    worker_url = os.getenv("WORKER_HEALTH_URL", "http://verify-worker:8001/healthz").strip()
     otlp_url = os.getenv("INFRIQA_OTLP_ENDPOINT", "https://infriqa.ai/api/agent-ops/traces/ingest/otel-json").strip()
-    otlp_status = "unprobed"
-    if not otlp_url or os.getenv("DISABLE_REMOTE_OTLP", "").lower() == "true":
-        otlp_status = "local_only"
-    elif _otlp_probe_cache and (time.time() - _otlp_probe_cache[0]) < 60.0 and _otlp_probe_cache[1] in ("http_200", "http_201", "http_202"):
-        otlp_status = _otlp_probe_cache[1]
-    else:
-        try:
-            now_ns = time.time_ns()
-            probe_payload = {
-                "resourceSpans": [
-                    {
-                        "resource": {
-                            "attributes": [
-                                {"key": "service.name", "value": {"stringValue": "payproof-firewall"}},
-                            ]
-                        },
-                        "scopeSpans": [
-                            {
-                                "scope": {"name": "payproof.capabilities", "version": "1.0.0"},
-                                "spans": [
-                                    {
-                                        "traceId": uuid.uuid4().hex,
-                                        "spanId": uuid.uuid4().hex[:16],
-                                        "name": "payproof.capabilities_probe",
-                                        "kind": 1,
-                                        "startTimeUnixNano": str(now_ns),
-                                        "endTimeUnixNano": str(time.time_ns()),
-                                        "attributes": [
-                                            {"key": "probe", "value": {"stringValue": "capabilities"}},
-                                        ],
-                                        "status": {"code": 1},
-                                    }
-                                ],
-                            }
-                        ],
-                    }
-                ]
-            }
-            async with httpx.AsyncClient(timeout=3.0) as client:
-                r = await client.post(otlp_url, json=probe_payload)
-                otlp_status = f"http_{r.status_code}"
-                if r.status_code in (200, 201, 202):
-                    _otlp_probe_cache = (time.time(), otlp_status)
-        except Exception as exc:
-            otlp_status = f"err:{type(exc).__name__}"
-
+    disable_otlp = os.getenv("DISABLE_REMOTE_OTLP", "").lower() == "true"
     api_key = os.getenv("OPENAI_API_KEY", "").strip()
     base_url = os.getenv("OPENAI_BASE_URL", "https://api.groq.com/openai/v1").rstrip("/")
-    llm_probe = "unconfigured"
-    if api_key:
-        try:
-            async with httpx.AsyncClient(timeout=4.0) as client:
-                r = await client.get(f"{base_url}/models", headers={"Authorization": f"Bearer {api_key}"})
-                llm_probe = f"http_{r.status_code}"
-        except Exception as exc:
-            llm_probe = f"err:{type(exc).__name__}"
+    llm_cache_key = hashlib.sha256(f"{base_url}:{api_key}".encode("utf-8")).hexdigest()[:16]
+
+    global _worker_probe_cache, _otlp_probe_cache, _llm_probe_cache
+    async with _probe_lock:
+        now = time.time()
+        if worker_mode == "inline":
+            worker_info = {"health": "inline", "db_role": db_role, "is_superuser": None}
+        elif (
+            _worker_probe_cache
+            and _worker_probe_cache[1] == worker_url
+            and (now - _worker_probe_cache[0]) < (30.0 if _worker_probe_cache[2].get("health") == "http_200" else 5.0)
+        ):
+            worker_info = _worker_probe_cache[2]
+        else:
+            worker_info = {"health": "unknown", "db_role": None, "is_superuser": None}
+            try:
+                async with httpx.AsyncClient(timeout=2.0) as client:
+                    r = await client.get(worker_url)
+                    w_body = r.json() if r.headers.get("content-type", "").startswith("application/json") else {}
+                    worker_info = {
+                        "health": f"http_{r.status_code}",
+                        "db_role": w_body.get("db_role"),
+                        "is_superuser": w_body.get("is_superuser"),
+                    }
+            except Exception as exc:
+                worker_info = {"health": f"unreachable:{type(exc).__name__}", "db_role": None, "is_superuser": None}
+            _worker_probe_cache = (time.time(), worker_url, worker_info)
+
+        if not otlp_url or disable_otlp:
+            otlp_status = "local_only"
+        elif (
+            _otlp_probe_cache
+            and _otlp_probe_cache[1] == otlp_url
+            and (now - _otlp_probe_cache[0]) < (60.0 if _otlp_probe_cache[2] in ("http_200", "http_201", "http_202") else 10.0)
+        ):
+            otlp_status = _otlp_probe_cache[2]
+        else:
+            try:
+                now_ns = time.time_ns()
+                probe_payload = {
+                    "resourceSpans": [
+                        {
+                            "resource": {
+                                "attributes": [
+                                    {"key": "service.name", "value": {"stringValue": "payproof-firewall"}},
+                                ]
+                            },
+                            "scopeSpans": [
+                                {
+                                    "scope": {"name": "payproof.capabilities", "version": "1.0.0"},
+                                    "spans": [
+                                        {
+                                            "traceId": uuid.uuid4().hex,
+                                            "spanId": uuid.uuid4().hex[:16],
+                                            "name": "payproof.capabilities_probe",
+                                            "kind": 1,
+                                            "startTimeUnixNano": str(now_ns),
+                                            "endTimeUnixNano": str(time.time_ns()),
+                                            "attributes": [
+                                                {"key": "probe", "value": {"stringValue": "capabilities"}},
+                                            ],
+                                            "status": {"code": 1},
+                                        }
+                                    ],
+                                }
+                            ],
+                        }
+                    ]
+                }
+                async with httpx.AsyncClient(timeout=3.0) as client:
+                    r = await client.post(otlp_url, json=probe_payload)
+                    otlp_status = f"http_{r.status_code}"
+            except Exception as exc:
+                otlp_status = f"err:{type(exc).__name__}"
+            _otlp_probe_cache = (time.time(), otlp_url, otlp_status)
+
+        if not api_key:
+            llm_probe = "unconfigured"
+        elif (
+            _llm_probe_cache
+            and _llm_probe_cache[1] == llm_cache_key
+            and (now - _llm_probe_cache[0]) < (60.0 if _llm_probe_cache[2] == "http_200" else 10.0)
+        ):
+            llm_probe = _llm_probe_cache[2]
+        else:
+            try:
+                async with httpx.AsyncClient(timeout=4.0) as client:
+                    r = await client.get(f"{base_url}/models", headers={"Authorization": f"Bearer {api_key}"})
+                    llm_probe = f"http_{r.status_code}"
+            except Exception as exc:
+                llm_probe = f"err:{type(exc).__name__}"
+            _llm_probe_cache = (time.time(), llm_cache_key, llm_probe)
 
     return {
         "db": db_status,
         "db_role": db_role,
         "pg_trgm": pg_trgm_ok,
         "worker_mode": worker_mode,
-        "worker_health": worker_health,
+        "worker_health": worker_info["health"],
+        "worker_db_role": worker_info.get("db_role"),
+        "worker_is_superuser": worker_info.get("is_superuser"),
         "llm_base_url": base_url,
         "llm_model": os.getenv("OPENAI_MODEL", "openai/gpt-oss-20b"),
         "llm_configured": bool(api_key),
@@ -533,10 +647,12 @@ async def create_run(
 @app.get("/api/runs/{job_id}")
 def get_run(
     job_id: str,
+    request: Request,
     x_sandbox_run_id: str | None = Header(default=None),
     authorization: str | None = Header(default=None),
     tenant_id: str | None = None,
 ):
+    _check_rate_limit(request, bucket="read")
     tenant_access = _resolve_read_tenant(x_sandbox_run_id, authorization, tenant_id)
     bundle = _load_job_bundle(job_id, tenant_access)
     if not bundle:
@@ -547,10 +663,12 @@ def get_run(
 @app.get("/api/runs/{job_id}/receipt")
 def get_run_receipt(
     job_id: str,
+    request: Request,
     x_sandbox_run_id: str | None = Header(default=None),
     authorization: str | None = Header(default=None),
     tenant_id: str | None = None,
 ):
+    _check_rate_limit(request, bucket="read")
     tenant_access = _resolve_read_tenant(x_sandbox_run_id, authorization, tenant_id)
     bundle = _load_job_bundle(job_id, tenant_access, receipt_only=True)
     if not bundle:
@@ -561,36 +679,53 @@ def get_run_receipt(
 @app.get("/api/runs/{job_id}/events")
 async def stream_run_events(
     job_id: str,
+    request: Request,
     x_sandbox_run_id: str | None = Header(default=None),
     authorization: str | None = Header(default=None),
     tenant_id: str | None = None,
 ):
+    _check_rate_limit(request, bucket="read")
     tenant_access = _resolve_read_tenant(x_sandbox_run_id, authorization, tenant_id)
+    ip = _client_ip(request)
+    global _sse_active
+    if _sse_active >= MAX_CONCURRENT_SSE or _sse_ip_counts[ip] >= MAX_SSE_PER_IP:
+        raise HTTPException(status_code=429, detail="SSE stream concurrency limit exceeded")
     initial_bundle = _load_job_bundle(job_id, tenant_access)
     if not initial_bundle:
         raise HTTPException(status_code=404, detail="Run not found")
 
+    _sse_active += 1
+    _sse_ip_counts[ip] += 1
+
     async def event_gen():
-        seen_spans = set()
-        deadline = time.perf_counter() + 20.0
-        bundle = initial_bundle
-        while time.perf_counter() < deadline:
-            if not bundle:
-                yield f"event: error\ndata: {json.dumps({'error': 'not_found'})}\n\n"
-                return
-            for sp in bundle["spans"]:
-                sid = str(sp["span_id"])
-                if sid not in seen_spans:
-                    seen_spans.add(sid)
-                    yield f"event: span\ndata: {json.dumps(sp, default=str)}\n\n"
-            if bundle["status"] in ("AUTHORIZED", "BLOCKED", "HELD_UPSTREAM_DEGRADED"):
-                yield f"event: complete\ndata: {json.dumps({'job_id': job_id, 'status': bundle['status']})}\n\n"
-                return
-            await asyncio.sleep(0.2)
-            try:
-                bundle = _load_job_bundle(job_id, tenant_access)
-            except HTTPException:
-                bundle = None
+        global _sse_active
+        try:
+            seen_spans = set()
+            deadline = time.perf_counter() + 20.0
+            bundle = initial_bundle
+            while time.perf_counter() < deadline:
+                if not bundle:
+                    yield f"event: error\ndata: {json.dumps({'error': 'not_found'})}\n\n"
+                    return
+                for sp in bundle["spans"]:
+                    sid = str(sp["span_id"])
+                    if sid not in seen_spans:
+                        seen_spans.add(sid)
+                        yield f"event: span\ndata: {json.dumps(sp, default=str)}\n\n"
+                if bundle["status"] in ("AUTHORIZED", "BLOCKED", "HELD_UPSTREAM_DEGRADED"):
+                    yield f"event: complete\ndata: {json.dumps({'job_id': job_id, 'status': bundle['status']})}\n\n"
+                    return
+                await asyncio.sleep(0.5)
+                try:
+                    bundle = _load_job_bundle(job_id, tenant_access)
+                except HTTPException:
+                    bundle = None
+        finally:
+            _sse_active = max(0, _sse_active - 1)
+            if _sse_ip_counts[ip] <= 1:
+                _sse_ip_counts.pop(ip, None)
+            else:
+                _sse_ip_counts[ip] -= 1
 
     return StreamingResponse(event_gen(), media_type="text/event-stream")
 
@@ -788,7 +923,8 @@ async def _execute_crash_recovery_probe(x_sandbox_run_id: str | None, *, authori
 
 
 @app.get("/api/operate/metrics")
-def get_operate_metrics():
+def get_operate_metrics(request: Request):
+    _check_rate_limit(request, bucket="read")
     with db_conn() as conn:
         with conn.cursor() as cur:
             cur.execute("SELECT get_api_health_and_metrics() AS metrics")

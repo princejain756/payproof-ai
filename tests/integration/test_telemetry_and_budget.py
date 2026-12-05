@@ -356,18 +356,24 @@ async def test_service_heartbeat_runs_during_slow_inference_and_budget_survives_
     with db_conn() as conn:
         with conn.cursor() as cur:
             before = worker.recent_provider_attempts(cur)
+            demo_before = worker.recent_demo_provider_attempts(cur)
     assert worker._reserve_provider_attempt(jid, claimed["fencing_token"]) is True
     with db_conn() as conn:
+        with conn.cursor() as cur:
+            demo_mid = worker.recent_demo_provider_attempts(cur)
         conn.execute(
             "UPDATE sandbox_tenants SET expires_at = NOW() - INTERVAL '1 minute' WHERE tenant_id = %s",
             (tid,),
         )
+    assert demo_mid == demo_before + 1
     assert worker._cleanup_expired_sandboxes() >= 1
     with db_conn() as conn:
         with conn.cursor() as cur:
             after = worker.recent_provider_attempts(cur)
+            demo_after = worker.recent_demo_provider_attempts(cur)
         conn.execute("DELETE FROM provider_usage_ledger WHERE job_id = %s", (jid,))
     assert after == before + 1
+    assert demo_after == demo_before + 1
 
 
 @pytest.mark.asyncio
@@ -406,3 +412,82 @@ async def test_deferred_otlp_export_skips_hot_path_and_drains_immediately(monkey
         }
         conn.execute("DELETE FROM sandbox_tenants WHERE tenant_id = %s", (tenant_id,))
     assert statuses == {"http_201"}
+
+
+@pytest.mark.asyncio
+async def test_fenced_trace_spans_demo_scoped_readiness_and_prod_priority():
+    from payproof.ledger.seed import provision_production_tenant
+
+    worker.record_worker_heartbeat("fenced-hb-worker")
+    prod_tid = f"org-prio-{uuid.uuid4().hex[:6]}"
+    demo_tid = f"demo-prio-{uuid.uuid4().hex[:6]}"
+    provision_production_tenant(prod_tid)
+    try:
+        # Enqueue demo FIRST, production SECOND -> claim_next_job must prioritize production!
+        j_demo = main._enqueue_job(
+            tenant_id=demo_tid, raw_text=STRUCTURED_EDI_JSON, preset="structured_fastpath",
+            mode="operated", simulate_upstream_timeout=False,
+        )
+        j_prod = main._enqueue_job(
+            tenant_id=prod_tid, raw_text=STRUCTURED_EDI_JSON, preset="structured_fastpath",
+            mode="operated", simulate_upstream_timeout=False,
+        )
+        claimed_first = worker.claim_next_job("prio-worker")
+        assert claimed_first is not None and str(claimed_first["job_id"]) == j_prod
+
+        # P2-05: expired fencing token must NOT append trace spans; active token DOES append.
+        with db_conn() as conn:
+            conn.execute(
+                "UPDATE verification_jobs SET lease_until = clock_timestamp() - INTERVAL '1 second' WHERE job_id = %s",
+                (j_prod,),
+            )
+            conn.commit()
+        stale_span = otlp.record_local_span(
+            trace_id=claimed_first["trace_id"],
+            job_id=j_prod,
+            tenant_id=prod_tid,
+            stage_name="stale_stage_attempt",
+            status="ok",
+            duration_ms=1.0,
+            fencing_token=1,
+        )
+        assert stale_span is None
+        with db_conn() as conn:
+            assert conn.execute(
+                "SELECT 1 FROM ops_trace_spans WHERE job_id = %s AND stage_name = 'stale_stage_attempt'",
+                (j_prod,),
+            ).fetchone() is None
+
+        reclaimed = worker.claim_next_job("prio-worker-2", target_job_id=j_prod)
+        assert reclaimed is not None and int(reclaimed["fencing_token"]) == 2
+        active_span = otlp.record_local_span(
+            trace_id=reclaimed["trace_id"],
+            job_id=j_prod,
+            tenant_id=prod_tid,
+            stage_name="active_stage_attempt",
+            status="ok",
+            duration_ms=1.0,
+            fencing_token=2,
+        )
+        assert active_span is not None
+
+        # P2-06: stalled production job returns 503 + queue_healthy=False WITHOUT exposing prod count in demo counts.
+        with db_conn() as conn:
+            conn.execute(
+                "UPDATE verification_jobs SET status = 'QUEUED', lease_until = NULL, created_at = NOW() - INTERVAL '40 seconds' WHERE job_id = %s",
+                (j_prod,),
+            )
+            conn.commit()
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=main.app), base_url="http://test") as client:
+            r = await client.get("/health/ready")
+            assert r.status_code == 503
+            body = r.json()
+            assert body["metrics_scope"] == "demo_only"
+            assert body["queue_healthy"] is False
+            assert body["stalled_queued_jobs"] == 0
+    finally:
+        with db_conn() as conn:
+            conn.execute("DELETE FROM verification_jobs WHERE tenant_id IN (%s, %s)", (demo_tid, prod_tid))
+            conn.execute("DELETE FROM sandbox_tenants WHERE tenant_id IN (%s, %s)", (demo_tid, prod_tid))
+            conn.execute("DELETE FROM worker_heartbeats WHERE worker_id = 'fenced-hb-worker'")
+            conn.commit()

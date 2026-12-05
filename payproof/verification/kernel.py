@@ -18,10 +18,14 @@ from payproof.extraction.scrubber import (
     ISO_4217_CURRENCY_CODES,
     ScrubResult,
     _GSTIN_RE,
+    _LOGISTICS_MONETARY_LINE_RE,
+    _PAYABLE_TOTAL_RE,
+    _STANDALONE_ADJUSTMENT_AMOUNT_RE,
     _UNRESOLVED_ADJUSTMENT_RE,
     extract_labeled_totals_minor,
     extract_labeled_totals_with_currency,
     has_unresolved_adjustment,
+    scrub_pii,
 )
 from payproof.ledger.db import db_conn
 from payproof.telemetry.otlp import record_local_span
@@ -855,6 +859,23 @@ _DOC_TAX_COMPONENT_RE = re.compile(
     rf"(?:^|[\n|;])\s*(?:CGST|SGST|UTGST)(?:\s*\([^)\n]{{1,20}}\))?\s*[:\-]\s*{_CUR_TOKEN_OPT}{_AMT_NUM}(?![\d.,])",
     re.I | re.M,
 )
+_DOC_SUMMARY_SEGMENT_RE = re.compile(
+    rf"^\s*(?:"
+    rf"(?:(?:Invoice|Net|Taxable)\s+)?Sub[\s-]?total\s*[:\-]\s*{_CUR_TOKEN_OPT}{_AMT_NUM}(?![\d.,])"
+    rf"|(?:(?:Total\s+)?(?:CGST\s*\+\s*SGST|SGST\s*\+\s*CGST|IGST|GST|VAT|Tax)|Tax\s+Amount)(?:\s*\([^)\n]{{1,30}}\))?\s*[:\-]\s*{_CUR_TOKEN_OPT}{_AMT_NUM}(?![\d.,])"
+    rf"|(?:CGST|SGST|UTGST)(?:\s*\([^)\n]{{1,20}}\))?\s*[:\-]\s*{_CUR_TOKEN_OPT}{_AMT_NUM}(?![\d.,])"
+    rf"|(?:(?:Grand|Net|Invoice|Final)\s+(?:Total|Amount|Payable)(?:\s+(?:Due|Payable|Owed|Outstanding|Remaining))?"
+    rf"|Totals?(?:\s+(?:Amount|Due|Payable|Owed|Outstanding|Remaining))?"
+    rf"|(?:Amount|Balance)(?:\s+(?:Total|Due|Payable|Owed|Outstanding|Remaining))+"
+    rf"|Payable(?:\s+(?:Amount|Balance))?)"
+    rf"(?:\s*\([^)\n]{{1,40}}\))?(?:\s*[:\-]\s*(?:(?:Rs\.?|[A-Za-z]{{3}}|[₹$€£¥₩₽₪₫₱฿₺₴₦])\s*)?|\s+(?:Rs\.?|[A-Za-z]{{3}}|[₹$€£¥₩₽₪₫₱฿₺₴₦])\s*)[0-9][0-9,]*(?:\.\d{{1,2}})?(?:\s*(?:Rs\.?|[A-Za-z]{{3}}))?(?![\d.,])"
+    rf")\s*$",
+    re.I,
+)
+_UNACCOUNTED_ITEM_MARKER_RE = re.compile(
+    r"^\s*(?:line|item|row|sr\.?\s*no\.?)\s*\d+\s*[:.)\-]|\bSKU-[A-Z0-9-]+\b",
+    re.I,
+)
 
 
 def _line_monetary_amounts_consistent(
@@ -1178,7 +1199,42 @@ def _ground_line_item_rows(
                 break
         else:
             return None
-    return matched_ranges if lines_ext else None
+    if not lines_ext:
+        return None
+    for idx, (_, _, row) in enumerate(row_offsets):
+        if idx in used_rows or not row.strip():
+            continue
+        for raw_seg in re.split(r"[|;]", row):
+            seg = raw_seg.strip()
+            if not seg or _DOC_SUMMARY_SEGMENT_RE.fullmatch(seg) or _PAYABLE_TOTAL_RE.fullmatch(seg):
+                continue
+            zero_adj = _STANDALONE_ADJUSTMENT_AMOUNT_RE.fullmatch(seg) or _LOGISTICS_MONETARY_LINE_RE.fullmatch(seg)
+            if zero_adj:
+                raw_num = next((g for g in zero_adj.groups() if g is not None), "1")
+                try:
+                    if Decimal(raw_num.replace(",", "")) == 0:
+                        continue
+                except InvalidOperation:
+                    pass
+            if _UNACCOUNTED_ITEM_MARKER_RE.search(seg) or any(
+                pat.search(seg)
+                for pat in (
+                    _LINE_UNLABELED_MONEY_RE,
+                    _RATE_AT_RE,
+                    _RATE_LABELED_RE,
+                    _RATE_PER_UNIT_PREFIX_RE,
+                    _RATE_PER_UNIT_SUFFIX_CUR_RE,
+                    _LINE_SUBTOTAL_ROLE_RE,
+                    _LINE_GROSS_EXPLICIT_RE,
+                    _LINE_TOTAL_OR_AMT_RE,
+                    _LINE_TAX_ROLE_RE,
+                )
+            ):
+                return None
+            for m in _RATE_PER_UNIT_BARE_MONEY_RE.finditer(seg):
+                if _unit_name(m.group(2).lower()) in _PACKAGING_UNIT_WORDS:
+                    return None
+    return matched_ranges
 
 
 def _line_items_grounded(raw_text: str, lines_ext: list, po_lines: dict, *, source_edi: dict | None = None) -> bool:
@@ -1348,18 +1404,22 @@ def _evaluate_in_tx(cur, job_id, tenant_id, fencing_token, scrub, extraction, co
             invoice_no=inv_no_raw,
         )
 
-    # P: Open Purchase Order lookup (plus deterministic conflict guard against raw_text PO refs)
+    # P: Open Purchase Order lookup (plus deterministic conflict guard against raw_text PO refs and EDI canonical PO)
     conflicting_pos = [p for p in scrub.detected_po_refs if p != po_id]
+    edi_po = str(source_edi.get("po_number") or "").strip().upper() if source_edi is not None else ""
+    edi_po_mismatch = bool(source_edi is not None and edi_po != po_id)
     cur.execute(
         "SELECT * FROM purchase_orders WHERE tenant_id = %s AND po_id = %s AND vendor_id = %s AND status = 'OPEN'",
         (tenant_id, po_id, vendor["vendor_id"]),
     )
     po = cur.fetchone()
-    p_ok = (po is not None) and (len(conflicting_pos) == 0)
+    p_ok = (po is not None) and (len(conflicting_pos) == 0) and (not edi_po_mismatch)
     if p_ok and source_edi is None and not gstin_matched:
         invariants[-1].detail += " & PO"
     p_detail = (
-        f"Conflicting PO references detected in source document ({', '.join(scrub.detected_po_refs)})"
+        f"Structured EDI PO {edi_po} disagrees with extracted PO {po_id}"
+        if edi_po_mismatch
+        else f"Conflicting PO references detected in source document ({', '.join(scrub.detected_po_refs)})"
         if conflicting_pos
         else (f"Open PO {po_id} verified" if p_ok else f"Open PO {po_id or '(missing)'} not found for supplier")
     )
@@ -1410,7 +1470,7 @@ def _evaluate_in_tx(cur, job_id, tenant_id, fencing_token, scrub, extraction, co
         """
         SELECT g.grn_id, g.dock_officer, gl.sku_id, SUM(gl.received_base_units) AS received_qty
         FROM goods_receipts g
-        JOIN grn_lines gl ON gl.tenant_id = g.tenant_id AND gl.grn_id = g.grn_id
+        JOIN grn_lines gl ON gl.tenant_id = g.tenant_id AND gl.grn_id = g.grn_id AND gl.po_id = g.po_id
         WHERE g.tenant_id = %s AND g.po_id = %s
         GROUP BY g.grn_id, g.dock_officer, gl.sku_id
         ORDER BY g.grn_id, gl.sku_id
@@ -1509,13 +1569,37 @@ def _evaluate_in_tx(cur, job_id, tenant_id, fencing_token, scrub, extraction, co
     ext_tot = _decimal(extraction.get("total_minor"))
     computed_grand_total = computed_subtotal_minor + computed_tax_minor
 
-    if str(extraction.get("currency") or "").strip().upper() != po["currency"].upper():
+    decoded_edi_text = ""
+    if source_edi is not None:
+        decoded_parts = [
+            str(source_edi.get("vendor_name") or ""),
+            str(source_edi.get("invoice_no") or ""),
+            str(source_edi.get("po_number") or ""),
+            f"currency: {source_edi.get('currency') or ''}",
+            str(source_edi.get("remittance_account_ref") or ""),
+            str(source_edi.get("remittance_ifsc_ref") or ""),
+            *(
+                f"{line.get('sku_id') or ''} {line.get('description') or ''} {line.get('billed_unit') or ''}"
+                for line in source_edi.get("lines", [])
+                if isinstance(line, dict)
+            ),
+        ]
+        decoded_edi_text = "\n".join(part for part in decoded_parts if part)
+
+    edi_currency = str(source_edi.get("currency") or "").strip().upper() if source_edi is not None else ""
+    if str(extraction.get("currency") or "").strip().upper() != po["currency"].upper() or (
+        source_edi is not None and edi_currency != po["currency"].upper()
+    ):
         m_ok = False
         m_details.append(f"Invoice currency differs from purchase order currency {po['currency']}")
 
     labeled_totals_cur = extract_labeled_totals_with_currency(source_text) if source_edi is None else []
     source_totals = [amt for amt, _ in labeled_totals_cur] if source_edi is None else []
     detected_currencies = _detect_monetary_currencies(source_text)
+    if source_edi is not None:
+        detected_currencies |= _detect_monetary_currencies(decoded_edi_text)
+        if edi_currency:
+            detected_currencies.add(edi_currency)
     currency_conflict = (
         len(detected_currencies) > 1
         or (detected_currencies and detected_currencies != {po["currency"].upper()})
@@ -1523,6 +1607,15 @@ def _evaluate_in_tx(cur, job_id, tenant_id, fencing_token, scrub, extraction, co
     )
     edi_unresolved = bool(source_edi and source_edi.get("edi_unresolved_adjustment"))
     edi_payable_conflict = bool(source_edi and source_edi.get("edi_payable_conflict"))
+    edi_totals_mismatch = bool(
+        source_edi is not None
+        and (
+            Decimal(source_edi["subtotal_minor"]),
+            Decimal(source_edi["tax_minor"]),
+            Decimal(source_edi["total_minor"]),
+        )
+        != (computed_subtotal_minor, computed_tax_minor, computed_grand_total)
+    )
     unresolved_adjustment = edi_unresolved or has_unresolved_adjustment(source_text)
     if (
         computed_subtotal_minor <= 0
@@ -1533,6 +1626,9 @@ def _evaluate_in_tx(cur, job_id, tenant_id, fencing_token, scrub, extraction, co
     ):
         m_ok = False
         m_details.append(f"Invoice math mismatch: billed {ext_tot} minor units vs computed {computed_grand_total}")
+    elif edi_totals_mismatch:
+        m_ok = False
+        m_details.append("Structured EDI subtotal, tax, or total disagrees with computed values")
     elif currency_conflict:
         m_ok = False
         m_details.append("Conflicting or mixed currencies detected in invoice")
@@ -1572,6 +1668,21 @@ def _evaluate_in_tx(cur, job_id, tenant_id, fencing_token, scrub, extraction, co
     trusted_ifsc = vendor["verified_ifsc"].strip().upper()
     suspicious_accts = [a for a in scrub.detected_accounts if a != trusted_acct]
     suspicious_ifscs = [i for i in scrub.detected_ifscs if i.upper() != trusted_ifsc]
+
+    edi_remit_acct = str(source_edi.get("remittance_account_ref") or "").strip() if source_edi is not None else ""
+    edi_remit_ifsc = str(source_edi.get("remittance_ifsc_ref") or "").strip().upper() if source_edi is not None else ""
+    if source_edi is not None:
+        if edi_remit_acct and edi_remit_acct != trusted_acct and edi_remit_acct not in suspicious_accts:
+            suspicious_accts.append(edi_remit_acct)
+        if edi_remit_ifsc and edi_remit_ifsc != trusted_ifsc and edi_remit_ifsc not in suspicious_ifscs:
+            suspicious_ifscs.append(edi_remit_ifsc)
+        decoded_scrub = scrub_pii(decoded_edi_text)
+        for a in decoded_scrub.detected_accounts:
+            if a != trusted_acct and a not in suspicious_accts:
+                suspicious_accts.append(a)
+        for i in decoded_scrub.detected_ifscs:
+            if i.upper() != trusted_ifsc and i.upper() not in suspicious_ifscs:
+                suspicious_ifscs.append(i.upper())
 
     if ext_acct and ext_acct != trusted_acct and ext_acct not in suspicious_accts:
         suspicious_accts.append(ext_acct)
@@ -1627,7 +1738,10 @@ def _evaluate_in_tx(cur, job_id, tenant_id, fencing_token, scrub, extraction, co
         ))
 
     # E: Ground supplier, labeled invoice ID, PO, currency, lines, money, and non-quarantined citations.
-    po_grounded = bool(po_id) and bool(re.search(rf"(?<![\w-]){re.escape(po_id)}(?![\w-])", source_text, re.I))
+    po_text = f"{source_text}\n{decoded_edi_text}" if source_edi is not None else source_text
+    po_grounded = bool(po_id) and bool(re.search(rf"(?<![\w-]){re.escape(po_id)}(?![\w-])", po_text, re.I))
+    if source_edi is not None:
+        po_grounded = po_grounded and edi_po == po_id
     norm_inv = normalize_invoice_no(inv_no_raw)
     labeled_invs = _extract_labeled_invoice_nos(source_text, source_edi)
     inv_grounded = bool(norm_inv) and len(labeled_invs) == 1 and norm_inv == labeled_invs[0]
@@ -1635,7 +1749,9 @@ def _evaluate_in_tx(cur, job_id, tenant_id, fencing_token, scrub, extraction, co
     if source_edi is not None:
         money_grounded = (
             money_grounded
-            and source_edi["total_minor"] == computed_grand_total
+            and Decimal(source_edi["subtotal_minor"]) == computed_subtotal_minor
+            and Decimal(source_edi["tax_minor"]) == computed_tax_minor
+            and Decimal(source_edi["total_minor"]) == computed_grand_total
             and not unresolved_adjustment
             and not edi_payable_conflict
         )
@@ -1648,7 +1764,13 @@ def _evaluate_in_tx(cur, job_id, tenant_id, fencing_token, scrub, extraction, co
         )
     grounded_line_ranges = _ground_line_item_rows(source_text, source_lines, po_lines, source_edi=source_edi)
     lines_grounded = len(source_lines) == len(lines_ext) and grounded_line_ranges is not None
-    currency_grounded = _currency_grounded(source_text, po["currency"], labeled_totals_cur if source_edi is None else None)
+    currency_grounded = _currency_grounded(
+        f"{source_text}\n{decoded_edi_text}" if source_edi is not None else source_text,
+        po["currency"],
+        labeled_totals_cur if source_edi is None else None,
+    )
+    if source_edi is not None:
+        currency_grounded = currency_grounded and edi_currency == po["currency"].upper()
     valid_span_objs = [
         span for span in extractor_spans
         if span["quote"] == source_text[span["start"]:span["end"]]
@@ -1826,8 +1948,8 @@ def _evaluate_in_tx(cur, job_id, tenant_id, fencing_token, scrub, extraction, co
             )
         )
     )
-    stated_accts = [a for a in [*scrub.detected_accounts, *([ext_acct] if ext_acct else [])] if a]
-    stated_ifscs = [i.upper() for i in [*scrub.detected_ifscs, *([ext_ifsc] if ext_ifsc else [])] if i]
+    stated_accts = [a for a in [*scrub.detected_accounts, *([edi_remit_acct] if edi_remit_acct else []), *([ext_acct] if ext_acct else [])] if a]
+    stated_ifscs = [i.upper() for i in [*scrub.detected_ifscs, *([edi_remit_ifsc] if edi_remit_ifsc else []), *([ext_ifsc] if ext_ifsc else [])] if i]
     bank_stated = bool(stated_accts or stated_ifscs)
     mixed_units = len(distinct_units) > 1
     billed_by_sku = {line[0]: Fraction(0) for line in source_lines}

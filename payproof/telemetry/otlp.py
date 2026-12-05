@@ -55,13 +55,17 @@ def record_local_span(
     otlp_delivery_status: str = "recorded_local",
     start_time_ns: int | None = None,
     end_time_ns: int | None = None,
+    fencing_token: int | None = None,
     cur=None,
-) -> dict:
+) -> dict | None:
     duration_ms = max(0.0, float(duration_ms))
     if end_time_ns is None:
         end_time_ns = time.time_ns()
     if start_time_ns is None:
         start_time_ns = end_time_ns - int(duration_ms * 1_000_000)
+    attrs = dict(attributes or {})
+    if fencing_token is not None:
+        attrs.setdefault("fencing_token", int(fencing_token))
     span = {
         "span_id": str(uuid.uuid4()),
         "trace_id": trace_id,
@@ -72,25 +76,47 @@ def record_local_span(
         "duration_ms": round(duration_ms, 3),
         "start_time_ns": start_time_ns,
         "end_time_ns": end_time_ns,
-        "attributes": sanitize_value(attributes or {}),
+        "attributes": sanitize_value(attrs),
         "otlp_delivery_status": otlp_delivery_status,
     }
     params = {**span, "attributes": Jsonb(span["attributes"])}
-    sql = """
-        INSERT INTO ops_trace_spans (
-            span_id, trace_id, job_id, tenant_id, stage_name, status,
-            duration_ms, start_time_ns, end_time_ns, attributes, otlp_delivery_status
-        ) VALUES (
-            %(span_id)s, %(trace_id)s, %(job_id)s, %(tenant_id)s, %(stage_name)s, %(status)s,
-            %(duration_ms)s, %(start_time_ns)s, %(end_time_ns)s, %(attributes)s, %(otlp_delivery_status)s
-        )
-    """
+    if fencing_token is None:
+        sql = """
+            INSERT INTO ops_trace_spans (
+                span_id, trace_id, job_id, tenant_id, stage_name, status,
+                duration_ms, start_time_ns, end_time_ns, attributes, otlp_delivery_status
+            ) VALUES (
+                %(span_id)s, %(trace_id)s, %(job_id)s, %(tenant_id)s, %(stage_name)s, %(status)s,
+                %(duration_ms)s, %(start_time_ns)s, %(end_time_ns)s, %(attributes)s, %(otlp_delivery_status)s
+            )
+        """
+    else:
+        params["fencing_token"] = int(fencing_token)
+        sql = """
+            INSERT INTO ops_trace_spans (
+                span_id, trace_id, job_id, tenant_id, stage_name, status,
+                duration_ms, start_time_ns, end_time_ns, attributes, otlp_delivery_status
+            )
+            SELECT
+                %(span_id)s, %(trace_id)s, %(job_id)s, %(tenant_id)s, %(stage_name)s, %(status)s,
+                %(duration_ms)s, %(start_time_ns)s, %(end_time_ns)s, %(attributes)s, %(otlp_delivery_status)s
+            FROM verification_jobs
+            WHERE job_id = %(job_id)s
+              AND fencing_token = %(fencing_token)s
+              AND status = 'PROCESSING'
+              AND lease_until IS NOT NULL
+              AND lease_until > clock_timestamp()
+        """
     if cur is None:
         with db_conn() as conn:
             with conn.cursor() as span_cur:
                 span_cur.execute(sql, params)
+                if fencing_token is not None and span_cur.rowcount == 0:
+                    return None
     else:
         cur.execute(sql, params)
+        if fencing_token is not None and cur.rowcount == 0:
+            return None
     return span
 
 
