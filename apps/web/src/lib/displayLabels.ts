@@ -60,7 +60,7 @@ export const VERDICT_STATUS_LABELS: Readonly<Record<string, string>> = {
 
 export const REASON_CODE_LABELS: Readonly<Record<string, string>> = {
   verified_three_way_match: "Verified Three-Way Match",
-  short_ship_and_bank_swap: "4 Cases Missing & Unregistered Bank Swap",
+  short_ship_and_bank_swap: "Short Shipment & Unregistered Bank Swap",
   unregistered_bank_account: "Unregistered Bank Account",
   duplicate_invoice_replay: "Duplicate Invoice Replay",
   short_ship_variance: "Short-Ship Variance",

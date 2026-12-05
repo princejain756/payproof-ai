@@ -253,11 +253,12 @@ def _record_matches_expectation(item: dict, record: dict) -> bool:
         return False
     if item["expected"] == "AUTHORIZED":
         return (
-            record.get("authorized_amount_minor") == item.get("expected_amount_minor")
+            bool(record.get("has_authorization"))
+            and record.get("authorized_amount_minor") == item.get("expected_amount_minor")
             and record.get("beneficiary_ifsc") == item.get("expected_ifsc")
             and str(record.get("beneficiary_bank_masked") or "").endswith(item.get("expected_bank_last4") or "")
         )
-    return int(record.get("authorized_amount_minor") or 0) == 0
+    return (not record.get("has_authorization")) and int(record.get("authorized_amount_minor") or 0) == 0
 
 
 def _submit_attempt(client, base_url, mode, item, attempt, cached):
@@ -290,16 +291,19 @@ def _submit_attempt(client, base_url, mode, item, attempt, cached):
         failure = type(exc).__name__
 
     verdict = data.get("verdict") or {}
-    auth = data.get("authorization") or {}
+    auth = data.get("authorization")
+    has_auth = isinstance(auth, dict) and bool(auth)
+    auth_dict = auth if has_auth else {}
     return {
         "attempt": attempt,
         "job_id": data.get("job_id"),
         "status": data.get("status", "ERROR_RATE_LIMITED" if failure == "HTTP_429" else "ERROR"),
         "reason_code": failure or verdict.get("reason_code")
         or ("POLL_TIMEOUT" if data.get("status") not in TERMINAL else None),
-        "authorized_amount_minor": auth.get("authorized_amount_minor", verdict.get("authorized_amount_minor", 0)),
-        "beneficiary_ifsc": auth.get("beneficiary_ifsc") or verdict.get("beneficiary_ifsc"),
-        "beneficiary_bank_masked": auth.get("beneficiary_bank_masked") or verdict.get("beneficiary_bank_masked"),
+        "has_authorization": has_auth,
+        "authorized_amount_minor": auth_dict.get("authorized_amount_minor") if has_auth else verdict.get("authorized_amount_minor", 0),
+        "beneficiary_ifsc": auth_dict.get("beneficiary_ifsc") if has_auth else None,
+        "beneficiary_bank_masked": auth_dict.get("beneficiary_bank_masked") if has_auth else None,
         "provider_attempts": int(data.get("provider_attempts") or 0),
         "prompt_tokens": int(data.get("prompt_tokens") or 0),
         "completion_tokens": int(data.get("completion_tokens") or 0),

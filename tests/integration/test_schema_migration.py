@@ -17,7 +17,7 @@ def test_init_db_migrates_existing_ledger_in_place(monkeypatch):
         " CONSTRAINT chk_positive_auth_amount CHECK (authorized_amount_minor > 0)", ""
     )
     legacy_columns = (
-        "gstin", "trace_id TEXT NOT NULL DEFAULT", "commit_sha", "policy_version",
+        "gstin", "trace_id TEXT NOT NULL DEFAULT", "commit_sha TEXT NOT NULL DEFAULT '',", "policy_version",
         "attempt_count", "provider_attempts", "allow_cache", "start_time_ns", "end_time_ns",
         "CONSTRAINT uq_po_lines_sku",
     )

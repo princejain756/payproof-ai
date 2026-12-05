@@ -87,6 +87,10 @@ def init_db() -> bool:
                             CHECK (authorized_amount_minor > 0) NOT VALID;
                     END IF;
                 END $$;
+                ALTER TABLE catalog_skus ADD COLUMN IF NOT EXISTS search_text TEXT NOT NULL DEFAULT '';
+                UPDATE catalog_skus
+                SET search_text = sku_id || ' ' || name || ' ' || array_to_string(aliases, ' ')
+                WHERE search_text = '';
                 UPDATE vendors SET gstin = '27AABCS1429B1Z5' WHERE vendor_id = 'VND-SHARMA' AND gstin = '';
                 UPDATE vendors SET gstin = '29AABCA8810K1Z2' WHERE vendor_id = 'VND-APEX' AND gstin = '';
                 UPDATE ops_trace_spans
@@ -100,6 +104,7 @@ def init_db() -> bool:
             try:
                 cur.execute("CREATE EXTENSION IF NOT EXISTS pg_trgm")
                 cur.execute("CREATE INDEX IF NOT EXISTS idx_catalog_skus_name_trgm ON catalog_skus USING gin (name gin_trgm_ops)")
+                cur.execute("CREATE INDEX IF NOT EXISTS idx_catalog_skus_search_trgm ON catalog_skus USING gin (search_text gin_trgm_ops)")
                 conn.commit()
                 _pg_trgm_available = True
             except Exception:

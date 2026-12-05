@@ -79,10 +79,19 @@ def record_local_span(
     return span
 
 
-async def export_otlp_trace(trace_id: str, job_id: str, spans: list[dict]) -> str:
-    """Ship sanitized OTLP JSON spans to Infriqa Agent Ops and return exact HTTP status."""
+async def export_otlp_trace(
+    trace_id: str,
+    job_id: str,
+    spans: list[dict],
+    *,
+    max_attempts: int = 1,
+    timeout_s: float = 1.5,
+) -> str:
+    """Ship sanitized OTLP JSON spans to Infriqa Agent Ops and return exact delivery status."""
     endpoint = os.getenv("INFRIQA_OTLP_ENDPOINT", "https://infriqa.ai/api/agent-ops/traces/ingest/otel-json").strip()
     if not endpoint or os.getenv("DISABLE_REMOTE_OTLP", "").lower() == "true":
+        return "local_only"
+    if not spans:
         return "local_only"
 
     otlp_spans = []
@@ -119,24 +128,73 @@ async def export_otlp_trace(trace_id: str, job_id: str, spans: list[dict]) -> st
             }
         ]
     }
-    status_str = "err_Unknown"
-    async with httpx.AsyncClient(timeout=3.0) as client:
-        for attempt, delay in enumerate((0.25, 0.75, None)):
+    raw_status = "err_Unknown"
+    async with httpx.AsyncClient(timeout=timeout_s) as client:
+        for attempt in range(max_attempts):
             try:
                 r = await client.post(endpoint, json=payload)
-                status_str = f"http_{r.status_code}"
+                raw_status = f"http_{r.status_code}"
                 if r.status_code not in (429, 500, 502, 503, 504):
                     break
             except httpx.HTTPError as exc:
-                status_str = f"err_{type(exc).__name__}"
-            if delay is not None:
-                await asyncio.sleep(delay)
+                raw_status = f"err_{type(exc).__name__}"
+            if attempt + 1 < max_attempts:
+                await asyncio.sleep(0.25 * (attempt + 1))
+
+    transient_fail = raw_status.startswith("err_") or raw_status in ("http_429", "http_500", "http_502", "http_503", "http_504")
+    stored_status = "retry_pending" if transient_fail and max_attempts == 1 else raw_status
 
     with db_conn() as conn:
         with conn.cursor() as cur:
             cur.execute(
                 "UPDATE ops_trace_spans SET otlp_delivery_status = %s WHERE span_id = ANY(%s::uuid[])",
-                (status_str, [str(span["span_id"]) for span in spans]),
+                (stored_status, [str(span["span_id"]) for span in spans]),
             )
             conn.commit()
-    return status_str
+    return stored_status
+
+
+async def drain_pending_otlp_traces(limit: int = 5, target_job_id: str | None = None) -> int:
+    """Retry unsent or retry_pending trace batches outside the critical claim path."""
+    endpoint = os.getenv("INFRIQA_OTLP_ENDPOINT", "https://infriqa.ai/api/agent-ops/traces/ingest/otel-json").strip()
+    if not endpoint or os.getenv("DISABLE_REMOTE_OTLP", "").lower() == "true":
+        return 0
+    with db_conn() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                SELECT DISTINCT j.job_id, j.trace_id, j.updated_at
+                FROM verification_jobs j
+                JOIN ops_trace_spans s ON s.job_id = j.job_id
+                WHERE j.status IN ('AUTHORIZED', 'BLOCKED', 'HELD_UPSTREAM_DEGRADED')
+                  AND s.otlp_delivery_status IN ('retry_pending', 'recorded_local', 'pending')
+                  AND j.updated_at > NOW() - INTERVAL '15 minutes'
+                  AND j.updated_at < NOW() - INTERVAL '2 seconds'
+                  AND (%s::uuid IS NULL OR j.job_id = %s::uuid)
+                ORDER BY j.updated_at ASC
+                LIMIT %s
+                """,
+                (target_job_id, target_job_id, limit),
+            )
+            jobs = list(cur.fetchall())
+
+    drained = 0
+    for row in jobs:
+        job_id = str(row["job_id"])
+        trace_id = row["trace_id"] or uuid.uuid4().hex
+        with db_conn() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    SELECT * FROM ops_trace_spans
+                    WHERE job_id = %s
+                      AND otlp_delivery_status IN ('retry_pending', 'recorded_local', 'pending')
+                    ORDER BY start_time_ns ASC, created_at ASC
+                    """,
+                    (job_id,),
+                )
+                spans = list(cur.fetchall())
+        if spans:
+            await export_otlp_trace(trace_id, job_id, spans, max_attempts=2, timeout_s=2.0)
+            drained += 1
+    return drained

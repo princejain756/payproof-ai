@@ -39,6 +39,7 @@ from payproof.worker import (
 # Per-IP API rate limiter
 _ip_hits: dict[str, list[float]] = defaultdict(list)
 _otlp_probe_cache: tuple[float, str] | None = None
+_crash_probe_sem = asyncio.Semaphore(2)
 MAX_RPM_PER_IP = int(os.getenv("MAX_RPM_PER_IP", "90"))
 
 
@@ -279,6 +280,7 @@ def health_live():
 
 @app.get("/health/ready")
 def health_ready():
+    worker_mode = os.getenv("WORKER_MODE", "split").lower()
     try:
         with db_conn() as conn:
             with conn.cursor() as cur:
@@ -292,7 +294,11 @@ def health_ready():
                         COUNT(*) FILTER (
                             WHERE status = 'PROCESSING' AND preset <> %s
                               AND lease_until < NOW() - INTERVAL '30 seconds'
-                        ) AS expired_processing_jobs
+                        ) AS expired_processing_jobs,
+                        (
+                            SELECT COUNT(*) FROM worker_heartbeats
+                            WHERE last_seen_at > NOW() - INTERVAL '20 seconds'
+                        ) AS active_workers
                     FROM verification_jobs
                     """,
                     (CRASH_PROBE_PRESET, CRASH_PROBE_PRESET),
@@ -300,14 +306,17 @@ def health_ready():
                 row = cur.fetchone()
                 stalled_jobs = row["stalled_jobs"]
                 expired_processing_jobs = row["expired_processing_jobs"]
+                active_workers = row["active_workers"]
     except Exception as exc:
         return JSONResponse(status_code=503, content={"db": f"error: {type(exc).__name__}"})
 
-    unhealthy = bool(stalled_jobs or expired_processing_jobs)
+    missing_worker = (worker_mode == "split" and active_workers == 0)
+    unhealthy = bool(stalled_jobs or expired_processing_jobs or missing_worker)
     payload = {
         "db": "ok",
         "pg_trgm": has_pg_trgm(),
-        "worker_mode": os.getenv("WORKER_MODE", "split"),
+        "worker_mode": worker_mode,
+        "active_workers": active_workers,
         "llm_configured": bool(os.getenv("OPENAI_API_KEY")),
         "commit_sha": GIT_SHA,
         "stalled_queued_jobs": stalled_jobs,
@@ -318,6 +327,17 @@ def health_ready():
 
 @app.get("/api/capabilities")
 async def capabilities():
+    db_status = "ok"
+    pg_trgm_ok = False
+    try:
+        with db_conn() as conn:
+            with conn.cursor() as cur:
+                cur.execute("SELECT 1")
+                cur.fetchone()
+        pg_trgm_ok = has_pg_trgm()
+    except Exception as exc:
+        db_status = f"error:{type(exc).__name__}"
+
     worker_mode = os.getenv("WORKER_MODE", "split").lower()
     worker_health = "inline" if worker_mode == "inline" else "unknown"
     if worker_mode != "inline":
@@ -388,8 +408,8 @@ async def capabilities():
             llm_probe = f"err:{type(exc).__name__}"
 
     return {
-        "db": "ok",
-        "pg_trgm": has_pg_trgm(),
+        "db": db_status,
+        "pg_trgm": pg_trgm_ok,
         "worker_mode": worker_mode,
         "worker_health": worker_health,
         "llm_base_url": base_url,
@@ -549,7 +569,12 @@ async def run_selftest(request: Request, x_sandbox_run_id: str | None = Header(d
             "tenant_id": b1["tenant_id"],
             "expected": "AUTHORIZED",
             "actual": b1["status"],
-            "passed": b1["status"] == "AUTHORIZED" and b1["authorization"] is not None,
+            "passed": (
+                b1["status"] == "AUTHORIZED"
+                and b1["authorization"] is not None
+                and b1["authorization"].get("authorized_amount_minor") == 24850800
+                and b1["authorization"].get("beneficiary_ifsc") == "HDFC0001428"
+            ),
             "provider_request_id": b1["provider_request_id"],
             "prompt_tokens": b1["prompt_tokens"],
             "spans": b1["spans"],
@@ -560,7 +585,11 @@ async def run_selftest(request: Request, x_sandbox_run_id: str | None = Header(d
             "tenant_id": b2["tenant_id"],
             "expected": "BLOCKED",
             "actual": b2["status"],
-            "passed": b2["status"] == "BLOCKED" and b2["authorization"] is None,
+            "passed": (
+                b2["status"] == "BLOCKED"
+                and b2["authorization"] is None
+                and (b2["verdict"] or {}).get("reason_code") == "SHORT_SHIP_AND_BANK_SWAP"
+            ),
             "reason_code": (b2["verdict"] or {}).get("reason_code"),
             "provider_request_id": b2["provider_request_id"],
             "prompt_tokens": b2["prompt_tokens"],
@@ -572,7 +601,12 @@ async def run_selftest(request: Request, x_sandbox_run_id: str | None = Header(d
             "tenant_id": b3["tenant_id"],
             "expected": "AUTHORIZED",
             "actual": b3["status"],
-            "passed": b3["status"] == "AUTHORIZED" and b3["prompt_tokens"] == 0,
+            "passed": (
+                b3["status"] == "AUTHORIZED"
+                and b3["authorization"] is not None
+                and b3["authorization"].get("authorized_amount_minor") == 24850800
+                and b3["prompt_tokens"] == 0
+            ),
             "provider_request_id": b3["provider_request_id"],
             "prompt_tokens": b3["prompt_tokens"],
             "spans": b3["spans"],
@@ -583,7 +617,12 @@ async def run_selftest(request: Request, x_sandbox_run_id: str | None = Header(d
             "tenant_id": b4["tenant_id"],
             "expected": "BLOCKED",
             "actual": b4["status"],
-            "passed": b4["status"] == "BLOCKED" and b4["prompt_tokens"] == 0,
+            "passed": (
+                b4["status"] == "BLOCKED"
+                and b4["authorization"] is None
+                and (b4["verdict"] or {}).get("reason_code") == "DUPLICATE_INVOICE_REPLAY"
+                and b4["prompt_tokens"] == 0
+            ),
             "reason_code": (b4["verdict"] or {}).get("reason_code"),
             "prompt_tokens": b4["prompt_tokens"],
             "spans": b4["spans"],
@@ -603,10 +642,18 @@ async def run_selftest(request: Request, x_sandbox_run_id: str | None = Header(d
 @app.post("/api/runs/crash-recovery-test")
 async def run_isolated_crash_recovery(request: Request, x_sandbox_run_id: str | None = Header(default=None)):
     """
-    Demonstrate isolated worker SIGKILL mid-flight, lease expiry, fencing-token increment,
+    Demonstrate isolated worker SIGKILL mid-flight, accelerated lease expiry, fencing-token increment,
     stale writer rejection, and single committed payout without disrupting the shared worker.
     """
     _check_rate_limit(request)
+    if _crash_probe_sem.locked():
+        raise HTTPException(status_code=429, detail="Crash recovery probe busy; retry momentarily.")
+    async with _crash_probe_sem:
+        return await _execute_crash_recovery_probe(x_sandbox_run_id)
+
+
+async def _execute_crash_recovery_probe(x_sandbox_run_id: str | None) -> dict:
+    from payproof.worker import LEASE_SECONDS
     tid = f"{_resolve_tenant(x_sandbox_run_id)}-crash-{uuid.uuid4().hex[:6]}"
     t0 = time.perf_counter()
     job_id = _enqueue_job(
@@ -692,6 +739,8 @@ asyncio.run(worker.execute_claimed_job(job))
             res["status"] == proof["status"] == "AUTHORIZED"
             and stale.stale_rejected and proof["auth_count"] == 1 and proof["paid_base_units"] == 48
         ),
+        "probe_mode": "accelerated_fencing_probe",
+        "configured_production_lease_seconds": LEASE_SECONDS,
         "job_id": job_id,
         "initial_claim_signal": line,
         "killed_pid": proc.pid,

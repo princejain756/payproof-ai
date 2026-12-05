@@ -1,3 +1,4 @@
+import json
 import uuid
 import pytest
 
@@ -158,7 +159,7 @@ def test_telemetry_spans_never_contain_raw_pii():
     [
         ("repeated_sku", "R"), ("empty_lines", "R"), ("malformed_line", "R"),
         ("zero_price", "M"), ("negative_price", "M"), ("currency_mismatch", "M"),
-        ("unknown_vendor", "S"), ("phantom_vendor", "S"), ("gstin_mismatch", "S"),
+        ("unknown_vendor", "S"), ("phantom_vendor", "S"), ("gstin_mismatch", "S"), ("edi_gstin_mismatch", "S"),
         ("fabricated_money", "E"), ("fabricated_quote", "E"), ("invoice_prefix", "E"),
     ],
 )
@@ -191,6 +192,11 @@ def test_invoice_defects_fail_closed_without_any_debit(defect, invariant):
         ext["vendor_name"] = "Unknown Phantom Traders LLC"
     elif defect == "gstin_mismatch":
         raw += "\nGSTIN: 27AABCS1429B1Z5 | GSTIN: 29AABCA8810K1Z2"
+    elif defect == "edi_gstin_mismatch":
+        edi_doc = json.loads(raw)
+        edi_doc["vendor_gstin"] = "29AABCA8810K1Z2"
+        raw = json.dumps(edi_doc)
+        ext = try_parse_structured_edi(raw, scrub_pii(raw))
     elif defect == "fabricated_money":
         raw = (
             "Invoice No: INV-2026-9104 for PO-7790. "

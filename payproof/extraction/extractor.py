@@ -110,6 +110,9 @@ def _parse_edi_fields(payload: dict) -> dict | None:
     for key in ("remittance_account", "remittance_ifsc"):
         if key in payload and not isinstance(payload[key], str):
             return None
+    gstin_val = payload.get("vendor_gstin", payload.get("gstin"))
+    if gstin_val is not None and not isinstance(gstin_val, str):
+        return None
     if not _valid_invoice_lines(payload.get("lines")):
         return None
     if any(type(payload.get(key)) is not int for key in ("subtotal_minor", "tax_minor", "total_minor")):
@@ -130,6 +133,7 @@ def _parse_edi_fields(payload: dict) -> dict | None:
     return {
         "vendor_id": str(payload["vendor_id"]),
         "vendor_name": payload["vendor_name"],
+        "vendor_gstin": str(gstin_val).strip().upper() if isinstance(gstin_val, str) and gstin_val.strip() else None,
         "invoice_no": str(payload["invoice_no"]),
         "po_number": str(payload["po_number"]),
         "currency": payload["currency"],

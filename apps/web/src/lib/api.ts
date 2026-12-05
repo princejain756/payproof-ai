@@ -230,6 +230,18 @@ export function freshSandboxId(prefix = "judge"): string {
   return `${prefix}-${Date.now().toString(36)}-${suffix}`;
 }
 
+export class PendingRunError extends Error {
+  readonly jobId: string;
+  readonly sandboxId: string;
+
+  constructor(message: string, jobId: string, sandboxId: string) {
+    super(message);
+    this.name = "PendingRunError";
+    this.jobId = jobId;
+    this.sandboxId = sandboxId;
+  }
+}
+
 export async function postRun(params: {
   preset: RunPreset | "fraudulent_preview";
   mode?: string;
@@ -259,10 +271,22 @@ export async function postRun(params: {
   const deadline = Date.now() + 90000;
   while (!terminal.has(bundle.status) && Date.now() < deadline) {
     await new Promise((r) => setTimeout(r, 750));
-    bundle = await getRunById(bundle.job_id, params.sandboxId);
+    try {
+      bundle = await getRunById(bundle.job_id, params.sandboxId);
+    } catch {
+      throw new PendingRunError(
+        `Outcome unconfirmed while checking job ${bundle.job_id.slice(0, 8)}; retry or refresh this run before resubmitting`,
+        bundle.job_id,
+        params.sandboxId
+      );
+    }
   }
   if (!terminal.has(bundle.status)) {
-    throw new Error("Verification still processing after 90s; click Refresh to inspect status");
+    throw new PendingRunError(
+      `Verification still processing for job ${bundle.job_id.slice(0, 8)} after 90s; click Refresh or Retry to inspect status`,
+      bundle.job_id,
+      params.sandboxId
+    );
   }
   return bundle;
 }

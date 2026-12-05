@@ -24,6 +24,7 @@ import {
   freshSandboxId,
   getRunById,
   OperateMetricsResponse,
+  PendingRunError,
   postCrashRecovery,
   postRun,
   postSelfTest,
@@ -68,7 +69,7 @@ export default function App() {
   const [showMobileModes, setShowMobileModes] = useState(false);
   const [customText, setCustomText] = useState(DEFAULT_CUSTOM_INVOICE);
 
-  const [loadingPreset, setLoadingPreset] = useState<RunPreset | "selftest" | null>(null);
+  const [loadingPreset, setLoadingPreset] = useState<RunPreset | "selftest" | "lookup" | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [focusedQuote, setFocusedQuote] = useState<string | null>(null);
 
@@ -82,28 +83,57 @@ export default function App() {
   const lastActionRef = useRef<(() => void) | null>(null);
   const requestSeqRef = useRef(0);
   const didAutoRunRef = useRef(false);
+  const [pendingRun, setPendingRun] = useState<{ jobId: string; sandboxId: string } | null>(null);
   const runRef = useRef<VerificationRunBundle | null>(null);
+  const pendingRunRef = useRef<{ jobId: string; sandboxId: string } | null>(null);
   runRef.current = run;
+  pendingRunRef.current = pendingRun;
 
   const refreshSystemTelemetry = useCallback(async () => {
     try {
-      const currentRun = runRef.current;
+      const target = pendingRunRef.current ?? (
+        runRef.current?.job_id && runRef.current?.tenant_id
+          ? { jobId: runRef.current.job_id, sandboxId: runRef.current.tenant_id }
+          : null
+      );
       const [m, c, refreshedRun] = await Promise.all([
         fetchOperateMetrics(),
         fetchCapabilities(),
-        currentRun?.job_id && currentRun?.tenant_id
-          ? getRunById(currentRun.job_id, currentRun.tenant_id).catch(() => null)
+        target
+          ? getRunById(target.jobId, target.sandboxId).catch(() => null)
           : Promise.resolve(null),
       ]);
       setMetrics(m);
       setCapabilities(c);
       if (refreshedRun) {
-        setRun((prev) => (prev?.job_id === refreshedRun.job_id ? refreshedRun : prev));
+        setRun((prev) => (prev?.job_id === refreshedRun.job_id || pendingRunRef.current?.jobId === refreshedRun.job_id ? refreshedRun : prev));
+        if (pendingRunRef.current?.jobId === refreshedRun.job_id) {
+          setPendingRun(null);
+          pendingRunRef.current = null;
+        }
       }
       setLastRefreshedAt(new Date().toISOString().slice(11, 19) + "Z");
       setErrorMsg(null);
     } catch {
       // Background refresh keeps existing telemetry without raising an alarming banner
+    }
+  }, []);
+
+  const loadRunById = useCallback(async (jobId: string, tenantId: string) => {
+    setErrorMsg(null);
+    setLoadingPreset("lookup");
+    try {
+      const bundle = await getRunById(jobId, tenantId);
+      setRun(bundle);
+      setPendingRun(null);
+      pendingRunRef.current = null;
+      setFocusedQuote(null);
+      setWorkspaceTab("console");
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Run lookup failed";
+      setErrorMsg(`GET /api/runs/${jobId.slice(0, 8)} failed (${msg})`);
+    } finally {
+      setLoadingPreset(null);
     }
   }, []);
 
@@ -120,6 +150,8 @@ export default function App() {
       const scenario = preset === "fraudulent_preview" ? "fraudulent" : preset;
       const seq = ++requestSeqRef.current;
       setErrorMsg(null);
+      setPendingRun(null);
+      pendingRunRef.current = null;
       setLoadingPreset(scenario);
       setActivePreset(scenario);
       setRun(null);
@@ -159,19 +191,31 @@ export default function App() {
         }
         if (seq !== requestSeqRef.current) return;
         setRun(res);
+        setPendingRun(null);
+        pendingRunRef.current = null;
         setFocusedQuote(null);
         refreshSystemTelemetry();
       } catch (err) {
         if (seq !== requestSeqRef.current) return;
-        const msg = err instanceof Error ? err.message : "Request could not complete";
-        setErrorMsg(`POST /api/runs failed (${msg})`);
+        if (err instanceof PendingRunError) {
+          const pending = { jobId: err.jobId, sandboxId: err.sandboxId };
+          setPendingRun(pending);
+          pendingRunRef.current = pending;
+          lastActionRef.current = () => {
+            void loadRunById(err.jobId, err.sandboxId);
+          };
+          setErrorMsg(err.message);
+        } else {
+          const msg = err instanceof Error ? err.message : "Request could not complete";
+          setErrorMsg(`POST /api/runs failed (${msg})`);
+        }
       } finally {
         if (seq === requestSeqRef.current) {
           setLoadingPreset(null);
         }
       }
     },
-    [refreshSystemTelemetry]
+    [loadRunById, refreshSystemTelemetry]
   );
 
   const executeSelfTest = useCallback(async () => {
@@ -558,6 +602,12 @@ export default function App() {
                       </span>
                     )}
 
+                    {run?.parsed_format === "fixture_preview" && (
+                      <span className="inline-flex items-center rounded-md border border-sky-300/35 bg-sky-500/20 px-2 py-0.5 font-mono text-[11px] text-sky-100">
+                        Bundled Preview Extraction (0 LLM Tokens)
+                      </span>
+                    )}
+
                     {run?.cache_hit && (
                       <span className="inline-flex items-center rounded-md border border-white/20 bg-white/10 px-2 py-0.5 font-mono text-[11px] text-slate-100">
                         SHA-256 Cache Hit
@@ -569,7 +619,7 @@ export default function App() {
                     {verdict
                       ? formatReasonCode(verdict.reason_code)
                       : errorMsg
-                        ? "Verification Request Incomplete"
+                        ? "Verification Outcome Unconfirmed"
                         : "Running Deterministic Firewall..."}
                   </h1>
 
@@ -584,7 +634,9 @@ export default function App() {
                           "Payment authorized to verified "
                         )
                       : errorMsg
-                        ? "No payout was committed. Retry the scenario or click Refresh to check run status."
+                        ? pendingRun
+                          ? `Job ${pendingRun.jobId.slice(0, 8)} is still pending or timed out. Click Retry or Refresh to inspect the same run before resubmitting.`
+                          : "Request outcome is unconfirmed. Click Retry or Refresh before resubmitting."
                         : "Checking supplier registry, purchase order terms, warehouse dock count, paise math, and beneficiary lock."}
                   </p>
                 </div>

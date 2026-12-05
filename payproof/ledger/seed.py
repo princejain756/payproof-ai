@@ -86,8 +86,9 @@ def ensure_catalog_seeded() -> int:
 
             rows = []
             for sku in _CORE_SKUS:
+                search_text = f"{sku[0]} {sku[2]} {' '.join(sku[3])}"
                 rows.append((
-                    sku[0], sku[1], sku[2], sku[3], sku[4],
+                    sku[0], sku[1], sku[2], sku[3], search_text, sku[4],
                     json.dumps(sku[5]), sku[6], sku[7], sku[8],
                 ))
 
@@ -99,10 +100,11 @@ def ensure_catalog_seeded() -> int:
                 sku_id = f"SKU-{prefix}-{1000 + idx}"
                 name = f"{cat_name} {size_mm}mm {grade}"
                 aliases = [f"{prefix}-{1000 + idx}", f"{cat_name} {size_mm} mm"]
+                search_text = f"{sku_id} {name} {' '.join(aliases)}"
                 price_minor = 45000 + ((idx * 17350) % 480000)
                 vendor_id = "VND-SHARMA" if idx % 3 != 0 else "VND-APEX"
                 rows.append((
-                    sku_id, vendor_id, name, aliases, base_unit,
+                    sku_id, vendor_id, name, aliases, search_text, base_unit,
                     json.dumps(conv), price_minor, 1800, 50,
                 ))
                 idx += 1
@@ -110,9 +112,9 @@ def ensure_catalog_seeded() -> int:
             cur.executemany(
                 """
                 INSERT INTO catalog_skus (
-                    sku_id, vendor_id, name, aliases, base_unit,
+                    sku_id, vendor_id, name, aliases, search_text, base_unit,
                     pack_conversions, contract_unit_price_minor, tax_bps, tolerance_bps
-                ) VALUES (%s, %s, %s, %s, %s, %s::jsonb, %s, %s, %s)
+                ) VALUES (%s, %s, %s, %s, %s, %s, %s::jsonb, %s, %s, %s)
                 ON CONFLICT (sku_id) DO NOTHING
                 """,
                 rows,

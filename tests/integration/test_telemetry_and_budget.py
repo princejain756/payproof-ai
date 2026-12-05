@@ -123,15 +123,25 @@ async def test_inference_cap_counts_attempts_across_api_and_worker(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_readiness_reports_stalled_queue_until_worker_claims_job():
+async def test_readiness_requires_active_worker_heartbeat_and_healthy_queues(monkeypatch):
     tid = f"ready-{uuid.uuid4().hex[:8]}"
-    job_id = main._enqueue_job(
-        tenant_id=tid, raw_text=STRUCTURED_EDI_JSON, preset="structured_fastpath",
-        mode="operated", simulate_upstream_timeout=False,
-    )
+    with db_conn() as conn:
+        conn.execute("DELETE FROM worker_heartbeats")
+    monkeypatch.setenv("WORKER_MODE", "split")
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=main.app), base_url="http://test") as client:
+        no_worker = await client.get("/health/ready")
+        assert no_worker.status_code == 503
+        assert no_worker.json()["active_workers"] == 0
+
+        worker.record_worker_heartbeat("ready-hb-worker")
         ready = await client.get("/health/ready")
         assert ready.status_code == 200
+        assert ready.json()["active_workers"] >= 1
+
+        job_id = main._enqueue_job(
+            tenant_id=tid, raw_text=STRUCTURED_EDI_JSON, preset="structured_fastpath",
+            mode="operated", simulate_upstream_timeout=False,
+        )
         with db_conn() as conn:
             conn.execute(
                 "UPDATE verification_jobs SET created_at = NOW() - INTERVAL '31 seconds' WHERE job_id = %s",
@@ -214,6 +224,37 @@ async def test_provider_usage_survives_an_interrupted_worker_attempt(monkeypatch
 
 @pytest.mark.asyncio
 async def test_readiness_detects_expired_processing_lease_and_otlp_retries(monkeypatch):
+    monkeypatch.setenv("WORKER_MODE", "split")
+    with db_conn() as conn:
+        saved_heartbeats = conn.execute(
+            "SELECT worker_id, last_seen_at, commit_sha FROM worker_heartbeats"
+        ).fetchall()
+    try:
+        with db_conn() as conn:
+            conn.execute("UPDATE worker_heartbeats SET last_seen_at = NOW() - INTERVAL '30 seconds'")
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=main.app), base_url="http://test") as client:
+            no_worker = await client.get("/health/ready")
+            assert no_worker.status_code == 503
+            assert no_worker.json()["active_workers"] == 0
+        worker.record_worker_heartbeat("ready-hb-worker")
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=main.app), base_url="http://test") as client:
+            healthy = await client.get("/health/ready")
+            assert healthy.status_code == 200
+            assert healthy.json()["active_workers"] >= 1
+    finally:
+        with db_conn() as conn:
+            for hb in saved_heartbeats:
+                conn.execute(
+                    """
+                    INSERT INTO worker_heartbeats (worker_id, last_seen_at, commit_sha)
+                    VALUES (%s, %s, %s)
+                    ON CONFLICT (worker_id) DO UPDATE
+                    SET last_seen_at = EXCLUDED.last_seen_at,
+                        commit_sha = EXCLUDED.commit_sha
+                    """,
+                    (hb["worker_id"], hb["last_seen_at"], hb["commit_sha"]),
+                )
+
     tid = f"ready-expired-{uuid.uuid4().hex[:8]}"
     job_id = main._enqueue_job(
         tenant_id=tid, raw_text=STRUCTURED_EDI_JSON, preset="structured_fastpath",
@@ -221,21 +262,21 @@ async def test_readiness_detects_expired_processing_lease_and_otlp_retries(monke
     )
     claimed = worker.claim_next_job("stalled-proc-worker", target_job_id=job_id)
     assert claimed["status"] == "PROCESSING"
-    with db_conn() as conn:
-        conn.execute(
-            "UPDATE verification_jobs SET lease_until = NOW() - INTERVAL '31 seconds' WHERE job_id = %s",
-            (job_id,),
-        )
-    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=main.app), base_url="http://test") as client:
-        unhealthy = await client.get("/health/ready")
-        assert unhealthy.status_code == 503
-        assert unhealthy.json()["expired_processing_jobs"] == 1
-    # Clean up test row to terminal so subsequent readiness calls stay healthy
-    with db_conn() as conn:
-        conn.execute("UPDATE verification_jobs SET status = 'BLOCKED' WHERE job_id = %s", (job_id,))
+    try:
+        with db_conn() as conn:
+            conn.execute(
+                "UPDATE verification_jobs SET lease_until = NOW() - INTERVAL '31 seconds' WHERE job_id = %s",
+                (job_id,),
+            )
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=main.app), base_url="http://test") as client:
+            unhealthy = await client.get("/health/ready")
+            assert unhealthy.status_code == 503
+            assert unhealthy.json()["expired_processing_jobs"] >= 1
+    finally:
+        with db_conn() as conn:
+            conn.execute("UPDATE verification_jobs SET status = 'BLOCKED' WHERE job_id = %s", (job_id,))
 
-    # Verify OTLP exporter retries transient errors before recording delivery status
-    from payproof.telemetry import otlp
+    # Verify OTLP exporter marks retry_pending on hot-path outage and drains to http_201 in background
     monkeypatch.setenv("DISABLE_REMOTE_OTLP", "false")
     monkeypatch.setenv("INFRIQA_OTLP_ENDPOINT", "https://telemetry.test/otel-json")
     attempts = []
@@ -252,7 +293,19 @@ async def test_readiness_detects_expired_processing_lease_and_otlp_retries(monke
         mode="operated", simulate_upstream_timeout=False,
     )
     with db_conn() as conn:
+        conn.execute(
+            "UPDATE verification_jobs SET status = 'AUTHORIZED', updated_at = NOW() - INTERVAL '5 seconds' WHERE job_id = %s",
+            (jid2,),
+        )
         spans = conn.execute("SELECT * FROM ops_trace_spans WHERE job_id = %s", (jid2,)).fetchall()
-    status = await otlp.export_otlp_trace("t" * 32, jid2, spans)
-    assert attempts == ["/otel-json", "/otel-json"]
-    assert status == "http_201"
+    hot_status = await otlp.export_otlp_trace("t" * 32, jid2, spans)
+    assert hot_status == "retry_pending"
+    drained = await otlp.drain_pending_otlp_traces(limit=10, target_job_id=jid2)
+    assert drained == 1
+    with db_conn() as conn:
+        statuses = {
+            r["otlp_delivery_status"]
+            for r in conn.execute("SELECT otlp_delivery_status FROM ops_trace_spans WHERE job_id = %s", (jid2,)).fetchall()
+        }
+    assert statuses == {"http_201"}
+    assert len(attempts) == 2

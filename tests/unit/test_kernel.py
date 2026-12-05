@@ -6,7 +6,7 @@ import pytest
 from psycopg.errors import NotNullViolation
 
 from payproof.extraction.extractor import try_parse_structured_edi
-from payproof.extraction.retrieval import retrieve_top_k_skus
+from payproof.extraction.retrieval import has_pg_trgm, retrieve_top_k_skus
 from payproof.extraction.scrubber import scrub_pii
 from payproof.fixtures_data import FRAUDULENT_INVOICE_TEXT, LEGITIMATE_INVOICE_TEXT, STRUCTURED_EDI_JSON
 from payproof.ledger.db import db_conn
@@ -58,6 +58,8 @@ def test_top5_sku_retrieval_hits_target():
     scrub = scrub_pii(LEGITIMATE_INVOICE_TEXT)
     skus, engine = retrieve_top_k_skus(scrub.tokenized_text, k=5)
     assert len(skus) == 5
+    if has_pg_trgm():
+        assert engine == "pg_trgm"
     assert any(s["sku_id"] == "SKU-VALVE-204" for s in skus), f"Engine {engine} missed SKU-VALVE-204"
 
 
@@ -494,25 +496,63 @@ def test_identity_grounding_blocks_and_never_debits(defect, expected_reason, exp
         assert conn.execute("SELECT paid_base_units FROM po_lines WHERE tenant_id = %s AND po_id = 'PO-7782'", (tid,)).fetchone()["paid_base_units"] == 0
 
 
-def test_legacy_negative_authorization_recovery_quarantines_without_deleting_row():
-    tid = f"unit-neg-rec-{uuid.uuid4().hex[:8]}"
-    ensure_tenant_seeded(tid)
-    jid = _insert_dummy_job(tid, STRUCTURED_EDI_JSON, fencing_token=1)
-    auth_id = uuid.uuid4()
+def test_legacy_negative_authorization_recovery_quarantines_without_deleting_row(monkeypatch):
+    from contextlib import contextmanager
+    import psycopg
+    from psycopg import sql
+    from psycopg.rows import dict_row
+    from payproof.ledger import db
+    from payproof.ledger.schema import SCHEMA_SQL
+    from payproof.telemetry import otlp
+    from payproof.verification import kernel
+
+    schema = f"neg_rec_{uuid.uuid4().hex[:8]}"
+    legacy_schema = SCHEMA_SQL.replace(
+        " CONSTRAINT chk_positive_auth_amount CHECK (authorized_amount_minor > 0)", ""
+    )
     with db_conn() as conn:
-        conn.execute("ALTER TABLE payment_authorizations DROP CONSTRAINT IF EXISTS chk_positive_auth_amount")
-        conn.execute(
-            """
-            INSERT INTO payment_authorizations (
-                auth_id, tenant_id, vendor_id, normalized_invoice_no, po_id,
-                authorized_amount_minor, currency, beneficiary_bank_masked,
-                beneficiary_ifsc, beneficiary_source, job_id, fencing_token
-            ) VALUES (%s, %s, 'VND-SHARMA', 'INV20269104', 'PO-7790', -10, 'INR', '••4201', 'HDFC0001428', 'TRUSTED_REGISTRY', %s, 1)
-            """,
-            (auth_id, tid, jid),
-        )
-        conn.commit()
+        conn.execute(sql.SQL("CREATE SCHEMA {}").format(sql.Identifier(schema)))
+
+    @contextmanager
+    def isolated_conn():
+        with psycopg.connect(db.get_dsn(), row_factory=dict_row, options=f"-c search_path={schema},public") as conn:
+            yield conn
+
+    tid = f"unit-neg-rec-{uuid.uuid4().hex[:8]}"
+    jid = str(uuid.uuid4())
+    auth_id = uuid.uuid4()
     try:
+        with isolated_conn() as conn:
+            conn.execute(legacy_schema)
+            conn.execute("INSERT INTO sandbox_tenants (tenant_id) VALUES (%s)", (tid,))
+            conn.execute(
+                """
+                INSERT INTO vendors (tenant_id, vendor_id, legal_name, gstin, verified_bank_account, verified_ifsc, verified_bank_label)
+                VALUES (%s, 'VND-SHARMA', 'Sharma Industrial Supplies Pvt. Ltd.', '27AABCS1429B1Z5', '409281734201', 'HDFC0001428', 'HDFC Bank ••4201')
+                """,
+                (tid,),
+            )
+            conn.execute(
+                """
+                INSERT INTO verification_jobs (job_id, tenant_id, payload_sha256, mode, status, fencing_token, raw_text)
+                VALUES (%s, %s, %s, 'operated', 'PROCESSING', 1, %s)
+                """,
+                (jid, tid, uuid.uuid4().hex, STRUCTURED_EDI_JSON),
+            )
+            conn.execute(
+                """
+                INSERT INTO payment_authorizations (
+                    auth_id, tenant_id, vendor_id, normalized_invoice_no, po_id,
+                    authorized_amount_minor, currency, beneficiary_bank_masked,
+                    beneficiary_ifsc, beneficiary_source, job_id, fencing_token
+                ) VALUES (%s, %s, 'VND-SHARMA', 'INV20269104', 'PO-7790', -10, 'INR', '••4201', 'HDFC0001428', 'TRUSTED_REGISTRY', %s, 1)
+                """,
+                (auth_id, tid, jid),
+            )
+            conn.commit()
+
+        monkeypatch.setattr(kernel, "db_conn", isolated_conn)
+        monkeypatch.setattr(otlp, "db_conn", isolated_conn)
         scrub = scrub_pii(STRUCTURED_EDI_JSON)
         verdict = evaluate_and_commit(
             job_id=jid, tenant_id=tid, fencing_token=1,
@@ -523,19 +563,18 @@ def test_legacy_negative_authorization_recovery_quarantines_without_deleting_row
         assert verdict.reason_code == "LEGACY_AUTHORIZATION_QUARANTINED"
         assert verdict.authorized_amount_minor == 0
         assert verdict.auth_id is None
-        with db_conn() as conn:
+        with isolated_conn() as conn:
             assert conn.execute(
                 "SELECT authorized_amount_minor FROM payment_authorizations WHERE auth_id = %s", (auth_id,)
             ).fetchone()["authorized_amount_minor"] == -10
     finally:
         with db_conn() as conn:
-            conn.execute("DELETE FROM payment_authorizations WHERE auth_id = %s", (auth_id,))
-            conn.execute("ALTER TABLE payment_authorizations ADD CONSTRAINT chk_positive_auth_amount CHECK (authorized_amount_minor > 0) NOT VALID")
-            conn.commit()
+            conn.execute(sql.SQL("DROP SCHEMA IF EXISTS {} CASCADE").format(sql.Identifier(schema)))
 
 
-def test_multiline_invoice_requires_per_line_monetary_grounding():
-    tid = f"unit-multiline-{uuid.uuid4().hex[:8]}"
+@pytest.mark.parametrize("defect", ["unpriced_second_line_stray_footer", "missing_second_line_citation"])
+def test_multiline_invoice_requires_row_bound_money_and_per_line_citations(defect):
+    tid = f"unit-multiline-{defect[:8]}-{uuid.uuid4().hex[:6]}"
     ensure_tenant_seeded(tid)
     raw = (
         "TAX INVOICE #INV-MULTI-2\n"
@@ -543,9 +582,53 @@ def test_multiline_invoice_requires_per_line_monetary_grounding():
         "Purchase Order Reference: PO-7782\n"
         "Line 1: 1 pallet Industrial Brass Valve 2-inch @ INR 4,387.50 (SKU-VALVE-204)\n"
         "Line 2: 1 pallet Industrial Brass Valve 2-inch (SKU-VALVE-204)\n"
+        "Note: Standard unit catalog benchmark rate 4,387.50\n"
         "Grand Total Due: INR 2,48,508.00\n"
         "Remit to: 409281734201 IFSC: HDFC0001428\n"
     )
+    spans = [{"field": "line_item", "quote": "SKU-VALVE-204"}]
+    lines_ext = [
+        {"sku_id": "SKU-VALVE-204", "billed_qty": "1", "billed_unit": "pallet", "unit_price_minor": 438750},
+        {"sku_id": "SKU-VALVE-204", "billed_qty": "1", "billed_unit": "pallet", "unit_price_minor": 438750},
+    ]
+    subtotal_minor = 21060000
+    tax_minor = 3790800
+    total_minor = 24850800
+    if defect == "missing_second_line_citation":
+        with db_conn() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    INSERT INTO po_lines (tenant_id, po_id, line_no, sku_id, ordered_base_units, unit_price_minor, tax_bps, tolerance_bps)
+                    VALUES (%s, 'PO-7782', 2, 'SKU-FLANGE-118', 10, 312000, 1800, 50)
+                    ON CONFLICT (tenant_id, po_id, line_no) DO NOTHING
+                    """,
+                    (tid,),
+                )
+                cur.execute(
+                    """
+                    INSERT INTO grn_lines (tenant_id, grn_id, po_id, line_no, sku_id, received_base_units)
+                    VALUES (%s, 'GRN-4095', 'PO-7782', 2, 'SKU-FLANGE-118', 10)
+                    ON CONFLICT (tenant_id, grn_id, line_no) DO NOTHING
+                    """,
+                    (tid,),
+                )
+                conn.commit()
+        raw = (
+            raw.replace(
+                "Line 2: 1 pallet Industrial Brass Valve 2-inch (SKU-VALVE-204)",
+                "Line 2: 10 cases Forged Steel Pipe Flange DN50 (SKU-FLANGE-118) @ INR 3,120.00",
+            )
+            .replace("Grand Total Due: INR 2,48,508.00", "Grand Total Due: INR 1,61,070.00")
+        )
+        spans = [{"field": "line_item", "quote": "1 pallet Industrial Brass Valve 2-inch"}]
+        lines_ext = [
+            {"sku_id": "SKU-VALVE-204", "billed_qty": "1", "billed_unit": "pallet", "unit_price_minor": 438750},
+            {"sku_id": "SKU-FLANGE-118", "billed_qty": "10", "billed_unit": "case", "unit_price_minor": 312000},
+        ]
+        subtotal_minor = 13650000
+        tax_minor = 2457000
+        total_minor = 16107000
     jid = _insert_dummy_job(tid, raw)
     verdict = evaluate_and_commit(
         job_id=jid, tenant_id=tid, fencing_token=1, scrub=scrub_pii(raw),
@@ -554,16 +637,13 @@ def test_multiline_invoice_requires_per_line_monetary_grounding():
             "invoice_no": "INV-MULTI-2",
             "po_number": "PO-7782",
             "currency": "INR",
-            "lines": [
-                {"sku_id": "SKU-VALVE-204", "billed_qty": "1", "billed_unit": "pallet", "unit_price_minor": 438750},
-                {"sku_id": "SKU-VALVE-204", "billed_qty": "1", "billed_unit": "pallet", "unit_price_minor": 438750},
-            ],
-            "subtotal_minor": 21060000,
-            "tax_minor": 3790800,
-            "total_minor": 24850800,
+            "lines": lines_ext,
+            "subtotal_minor": subtotal_minor,
+            "tax_minor": tax_minor,
+            "total_minor": total_minor,
             "remittance_account_ref": "[ACCT_TOKEN_1]",
             "remittance_ifsc_ref": "[IFSC_TOKEN_1]",
-            "evidence_spans": [{"field": "line_item", "quote": "SKU-VALVE-204"}],
+            "evidence_spans": spans,
         },
     )
     assert verdict.status == "BLOCKED"

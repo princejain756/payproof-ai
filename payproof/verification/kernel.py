@@ -207,6 +207,10 @@ _SOURCE_QUANTITY_RE = re.compile(
     r"(?<![\w.,/+-])([0-9]+(?:,\d+)*(?:[./]\d+)?)\s+([a-z_]+)\b", re.I
 )
 _QUANTITY_LABEL_RE = re.compile(r"^\s*(?:billed\s+)?(?:qty|quantity)\s*:", re.I)
+_LINE_CONTINUATION_RE = re.compile(
+    r"^\s*(?:billed\s+)?(?:qty|quantity|unit\s+price|rate|line\s+subtotal|line\s+total|subtotal|amount)\s*:",
+    re.I,
+)
 
 
 def _unit_name(value: str) -> str:
@@ -269,8 +273,13 @@ def _supplier_grounded(
     if source_edi is not None:
         edi_name = _supplier_name(str(source_edi.get("vendor_name") or ""))
         edi_vid = str(source_edi.get("vendor_id") or "").strip().upper()
-        ok = (edi_name == target_name) and (not edi_vid or edi_vid == target_vid)
-        return ok, False, (
+        edi_gstin = str(source_edi.get("vendor_gstin") or "").strip().upper()
+        all_gstins = list(dict.fromkeys([*source_gstins, *([edi_gstin] if edi_gstin else [])]))
+        gstin_ok = (not all_gstins) or (bool(target_gstin) and all(g == target_gstin for g in all_gstins))
+        ok = (edi_name == target_name) and (not edi_vid or edi_vid == target_vid) and gstin_ok
+        if not gstin_ok:
+            return False, False, "Structured EDI supplier GSTIN conflicts with trusted registry"
+        return ok, bool(all_gstins), (
             f"Matched {vendor['legal_name']} ({target_vid}). Structured EDI feed verified"
             if ok
             else "Structured EDI supplier identity does not match registry"
@@ -349,18 +358,23 @@ def _line_items_grounded(raw_text: str, lines_ext: list, po_lines: dict, *, sour
     rows = raw_text.splitlines()
     used_rows = set()
     for line in lines_ext:
-        sku_id = line[0]
+        sku_id, _, _, _, price, subtotal, gross = line
         po_line = po_lines[sku_id]
         quantities = _billed_quantities(line, po_line)
+        line_amounts = {amount / Decimal(100) for amount in (subtotal, price, gross)}
         for i, row in enumerate(rows):
             if i in used_rows or not _item_grounded(row, sku_id, po_line):
                 continue
-            # Free-text invoices can print quantity on the item row or its labeled continuation.
-            quantity_text = row
-            if i + 1 < len(rows) and _QUANTITY_LABEL_RE.match(rows[i + 1]):
-                quantity_text += " " + rows[i + 1]
-            if quantities & _source_quantities(quantity_text):
-                used_rows.add(i)
+            # Free-text invoices can print quantity and line pricing on continuation lines for that item row.
+            block_indices = [i]
+            for j in range(i + 1, min(len(rows), i + 3)):
+                if j in used_rows or not _LINE_CONTINUATION_RE.match(rows[j]):
+                    break
+                block_indices.append(j)
+            block_text = " ".join(rows[idx] for idx in block_indices)
+            row_numbers = {Decimal(m.group().replace(",", "")) for m in _SOURCE_NUMBER_RE.finditer(block_text)}
+            if (quantities & _source_quantities(block_text)) and (row_numbers & line_amounts):
+                used_rows.update(block_indices)
                 break
         else:
             return False
@@ -756,15 +770,18 @@ def _evaluate_in_tx(cur, job_id, tenant_id, fencing_token, scrub, extraction, co
         source_text, source_lines, po_lines, source_edi=source_edi
     )
     currency_grounded = _currency_grounded(source_text, po["currency"])
-    citation_quotes = [
+    valid_spans = [
         span["quote"] for span in extractor_spans
         if span["quote"] == source_text[span["start"]:span["end"]]
-        and any(
-            _item_grounded(span["quote"], line[0], po_lines[line[0]])
-            or _source_quantities(span["quote"]) & _billed_quantities(line, po_lines[line[0]])
-            for line in source_lines
-        )
     ]
+    all_lines_cited = bool(source_lines) and all(
+        any(
+            _item_grounded(quote, line[0], po_lines[line[0]])
+            or bool(_source_quantities(quote) & _billed_quantities(line, po_lines[line[0]]))
+            for quote in valid_spans
+        )
+        for line in source_lines
+    )
     e_ok = bool(
         supplier_grounded
         and inv_grounded
@@ -772,7 +789,7 @@ def _evaluate_in_tx(cur, job_id, tenant_id, fencing_token, scrub, extraction, co
         and money_grounded
         and lines_grounded
         and currency_grounded
-        and citation_quotes
+        and all_lines_cited
     )
     invariants.append(InvariantResult(
         code="E",
@@ -840,7 +857,8 @@ def _evaluate_in_tx(cur, job_id, tenant_id, fencing_token, scrub, extraction, co
 
     first_po_line = next(iter(po_lines.values()), None)
     unit_price_display_minor = int(first_po_line["unit_price_minor"]) if first_po_line else 0
-    base_unit = first_po_line["base_unit"] if first_po_line else "unit"
+    distinct_units = {line["base_unit"] for line in po_lines.values()}
+    base_unit = next(iter(distinct_units)) if len(distinct_units) == 1 else "unit"
     billed_display = _quantity_label(billed_total_units, base_unit)
     delivered_value = sum(
         grn_by_sku.get(sku, Fraction(0)) * line["unit_price_minor"] * Fraction(10000 + line["tax_bps"], 10000)

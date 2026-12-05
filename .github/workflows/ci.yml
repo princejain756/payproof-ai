@@ -58,7 +58,7 @@ jobs:
           curl --fail --silent --show-error --retry 15 --retry-connrefused --retry-delay 1 \
             http://127.0.0.1:8001/health/live | jq -e --arg sha "$GITHUB_SHA" '.commit_sha == $sha'
           curl --fail --silent --show-error --retry 15 --retry-connrefused --retry-delay 1 \
-            http://127.0.0.1:8000/health/ready | jq -e --arg sha "$GITHUB_SHA" '.commit_sha == $sha and .worker_mode == "split" and .db == "ok"'
+            http://127.0.0.1:8000/health/ready | jq -e --arg sha "$GITHUB_SHA" '.commit_sha == $sha and .worker_mode == "split" and .db == "ok" and .active_workers >= 1'
 
           curl --fail --silent --show-error -X POST http://127.0.0.1:8000/api/runs \
             -H 'Content-Type: application/json' -H 'X-Sandbox-Run-Id: ci-release-stack' \

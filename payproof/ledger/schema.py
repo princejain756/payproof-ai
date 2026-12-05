@@ -12,6 +12,7 @@ CREATE TABLE IF NOT EXISTS catalog_skus (
     vendor_id TEXT NOT NULL,
     name TEXT NOT NULL,
     aliases TEXT[] NOT NULL DEFAULT '{}',
+    search_text TEXT NOT NULL DEFAULT '',
     base_unit TEXT NOT NULL,
     pack_conversions JSONB NOT NULL,
     contract_unit_price_minor BIGINT NOT NULL,
@@ -145,4 +146,10 @@ CREATE TABLE IF NOT EXISTS ops_trace_spans (
 );
 
 CREATE INDEX IF NOT EXISTS idx_spans_job ON ops_trace_spans (job_id, created_at);
+
+CREATE TABLE IF NOT EXISTS worker_heartbeats (
+    worker_id TEXT PRIMARY KEY,
+    last_seen_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    commit_sha TEXT NOT NULL DEFAULT ''
+);
 """

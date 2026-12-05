@@ -85,15 +85,19 @@ def test_retry_cost_and_accuracy_use_all_attempts_in_interleaved_order(monkeypat
     assert retried["estimated_tariff_usd"] == 0.002
     assert retried["elapsed_ms"] == 200.0
 
-    # Strict outcome grading rejects worker errors, wrong amounts, or wrong bank IFSCs
+    # Strict outcome grading requires real ledger authorization and rejects worker errors or mismatches
     assert not benchmark._record_matches_expectation(
-        workload[1], {"status": "BLOCKED", "reason_code": "MALFORMED_OR_WORKER_ERROR", "authorized_amount_minor": 0}
+        workload[1], {"status": "BLOCKED", "reason_code": "MALFORMED_OR_WORKER_ERROR", "has_authorization": False, "authorized_amount_minor": 0}
     )
     assert not benchmark._record_matches_expectation(
         workload[0],
-        {"status": "AUTHORIZED", "reason_code": "VERIFIED_THREE_WAY_MATCH", "authorized_amount_minor": 100, "beneficiary_ifsc": "HDFC0001428", "beneficiary_bank_masked": "••4201"},
+        {"status": "AUTHORIZED", "reason_code": "VERIFIED_THREE_WAY_MATCH", "has_authorization": False, "authorized_amount_minor": 24850800, "beneficiary_ifsc": "HDFC0001428", "beneficiary_bank_masked": "••4201"},
     )
     assert not benchmark._record_matches_expectation(
         workload[0],
-        {"status": "AUTHORIZED", "reason_code": "VERIFIED_THREE_WAY_MATCH", "authorized_amount_minor": 24850800, "beneficiary_ifsc": "ICIC0009182", "beneficiary_bank_masked": "••4201"},
+        {"status": "AUTHORIZED", "reason_code": "VERIFIED_THREE_WAY_MATCH", "has_authorization": True, "authorized_amount_minor": 100, "beneficiary_ifsc": "HDFC0001428", "beneficiary_bank_masked": "••4201"},
+    )
+    assert not benchmark._record_matches_expectation(
+        workload[0],
+        {"status": "AUTHORIZED", "reason_code": "VERIFIED_THREE_WAY_MATCH", "has_authorization": True, "authorized_amount_minor": 24850800, "beneficiary_ifsc": "ICIC0009182", "beneficiary_bank_masked": "••4201"},
     )

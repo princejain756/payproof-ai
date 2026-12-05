@@ -52,6 +52,7 @@ def retrieve_top_k_skus(tokenized_text: str, k: int = 5) -> tuple[list[dict], st
         try:
             with db_conn() as conn:
                 with conn.cursor() as cur:
+                    cur.execute("SET LOCAL pg_trgm.similarity_threshold = 0.05")
                     cur.execute(
                         """
                         SELECT
@@ -62,17 +63,31 @@ def retrieve_top_k_skus(tokenized_text: str, k: int = 5) -> tuple[list[dict], st
                             base_unit,
                             GREATEST(
                                 word_similarity(%s, name),
-                                similarity(%s, name || ' ' || array_to_string(aliases, ' '))
+                                similarity(%s, search_text)
                             ) AS score
                         FROM catalog_skus
+                        WHERE search_text %% %s
                         ORDER BY score DESC, sku_id ASC
                         LIMIT %s
                         """,
-                        (query, query, k),
+                        (query, query, query, k),
                     )
                     rows = list(cur.fetchall())
+                    if len(rows) < k:
+                        seen = [r["sku_id"] for r in rows]
+                        cur.execute(
+                            """
+                            SELECT sku_id, vendor_id, name, aliases, base_unit, 0.0 AS score
+                            FROM catalog_skus
+                            WHERE NOT (sku_id = ANY(%s))
+                            ORDER BY sku_id ASC
+                            LIMIT %s
+                            """,
+                            (seen, k - len(rows)),
+                        )
+                        rows.extend(cur.fetchall())
                     if rows:
-                        return rows, "pg_trgm"
+                        return rows[:k], "pg_trgm"
         except Exception:
             pass
 

@@ -17,7 +17,7 @@ from payproof.extraction.extractor import compute_tariff_usd, extract_invoice
 from payproof.extraction.scrubber import scrub_pii
 from payproof.ledger.db import db_conn, init_db
 from payproof.ledger.seed import ensure_catalog_seeded
-from payproof.telemetry.otlp import export_otlp_trace, record_local_span
+from payproof.telemetry.otlp import drain_pending_otlp_traces, export_otlp_trace, record_local_span
 from payproof.verification.kernel import _persist_job_in_tx, evaluate_and_commit
 
 LEASE_SECONDS = 60
@@ -397,9 +397,34 @@ def _persist_worker_result(job_id, fencing_token, verdict, fields):
             return True
 
 
+def record_worker_heartbeat(worker_id: str) -> None:
+    with db_conn() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                INSERT INTO worker_heartbeats (worker_id, last_seen_at, commit_sha)
+                VALUES (%s, NOW(), %s)
+                ON CONFLICT (worker_id) DO UPDATE
+                SET last_seen_at = EXCLUDED.last_seen_at,
+                    commit_sha = EXCLUDED.commit_sha
+                """,
+                (worker_id, GIT_SHA),
+            )
+            conn.commit()
+
+
 async def run_lease_loop(poll_interval: float = 0.25):
     worker_id = f"{socket.gethostname()}-{os.getpid()}"
+    last_hb = 0.0
+    last_drain = 0.0
     while True:
+        now = time.monotonic()
+        if now - last_hb >= 5.0:
+            try:
+                record_worker_heartbeat(worker_id)
+                last_hb = now
+            except Exception as exc:
+                print(f"[payproof-worker] heartbeat failed: {type(exc).__name__}")
         try:
             job = claim_next_job(worker_id=worker_id)
             if job:
@@ -407,6 +432,12 @@ async def run_lease_loop(poll_interval: float = 0.25):
                 continue
         except Exception as exc:
             print(f"[payproof-worker] loop error: {type(exc).__name__}")
+        if now - last_drain >= 5.0:
+            try:
+                await drain_pending_otlp_traces(limit=5)
+            except Exception as exc:
+                print(f"[payproof-worker] otlp drain failed: {type(exc).__name__}")
+            last_drain = time.monotonic()
         await asyncio.sleep(poll_interval)
 
 
