@@ -124,6 +124,25 @@ def ensure_catalog_seeded() -> int:
             return int(cur.fetchone()["cnt"])
 
 
+def provision_production_tenant(tenant_id: str) -> None:
+    """Explicit admin/CLI provisioning for permanent authenticated org-* tenants."""
+    clean = (tenant_id or "").strip()
+    if not clean.startswith("org-") or len(clean) > 64 or not all(c.isalnum() or c in "-_" for c in clean):
+        raise ValueError("Production tenant_id must use the org-* prefix")
+    with db_conn() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                INSERT INTO sandbox_tenants (tenant_id, is_demo, expires_at)
+                VALUES (%s, FALSE, NULL)
+                ON CONFLICT (tenant_id) DO NOTHING
+                """,
+                (clean,),
+            )
+            conn.commit()
+    ensure_tenant_seeded(clean)
+
+
 def ensure_tenant_seeded(tenant_id: str) -> None:
     """Ensure isolated sandbox tenant has vendors, POs, and Goods Received rows."""
     ensure_catalog_seeded()

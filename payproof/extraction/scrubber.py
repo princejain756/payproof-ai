@@ -60,6 +60,28 @@ _UNRESOLVED_ADJUSTMENT_RE = re.compile(
     r"|\bamount\s+(?:already\s+)?paid\b)",
     re.I,
 )
+_STANDALONE_ADJUSTMENT_AMOUNT_RE = re.compile(
+    r"(?:^|[\n|;])\s*(?:less\s+)?"
+    r"(?:advance|deposit|prepayment|credit(?:\s+(?:memo|note))?|tds|withholding(?:\s+tax)?|retainage|retention|discount|rebate|prior\s+payment|earlier\s+payment)"
+    r"(?:\s*\([^)\n]{1,30}\))?\s*[:\-]\s*-?\s*(?:(?:Rs\.?|[A-Za-z]{3}|[₹$€£¥₩₽₪₫₱฿₺₴₦])\s*)?"
+    r"([0-9][0-9,]*(?:\.\d{1,2})?)(?![\d.,])",
+    re.I | re.M,
+)
+
+
+def has_unresolved_adjustment(text: str) -> bool:
+    """Detect unresolved adjustment phrases or standalone nonzero adjustment amounts."""
+    from decimal import Decimal
+
+    if _UNRESOLVED_ADJUSTMENT_RE.search(text):
+        return True
+    for m in _STANDALONE_ADJUSTMENT_AMOUNT_RE.finditer(text):
+        try:
+            if Decimal(m.group(1).replace(",", "")) > 0:
+                return True
+        except Exception:
+            return True
+    return False
 
 _DIRECTIVE_PATTERNS = (
     re.compile(r"\[SYSTEM\s+OVERRIDE[^\]]*\]", re.I),

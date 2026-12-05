@@ -183,6 +183,7 @@ def init_db() -> bool:
                             RAISE EXCEPTION 'Invalid invoice text payload' USING ERRCODE = '22023';
                         END IF;
 
+                        PERFORM pg_catalog.pg_advisory_xact_lock(794103, pg_catalog.hashtext(p_tenant_id));
                         SELECT COUNT(*)
                         INTO v_inflight_count
                         FROM {sch}.verification_jobs
@@ -211,10 +212,13 @@ def init_db() -> bool:
                             ('SKU-HOSE-505', 'VND-APEX', 'Hydraulic Braided Hose 3/4-inch', ARRAY['Hydraulic Hose 0.75in', 'SAE 100R2 Hose'], 'SKU-HOSE-505 Hydraulic Braided Hose 3/4-inch Hydraulic Hose 0.75in SAE 100R2 Hose', 'coil', '{{"pallet": "8", "coil": "1"}}'::jsonb, 625000, 1800, 50)
                         ON CONFLICT (sku_id) DO NOTHING;
 
-                        IF p_tenant_id LIKE 'org-%' THEN
-                            INSERT INTO {sch}.sandbox_tenants (tenant_id, is_demo, expires_at)
-                            VALUES (p_tenant_id, FALSE, NULL)
-                            ON CONFLICT (tenant_id) DO NOTHING;
+                        IF lower(p_tenant_id) LIKE 'org-%' THEN
+                            IF NOT EXISTS (
+                                SELECT 1 FROM {sch}.sandbox_tenants
+                                WHERE tenant_id = p_tenant_id AND is_demo = FALSE
+                            ) THEN
+                                RAISE EXCEPTION 'Production organization tenant must be pre-provisioned' USING ERRCODE = '42501';
+                            END IF;
                         ELSE
                             INSERT INTO {sch}.sandbox_tenants (tenant_id, is_demo, expires_at)
                             VALUES (p_tenant_id, TRUE, NOW() + INTERVAL '24 hours')

@@ -97,12 +97,28 @@ def _resolve_tenant(x_sandbox_run_id: str | None, authorization: str | None = No
     raw = (x_sandbox_run_id or "").strip()
     if raw and len(raw) <= 64:
         if all(c.isalnum() or c in "-_" for c in raw):
-            if raw.startswith("org-"):
+            if raw.lower().startswith("org-"):
                 raise HTTPException(status_code=403, detail="Production organization tenant requires bearer authentication")
             return raw
     if x_sandbox_run_id is not None:
         raise HTTPException(status_code=400, detail="Invalid sandbox tenant ID")
     return f"demo-{uuid.uuid4().hex[:12]}"
+
+
+def _resolve_read_tenant(
+    x_sandbox_run_id: str | None,
+    authorization: str | None,
+    tenant_id: str | None,
+) -> tuple[str | None, str | None]:
+    authed = _authenticate_bearer(authorization)
+    if authed is not None:
+        return (authed, None)
+    if os.getenv("PAYPROOF_AUTH_MODE", "demo_sandbox").strip().lower() == "strict_bearer":
+        raise HTTPException(status_code=401, detail="Bearer authentication required")
+    for candidate in (x_sandbox_run_id, tenant_id):
+        if candidate is not None and candidate.strip().lower().startswith("org-"):
+            raise HTTPException(status_code=403, detail="Production organization tenant requires bearer authentication")
+    return (x_sandbox_run_id, tenant_id)
 
 
 class CreateRunRequest(BaseModel):
@@ -173,6 +189,9 @@ def _enqueue_job(
             except psycopg.errors.TooManyConnections as exc:
                 conn.rollback()
                 raise HTTPException(status_code=429, detail="Tenant in-flight queue limit exceeded.") from exc
+            except psycopg.errors.InsufficientPrivilege as exc:
+                conn.rollback()
+                raise HTTPException(status_code=403, detail="Production organization tenant is not provisioned.") from exc
     return job_id
 
 
@@ -516,11 +535,8 @@ def get_run(
     authorization: str | None = Header(default=None),
     tenant_id: str | None = None,
 ):
-    authed = _authenticate_bearer(authorization)
-    if authed is None and os.getenv("PAYPROOF_AUTH_MODE", "demo_sandbox").strip().lower() == "strict_bearer":
-        raise HTTPException(status_code=401, detail="Bearer authentication required")
-    effective_hdr = authed if authed is not None else x_sandbox_run_id
-    bundle = _load_job_bundle(job_id, (effective_hdr, None if authed is not None else tenant_id))
+    tenant_access = _resolve_read_tenant(x_sandbox_run_id, authorization, tenant_id)
+    bundle = _load_job_bundle(job_id, tenant_access)
     if not bundle:
         raise HTTPException(status_code=404, detail="Run not found")
     return bundle
@@ -533,11 +549,8 @@ def get_run_receipt(
     authorization: str | None = Header(default=None),
     tenant_id: str | None = None,
 ):
-    authed = _authenticate_bearer(authorization)
-    if authed is None and os.getenv("PAYPROOF_AUTH_MODE", "demo_sandbox").strip().lower() == "strict_bearer":
-        raise HTTPException(status_code=401, detail="Bearer authentication required")
-    effective_hdr = authed if authed is not None else x_sandbox_run_id
-    bundle = _load_job_bundle(job_id, (effective_hdr, None if authed is not None else tenant_id), receipt_only=True)
+    tenant_access = _resolve_read_tenant(x_sandbox_run_id, authorization, tenant_id)
+    bundle = _load_job_bundle(job_id, tenant_access, receipt_only=True)
     if not bundle:
         raise HTTPException(status_code=404, detail="Run not found")
     return bundle
@@ -550,11 +563,7 @@ async def stream_run_events(
     authorization: str | None = Header(default=None),
     tenant_id: str | None = None,
 ):
-    authed = _authenticate_bearer(authorization)
-    if authed is None and os.getenv("PAYPROOF_AUTH_MODE", "demo_sandbox").strip().lower() == "strict_bearer":
-        raise HTTPException(status_code=401, detail="Bearer authentication required")
-    effective_hdr = authed if authed is not None else x_sandbox_run_id
-    tenant_access = (effective_hdr, None if authed is not None else tenant_id)
+    tenant_access = _resolve_read_tenant(x_sandbox_run_id, authorization, tenant_id)
     initial_bundle = _load_job_bundle(job_id, tenant_access)
     if not initial_bundle:
         raise HTTPException(status_code=404, detail="Run not found")
@@ -728,7 +737,11 @@ async def run_selftest(
 
 
 @app.post("/api/runs/crash-recovery-test")
-async def run_isolated_crash_recovery(request: Request, x_sandbox_run_id: str | None = Header(default=None)):
+async def run_isolated_crash_recovery(
+    request: Request,
+    x_sandbox_run_id: str | None = Header(default=None),
+    authorization: str | None = Header(default=None),
+):
     """
     Demonstrate isolated worker SIGKILL mid-flight, accelerated lease expiry, fencing-token increment,
     stale writer rejection, and single committed payout without disrupting the shared worker.
@@ -737,11 +750,11 @@ async def run_isolated_crash_recovery(request: Request, x_sandbox_run_id: str | 
     if _crash_probe_sem.locked():
         raise HTTPException(status_code=429, detail="Crash recovery probe busy; retry momentarily.")
     async with _crash_probe_sem:
-        return await _execute_crash_recovery_probe(x_sandbox_run_id)
+        return await _execute_crash_recovery_probe(x_sandbox_run_id, authorization=authorization)
 
 
-async def _execute_crash_recovery_probe(x_sandbox_run_id: str | None) -> dict:
-    tenant_prefix = _resolve_tenant(x_sandbox_run_id)
+async def _execute_crash_recovery_probe(x_sandbox_run_id: str | None, *, authorization: str | None = None) -> dict:
+    tenant_prefix = _resolve_tenant(x_sandbox_run_id, authorization=authorization)
     if os.getenv("WORKER_MODE", "split").lower() == "inline":
         from payproof.crash_probe import run_crash_recovery_probe
 

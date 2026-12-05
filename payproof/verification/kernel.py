@@ -12,6 +12,7 @@ from fractions import Fraction
 from psycopg.types.json import Jsonb
 
 from payproof.extraction.extractor import _edi_payload, try_parse_structured_edi
+from decimal import Decimal, InvalidOperation, ROUND_HALF_EVEN
 from payproof.extraction.scrubber import (
     ENGLISH_HOMOGRAPH_CURRENCIES,
     ISO_4217_CURRENCY_CODES,
@@ -20,6 +21,7 @@ from payproof.extraction.scrubber import (
     _UNRESOLVED_ADJUSTMENT_RE,
     extract_labeled_totals_minor,
     extract_labeled_totals_with_currency,
+    has_unresolved_adjustment,
 )
 from payproof.ledger.db import db_conn
 from payproof.telemetry.otlp import record_local_span
@@ -310,7 +312,8 @@ def _supplier_grounded(
 
     cur.execute("SELECT vendor_id, legal_name, gstin FROM vendors WHERE tenant_id = %s AND active = TRUE", (tenant_id,))
     active_vendors = cur.fetchall()
-    norm_source = f" {_supplier_name(source_text)} "
+    supplier_text = _strip_buyer_context_lines(source_text)
+    norm_source = f" {_supplier_name(supplier_text)} "
     conflicting = [
         other for other in active_vendors
         if other["vendor_id"] != target_vid and (
@@ -322,7 +325,16 @@ def _supplier_grounded(
         return False, False, "Ambiguous document contains conflicting active supplier identities"
 
     gstin_matched = bool(source_gstins) and bool(target_gstin) and all(g == target_gstin for g in source_gstins)
-    name_matched = bool(target_name) and f" {target_name} " in norm_source
+    supplier_headers = [
+        f" {_supplier_name(m.group(1))} "
+        for line in supplier_text.splitlines()
+        for m in (_EXPLICIT_SUPPLIER_HEADER_RE.match(line),)
+        if m
+    ]
+    if supplier_headers:
+        name_matched = bool(target_name) and any(f" {target_name} " in hdr for hdr in supplier_headers)
+    else:
+        name_matched = bool(target_name) and f" {target_name} " in norm_source
     if source_gstins and not gstin_matched:
         return False, False, "Supplier GSTIN conflicts with trusted registry"
     if not name_matched and not gstin_matched:
@@ -340,10 +352,58 @@ _SUPPLIER_CONTEXT_RE = re.compile(
     r"\b(?:supplier|vendor|seller|from|remit\s+to|issued\s+by)\b",
     re.I,
 )
+_EXPLICIT_SUPPLIER_HEADER_RE = re.compile(
+    r"^\s*(?:from|supplier|vendor|seller|issued\s+by)\s*[:\-]\s*(.+)$",
+    re.I,
+)
+_BUYER_BLOCK_STOP_RE = re.compile(
+    r"^\s*(?:tax\s+invoice|invoice(?:\s*(?:no\.?|number|id|#|:))|purchase\s+order|po[-\s:#]|line\s+\d+|qty|quantity|subtotal|sub-total|grand\s+total|total\b|remit)",
+    re.I,
+)
 _EDI_BUYER_GSTIN_LINE_RE = re.compile(
     r'["\']?(?:buyer|customer|bill_to|ship_to|consignee|recipient|purchaser)_gstin["\']?\s*:',
     re.I,
 )
+
+
+def _strip_buyer_context_lines(source_text: str) -> str:
+    """Remove buyer/bill-to/ship-to lines and immediate continuation lines from free-text supplier evidence."""
+    kept: list[str] = []
+    in_buyer_block = False
+    buyer_lines_skipped = 0
+    for line in source_text.splitlines():
+        stripped = line.strip()
+        if not stripped:
+            in_buyer_block = False
+            buyer_lines_skipped = 0
+            kept.append("")
+            continue
+        if _EXPLICIT_SUPPLIER_HEADER_RE.match(stripped) or (
+            _SUPPLIER_CONTEXT_RE.search(stripped) and not _BUYER_CONTEXT_RE.search(stripped)
+        ):
+            in_buyer_block = False
+            buyer_lines_skipped = 0
+        elif _BUYER_BLOCK_STOP_RE.match(stripped):
+            in_buyer_block = False
+            buyer_lines_skipped = 0
+
+        buyer_match = _BUYER_CONTEXT_RE.search(line)
+        if buyer_match:
+            before = line[:buyer_match.start()].strip(" |;,-")
+            if before:
+                kept.append(before)
+            else:
+                in_buyer_block = True
+                buyer_lines_skipped = 0
+            continue
+
+        if in_buyer_block:
+            buyer_lines_skipped += 1
+            if buyer_lines_skipped >= 3:
+                in_buyer_block = False
+            continue
+        kept.append(line)
+    return "\n".join(kept)
 
 
 def _extract_supplier_gstins(source_text: str, source_edi: dict | None) -> list[str]:
@@ -674,10 +734,19 @@ _RATE_LABELED_RE = re.compile(
     rf"\b(?:unit\s+price|unit\s+rate|rate)\s*[:\-]\s*{_CUR_TOKEN_OPT}{_AMT_NUM}(?![\d.,])",
     re.I,
 )
-_RATE_PER_UNIT_RE = re.compile(
+_RATE_PER_UNIT_PREFIX_RE = re.compile(
     rf"(?:₹|\bRs\.?|\bINR\b|\bUSD\b|\bEUR\b|\bGBP\b|\$|€|£)\s*{_AMT_NUM}\s*(?:/|\bper\b)\s*([a-z_]+)\b",
     re.I,
 )
+_RATE_PER_UNIT_AT_LABELED_RE = re.compile(
+    rf"(?:@|\b(?:unit\s+price|unit\s+rate|rate)\s*[:\-])\s*{_CUR_TOKEN_OPT}{_AMT_NUM}\s*(?:/|\bper\b)\s*([a-z_]+)\b",
+    re.I,
+)
+_RATE_PER_UNIT_SUFFIX_CUR_RE = re.compile(
+    rf"{_AMT_NUM}\s*(?:INR|Rs\.?|USD|EUR|GBP)\s*(?:/|\bper\b)\s*([a-z_]+)\b",
+    re.I,
+)
+_RATE_PER_UNIT_RE = _RATE_PER_UNIT_PREFIX_RE
 _LINE_SUBTOTAL_ROLE_RE = re.compile(
     rf"\b(?:line\s+sub[\s-]?total|line\s+net(?:\s+amount)?|sub[\s-]?total|net\s+amount|taxable\s+(?:value|amount))\s*[:\-]\s*{_CUR_TOKEN_OPT}{_AMT_NUM}(?![\d.,])",
     re.I,
@@ -719,10 +788,15 @@ def _line_monetary_amounts_consistent(
     expected_rate: Decimal,
     expected_subtotal: Decimal,
     expected_gross: Decimal,
+    po_line: dict,
     allow_doc_summary_labels: bool = True,
-) -> bool:
+) -> tuple[bool, set[Decimal]]:
     """Validate explicit monetary amounts inside a matched item row against typed financial roles."""
     expected_tax = expected_gross - expected_subtotal
+    expected_rate_minor = int((expected_rate * Decimal(100)).quantize(Decimal("1"), rounding=ROUND_HALF_EVEN))
+    pack_conversions = {k.strip().lower(): Fraction(str(v)) for k, v in (po_line.get("pack_conversions") or {}).items()}
+    allowed_units = set(pack_conversions) | _PACKAGING_UNIT_WORDS
+    extra_valid_amounts: set[Decimal] = set()
     line_amounts = {expected_rate, expected_subtotal, expected_gross}
     consumed_spans: list[tuple[int, int]] = []
 
@@ -732,26 +806,34 @@ def _line_monetary_amounts_consistent(
     def _val(raw_num: str) -> Decimal:
         return Decimal(raw_num.replace(",", ""))
 
+    for pat in (_RATE_PER_UNIT_AT_LABELED_RE, _RATE_PER_UNIT_PREFIX_RE, _RATE_PER_UNIT_SUFFIX_CUR_RE):
+        for m in pat.finditer(block_text):
+            u = _unit_name(m.group(2).lower())
+            if u not in allowed_units:
+                continue
+            span = (m.start(1), m.end(1))
+            if u not in pack_conversions:
+                return False, extra_valid_amounts
+            expected_unit_minor = Fraction(expected_rate_minor) * pack_conversions[u]
+            stated_minor = Fraction(_val(m.group(1))) * 100
+            if stated_minor != expected_unit_minor:
+                return False, extra_valid_amounts
+            extra_valid_amounts.add(_val(m.group(1)))
+            if not _overlaps(*span):
+                consumed_spans.append(span)
+
     for m in _RATE_AT_RE.finditer(block_text):
         span = (m.start(1), m.end(1))
-        if _val(m.group(1)) != expected_rate:
-            return False
-        consumed_spans.append(span)
+        if not _overlaps(*span):
+            if _val(m.group(1)) != expected_rate:
+                return False, extra_valid_amounts
+            consumed_spans.append(span)
 
     for m in _RATE_LABELED_RE.finditer(block_text):
         span = (m.start(1), m.end(1))
         if not _overlaps(*span):
             if _val(m.group(1)) != expected_rate:
-                return False
-            consumed_spans.append(span)
-
-    for m in _RATE_PER_UNIT_RE.finditer(block_text):
-        if _unit_name(m.group(2).lower()) not in _PACKAGING_UNIT_WORDS:
-            continue
-        span = (m.start(1), m.end(1))
-        if not _overlaps(*span):
-            if _val(m.group(1)) != expected_rate:
-                return False
+                return False, extra_valid_amounts
             consumed_spans.append(span)
 
     for m in _LINE_SUBTOTAL_ROLE_RE.finditer(block_text):
@@ -760,14 +842,14 @@ def _line_monetary_amounts_consistent(
         if not _overlaps(*span):
             if is_line_scoped or allow_doc_summary_labels:
                 if _val(m.group(1)) != expected_subtotal:
-                    return False
+                    return False, extra_valid_amounts
             consumed_spans.append(span)
 
     for m in _LINE_GROSS_EXPLICIT_RE.finditer(block_text):
         span = (m.start(1), m.end(1))
         if not _overlaps(*span):
             if _val(m.group(1)) != expected_gross:
-                return False
+                return False, extra_valid_amounts
             consumed_spans.append(span)
 
     for m in _LINE_TOTAL_OR_AMT_RE.finditer(block_text):
@@ -776,7 +858,7 @@ def _line_monetary_amounts_consistent(
         if not _overlaps(*span):
             if is_line_scoped or allow_doc_summary_labels:
                 if _val(m.group(1)) not in (expected_subtotal, expected_gross):
-                    return False
+                    return False, extra_valid_amounts
             consumed_spans.append(span)
 
     for m in _LINE_TAX_ROLE_RE.finditer(block_text):
@@ -785,7 +867,7 @@ def _line_monetary_amounts_consistent(
         if not _overlaps(*span):
             if is_line_scoped or allow_doc_summary_labels:
                 if _val(m.group(1)) != expected_tax:
-                    return False
+                    return False, extra_valid_amounts
             consumed_spans.append(span)
 
     for m in _LINE_UNLABELED_MONEY_RE.finditer(block_text):
@@ -793,10 +875,10 @@ def _line_monetary_amounts_consistent(
         span = (m.start(grp), m.end(grp))
         if not _overlaps(*span):
             if _val(m.group(grp)) not in line_amounts:
-                return False
+                return False, extra_valid_amounts
             consumed_spans.append(span)
 
-    return True
+    return True, extra_valid_amounts
 
 
 def _doc_subtotal_and_tax_consistent(
@@ -966,14 +1048,19 @@ def _ground_line_item_rows(
                 block_indices.append(j)
             block_text = " ".join(row_offsets[idx][2] for idx in block_indices)
             row_numbers = {Decimal(m.group().replace(",", "")) for m in _SOURCE_NUMBER_RE.finditer(block_text)}
-            amounts_consistent = _line_monetary_amounts_consistent(
+            amounts_consistent, extra_valid_amounts = _line_monetary_amounts_consistent(
                 block_text,
                 expected_rate=expected_rate,
                 expected_subtotal=expected_subtotal,
                 expected_gross=expected_gross,
+                po_line=po_line,
                 allow_doc_summary_labels=allow_doc_summary_labels,
             )
-            if _row_quantities_consistent(block_text, line, po_line) and (row_numbers & line_amounts) and amounts_consistent:
+            if (
+                _row_quantities_consistent(block_text, line, po_line)
+                and (row_numbers & (line_amounts | extra_valid_amounts))
+                and amounts_consistent
+            ):
                 used_rows.update(block_indices)
                 matched_ranges.append((row_offsets[block_indices[0]][0], row_offsets[block_indices[-1]][1]))
                 break
@@ -1313,7 +1400,7 @@ def _evaluate_in_tx(cur, job_id, tenant_id, fencing_token, scrub, extraction, co
     )
     edi_unresolved = bool(source_edi and source_edi.get("edi_unresolved_adjustment"))
     edi_payable_conflict = bool(source_edi and source_edi.get("edi_payable_conflict"))
-    unresolved_adjustment = edi_unresolved or bool(source_edi is None and _UNRESOLVED_ADJUSTMENT_RE.search(source_text))
+    unresolved_adjustment = edi_unresolved or bool(source_edi is None and has_unresolved_adjustment(source_text))
     if (
         computed_subtotal_minor <= 0
         or not 0 < computed_grand_total <= 2**63 - 1
