@@ -523,3 +523,115 @@ def test_reconcile_database_handles_legit_replay_after_false_reject_and_blocks_d
     adv_res = benchmark._reconcile_database("postgresql://fake", adv_arms)
     assert adv_res["reconciled"] is False
     assert any("unexpected DB auth on blocked case" in d for d in adv_res["discrepancies"])
+
+
+def test_reconcile_database_rejects_missing_or_invalid_db_payload_sha256(monkeypatch):
+    import hashlib
+    import sys
+
+    reg_hash = hashlib.sha256(b"VND-SHARMA:409281734201:HDFC0001428").hexdigest()
+    state = {"orig_sha": "b" * 64, "replay_sha": "b" * 64}
+
+    class DigestCursor:
+        def __init__(self):
+            self.sql = ""
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def execute(self, query, params=None):
+            self.sql = query
+
+        def fetchall(self):
+            if "FROM verification_jobs" in self.sql:
+                return [
+                    {"job_id": "j-orig", "tenant_id": "t-edi", "status": "BLOCKED", "payload_sha256": state["orig_sha"]},
+                    {"job_id": "j-replay", "tenant_id": "t-edi", "status": "AUTHORIZED", "payload_sha256": state["replay_sha"]},
+                ]
+            if "FROM payment_authorizations" in self.sql:
+                return [{
+                    "auth_id": "a-replay",
+                    "job_id": "j-replay",
+                    "tenant_id": "t-edi",
+                    "vendor_id": "VND-SHARMA",
+                    "normalized_invoice_no": "INV20269120",
+                    "po_id": "PO-7790",
+                    "authorized_amount_minor": 24850800,
+                    "currency": "INR",
+                    "beneficiary_bank_masked": "••4201",
+                    "beneficiary_ifsc": "HDFC0001428",
+                    "beneficiary_source": "TRUSTED_REGISTRY",
+                    "beneficiary_registry_hash": reg_hash,
+                }]
+            if "FROM po_lines" in self.sql:
+                return [{"tenant_id": "t-edi", "po_id": "PO-7790", "sku_id": "SKU-VALVE-204", "paid_base_units": "48"}]
+            return []
+
+        def fetchone(self):
+            if "COUNT(*)" in self.sql and "FROM payment_authorizations" in self.sql:
+                return {"cnt": 1}
+            return None
+
+    class DigestConn:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def cursor(self):
+            return DigestCursor()
+
+    monkeypatch.setitem(sys.modules, "psycopg", SimpleNamespace(connect=lambda *a, **kw: DigestConn()))
+    arms = [{
+        "mode": "retrieval_only",
+        "items": [
+            {
+                "name": "structured_edi_po-7790_0",
+                "expected": "AUTHORIZED",
+                "is_adversarial": False,
+                "payload_sha256": "b" * 64,
+                "expected_amount_minor": 24850800,
+                "expected_normalized_invoice_no": "INV20269120",
+                "expected_po_id": "PO-7790",
+                "expected_vendor_id": "VND-SHARMA",
+                "expected_sku_id": "SKU-VALVE-204",
+                "expected_debit_base_units": "48",
+                "expected_currency": "INR",
+                "expected_bank_account": "409281734201",
+                "expected_ifsc": "HDFC0001428",
+                "expected_bank_last4": "4201",
+                "attempt_records": [{"job_id": "j-orig", "tenant_id": "t-edi", "status": "BLOCKED", "authorized_amount_minor": 0}],
+            },
+            {
+                "name": "replay_edi_0",
+                "expected": "BLOCKED",
+                "category": "replay",
+                "is_adversarial": False,
+                "payload_sha256": "b" * 64,
+                "attempt_records": [{"job_id": "j-replay", "tenant_id": "t-edi", "status": "AUTHORIZED", "authorized_amount_minor": 24850800}],
+            },
+        ],
+    }]
+
+    for bad_digest in (None, "", "deadbeef"):
+        state["orig_sha"] = bad_digest
+        state["replay_sha"] = "b" * 64
+        res_orig = benchmark._reconcile_database("postgresql://fake", arms)
+        assert res_orig["reconciled"] is False
+        assert any("missing or invalid DB payload digest" in d for d in res_orig["discrepancies"])
+
+        state["orig_sha"] = "b" * 64
+        state["replay_sha"] = bad_digest
+        res_rep = benchmark._reconcile_database("postgresql://fake", arms)
+        assert res_rep["reconciled"] is False
+        assert any("missing or invalid DB payload digest" in d for d in res_rep["discrepancies"])
+
+    state["orig_sha"] = "f" * 64
+    state["replay_sha"] = "b" * 64
+    res_mismatch = benchmark._reconcile_database("postgresql://fake", arms)
+    assert res_mismatch["reconciled"] is False
+    assert any("payload digest mismatch" in d for d in res_mismatch["discrepancies"])

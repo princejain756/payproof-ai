@@ -1501,8 +1501,7 @@ def _ground_line_item_rows(
     for idx, (_, _, row) in enumerate(row_offsets):
         stripped = row.strip()
         if idx in used_rows:
-            if not in_buyer_block:
-                in_item_table = True
+            in_item_table = True
             if stripped:
                 in_buyer_block = False
                 buyer_lines_skipped = 0
@@ -1517,7 +1516,7 @@ def _ground_line_item_rows(
         elif _BUYER_BLOCK_STOP_RE.match(stripped):
             in_buyer_block = False
             buyer_lines_skipped = 0
-        elif _BUYER_CONTEXT_RE.search(row):
+        elif not in_item_table and _BUYER_CONTEXT_RE.search(row):
             in_buyer_block = True
             buyer_lines_skipped = 0
         elif in_buyer_block:

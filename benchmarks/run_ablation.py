@@ -10,6 +10,7 @@ import argparse
 import hashlib
 import json
 import os
+import re
 import statistics
 import sys
 import time
@@ -17,6 +18,8 @@ import uuid
 from datetime import datetime, timezone
 from decimal import Decimal
 from pathlib import Path
+
+_SHA256_HEX_RE = re.compile(r"^[0-9a-f]{64}$")
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
@@ -772,12 +775,19 @@ def _reconcile_database(database_url: str, arms: list[dict], workload: list[dict
                 orig_spec_by_key: dict[tuple[str, str], dict] = {}
                 for row in arm["items"]:
                     row_spec = workload_by_name.get(row["name"], row)
-                    row_sha = row_spec.get("payload_sha256") or row.get("payload_sha256")
-                    if row.get("expected") == "AUTHORIZED" and not row_spec.get("is_adversarial", False) and row_sha:
+                    row_spec_sha = row_spec.get("payload_sha256") or row.get("payload_sha256")
+                    if row.get("expected") == "AUTHORIZED" and not row_spec.get("is_adversarial", False):
                         for rec in row["attempt_records"]:
+                            rj = rec.get("job_id")
                             tid = rec.get("tenant_id")
-                            if tid and (tid, row_sha) not in orig_spec_by_key:
-                                orig_spec_by_key[(tid, row_sha)] = row_spec
+                            row_db_sha = str(db_job_hashes.get(rj) or "") if rj else ""
+                            if (
+                                tid
+                                and _SHA256_HEX_RE.fullmatch(row_db_sha)
+                                and (not row_spec_sha or row_db_sha == row_spec_sha)
+                                and (tid, row_db_sha) not in orig_spec_by_key
+                            ):
+                                orig_spec_by_key[(tid, row_db_sha)] = row_spec
                 auth_count_by_key: dict[tuple[str, str], int] = {}
 
                 for row in arm["items"]:
@@ -797,13 +807,19 @@ def _reconcile_database(database_url: str, arms: list[dict], workload: list[dict
                             discrepancies.append(
                                 f"{mode}/{row['name']}: job tenant mismatch api={tid} db={db_job_tenants.get(jid)}"
                             )
-                        rec_sha = spec_sha or db_job_hashes.get(jid)
-                        if spec_sha and db_job_hashes.get(jid) and db_job_hashes.get(jid) != spec_sha:
+                        db_sha = str(db_job_hashes.get(jid) or "")
+                        db_sha_valid = bool(_SHA256_HEX_RE.fullmatch(db_sha))
+                        if not db_sha_valid:
                             discrepancies.append(
-                                f"{mode}/{row['name']}: payload digest mismatch expected={spec_sha} db={db_job_hashes.get(jid)}"
+                                f"{mode}/{row['name']}: missing or invalid DB payload digest db={db_job_hashes.get(jid)!r}"
                             )
+                        elif spec_sha and db_sha != spec_sha:
+                            discrepancies.append(
+                                f"{mode}/{row['name']}: payload digest mismatch expected={spec_sha} db={db_sha}"
+                            )
+                        verified_sha = db_sha if (db_sha_valid and (not spec_sha or db_sha == spec_sha)) else None
                         db_a = db_auth_by_job.get(jid)
-                        replay_key = (tid, rec_sha) if (tid and rec_sha) else None
+                        replay_key = (tid, verified_sha) if (tid and verified_sha) else None
                         is_legit_replay_fallback = (
                             row["expected"] == "BLOCKED"
                             and spec.get("category") == "replay"
@@ -857,7 +873,7 @@ def _reconcile_database(database_url: str, arms: list[dict], workload: list[dict
                                     discrepancies.append(
                                         f"{mode}/{row['name']}: beneficiary/currency/po mismatch in DB authorization"
                                     )
-                                auth_key = (db_a["tenant_id"], db_job_hashes.get(jid) or rec_sha or "")
+                                auth_key = (db_a["tenant_id"], verified_sha or "")
                                 auth_count_by_key[auth_key] = auth_count_by_key.get(auth_key, 0) + 1
                                 if exp_po and exp_sku and exp_debit > 0:
                                     k = (db_a["tenant_id"], exp_po, exp_sku)

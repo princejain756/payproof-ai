@@ -45,17 +45,25 @@ _BANK_LINE_CONTEXT_RE = re.compile(
     r"\b(?:account|acct|bank|remit|remittance|beneficiary|ifsc|iban|wire|neft|rtgs|imps|branch|routing|swift|bic|payment\s+details|pay\s+to|transfer|credit\s+to)\b",
     re.I,
 )
+_BANK_LABEL_PREFIX_RE = re.compile(
+    r"\b(?:(?:remit(?:tance)?|beneficiary|bank|transfer|settlement|payout)\s+)?"
+    r"(?:account|acct|a/c|iban|ifsc|swift|bic|routing|bank|beneficiary|remit(?:tance)?)"
+    r"(?:\s+(?:account|acct|a/c|details?|info(?:rmation)?))?"
+    r"(?:\s+(?:ref(?:erence)?|no\.?|number|id|code|#)){0,2}\s*[:#\-]?\s*$",
+    re.I,
+)
 _IFSC_SPACE_PROSE_WORDS = frozenset({
     "CASE", "ITEM", "UNIT", "LINE", "DATE", "CODE", "PAGE", "PART", "STEP", "LOTS",
     "BAGS", "PACK", "TERM", "DAYS", "YEAR", "FORM", "NOTE", "BILL", "SHIP", "FROM",
     "PAID", "ZERO", "TIME", "RATE", "AREA", "ZONE", "SITE", "PORT", "TYPE", "SIZE",
 })
 _LABELED_IFSC_FIELD_RE = re.compile(
-    r"\b(?:ifsc(?:\s+code)?|bank\s+ifsc)\s*[:#]\s*([^\n,;]{4,32})",
+    r"\b(?:ifsc|bank\s+ifsc)(?:\s+(?:ref(?:erence)?|no\.?|number|id|code|#))*\s*[:#]\s*([^\n,;]{4,32})",
     re.I,
 )
 _LABELED_ACCT_FIELD_RE = re.compile(
-    r"\b(?:remittance\s+account|beneficiary\s+account|bank\s+account|account\s+(?:no\.?|number|#)|iban(?:\s+no\.?)?)\s*[:#]\s*([^\n,;]{4,40})",
+    r"\b(?:(?:remit(?:tance)?|beneficiary|bank|transfer|settlement|payout)\s+(?:account|acct|a/c|ref(?:erence)?|no\.?|number|id|code|#)|account|acct|iban)"
+    r"(?:\s+(?:ref(?:erence)?|no\.?|number|id|code|#))*\s*[:#]\s*([^\n,;]{4,40})",
     re.I,
 )
 _BANK_FIELD_PLACEHOLDERS = frozenset({
@@ -273,8 +281,12 @@ def _line_bounds_and_prefix(text: str, start: int, end: int) -> tuple[str, str]:
 
 def _is_non_bank_identifier(raw_text: str, start: int, end: int, digits: str) -> bool:
     """Reject labeled document IDs, country-coded phone numbers, and unlabelled 9-digit numbers from bank tokens."""
+    if re.search(r"\+(?:\d{1,3}[-\s]?)?$", raw_text[max(0, start - 6):start]):
+        return True
     prefix, line_text = _line_bounds_and_prefix(raw_text, start, end)
-    if _NON_BANK_ID_PREFIX_RE.search(prefix) or re.search(r"\+(?:\d{1,3}[-\s]?)?$", raw_text[max(0, start - 6):start]):
+    if _BANK_LABEL_PREFIX_RE.search(prefix):
+        return False
+    if _NON_BANK_ID_PREFIX_RE.search(prefix):
         return True
     return len(digits) == 9 and not _BANK_LINE_CONTEXT_RE.search(line_text)
 
@@ -557,7 +569,7 @@ def _collect_pii_and_directive_spans(
             raw_field = m.group(1).strip()
             s, e = m.start(1), m.end(1)
             raw_clean = re.split(r"\s*\(|\s+(?:ifsc|account|acct|bank|branch|beneficiary|remit)\b", raw_field, maxsplit=1, flags=re.I)[0].strip()
-            if not raw_clean or raw_clean.startswith("["):
+            if not raw_clean or raw_clean.startswith("[") or raw_clean.startswith("+"):
                 continue
             e = s + len(raw_clean)
             if any(not (e <= cs or s >= ce) for cs, ce, *_ in pii_candidates):

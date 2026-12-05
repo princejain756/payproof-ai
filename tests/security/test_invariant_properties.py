@@ -1459,3 +1459,146 @@ async def test_r18_numeric_po_grounding_unlabeled_acct_and_buyer_table_state(mon
     finally:
         with db_conn() as conn:
             conn.execute("DELETE FROM sandbox_tenants WHERE tenant_id = %s", (tid_bt,))
+
+
+def test_r19_bank_label_precedence_and_active_item_table_buyer_guard():
+    from payproof.extraction.scrubber import redact_sensitive_text
+
+    # R18-P1-01: Bank/Account/Beneficiary/IFSC reference labels take precedence over generic non-bank Ref exclusion
+    bank_cases = [
+        ("Account Ref: 1234 5678 9012", "123456789012", None),
+        ("Bank Reference: 1234 5678 9012", "123456789012", None),
+        ("Beneficiary Ref: 8888-9319-2519", "888893192519", None),
+        ("Account Ref: 1234/5678/9012", "123456789012", None),
+        ("IFSC Ref: ICIC0/009182", None, "ICIC0009182"),
+    ]
+    for sample, exp_acct, exp_ifsc in bank_cases:
+        sc = scrub_pii(sample)
+        red = redact_sensitive_text(sample)
+        if exp_acct:
+            assert exp_acct in sc.detected_accounts, (sample, sc.detected_accounts)
+            assert "[ACCT_" in sc.tokenized_text and "[REDACTED_ACCT]" in red and exp_acct not in red and "1234" not in red and "8888" not in red, (sample, red)
+        if exp_ifsc:
+            assert exp_ifsc in sc.detected_ifscs, (sample, sc.detected_ifscs)
+            assert "[IFSC_" in sc.tokenized_text and "[REDACTED_IFSC]" in red and "ICIC0" not in red, (sample, red)
+
+    for benign in (
+        "Invoice Ref: 1234 5678 9012",
+        "PO Ref: 1234 5678 9012",
+        "Order Reference: 1234 5678 9012",
+        "Waybill No: 8888-9319-2519",
+        "Challan Ref: 1234/5678/9012",
+        "Tel: +91 9876543210",
+        "Bank Ref: +91 9876543210",
+    ):
+        sc_benign = scrub_pii(benign)
+        assert sc_benign.detected_accounts == [], (benign, sc_benign.detected_accounts)
+
+    mixed_cases = [
+        ("Account Ref: 1234 5678 9012, PO Ref: 987654321", "123456789012", "987654321"),
+        ("Bank Reference: 1234 5678 9012, Order Reference: 987654321", "123456789012", "987654321"),
+        ("Beneficiary Ref: 8888-9319-2519 | Waybill No: 112233445", "888893192519", "112233445"),
+    ]
+    for mixed_line, exp_acct, doc_num in mixed_cases:
+        sc_mix = scrub_pii(mixed_line)
+        red_mix = redact_sensitive_text(mixed_line)
+        assert sc_mix.detected_accounts == [exp_acct], (mixed_line, sc_mix.detected_accounts)
+        assert doc_num in sc_mix.tokenized_text and "[ACCT_" in sc_mix.tokenized_text, (mixed_line, sc_mix.tokenized_text)
+        assert doc_num in red_mix and "[REDACTED_ACCT]" in red_mix, (mixed_line, red_mix)
+
+    # End-to-end adversarial bank spoof with Ref/slash formatting must block as UNREGISTERED_BANK_ACCOUNT
+    tid_bank = f"r19-bank-{uuid.uuid4().hex[:6]}"
+    seed_mod.ensure_tenant_seeded(tid_bank)
+    try:
+        spoof_text = (
+            LEGITIMATE_INVOICE_TEXT
+            .replace("Beneficiary Account: 409281734201", "Account Ref: 1234/5678/9012")
+            .replace("IFSC Code: HDFC0001428", "IFSC Ref: ICIC0/009182")
+        )
+        assert "409281734201" not in spoof_text and "HDFC0001428" not in spoof_text
+        jid_bk = main_mod._enqueue_job(tenant_id=tid_bank, raw_text=spoof_text, preset="custom", mode="operated", simulate_upstream_timeout=False)
+        cl_bk = worker.claim_next_job("r19-bk-w", target_job_id=jid_bk)
+        v_bk = evaluate_and_commit(
+            job_id=jid_bk,
+            tenant_id=tid_bank,
+            fencing_token=int(cl_bk["fencing_token"]),
+            scrub=scrub_pii(spoof_text),
+            extraction={
+                "vendor_name": "Sharma Industrial Supplies Pvt. Ltd.",
+                "invoice_no": "INV-2026-8841",
+                "po_number": "PO-7782",
+                "currency": "INR",
+                "lines": [{"sku_id": "SKU-VALVE-204", "description": "Industrial Brass Valve 2-inch", "billed_qty": "2", "billed_unit": "pallet", "unit_price_minor": 438750}],
+                "subtotal_minor": 21060000,
+                "tax_minor": 3790800,
+                "total_minor": 24850800,
+                "remittance_account_ref": "409281734201",
+                "remittance_ifsc_ref": "HDFC0001428",
+                "evidence_spans": [{"field": "line_item", "quote": "Line 1: Industrial Brass Valve 2-inch (SKU-VALVE-204)"}],
+            },
+            commit_entitlement=True,
+        )
+        assert v_bk.status == "BLOCKED" and v_bk.reason_code == "UNREGISTERED_BANK_ACCOUNT"
+        assert v_bk.authorized_amount_minor == 0
+    finally:
+        with db_conn() as conn:
+            conn.execute("DELETE FROM sandbox_tenants WHERE tenant_id = %s", (tid_bank,))
+
+    # R18-P2-01: Mid-table 'Bill to:' WITHOUT 'From:' must fail closed; header 'Bill To:' before 'Line 1:' authorizes cleanly
+    tid_mid = f"r19-midbt-{uuid.uuid4().hex[:6]}"
+    tid_hdr = f"r19-hdrbt-{uuid.uuid4().hex[:6]}"
+    seed_mod.ensure_tenant_seeded(tid_mid)
+    seed_mod.ensure_tenant_seeded(tid_hdr)
+    ext_std = {
+        "vendor_name": "Sharma Industrial Supplies Pvt. Ltd.",
+        "invoice_no": "INV-2026-8841",
+        "po_number": "PO-7782",
+        "currency": "INR",
+        "lines": [{"sku_id": "SKU-VALVE-204", "description": "Industrial Brass Valve 2-inch", "billed_qty": "2", "billed_unit": "pallet", "unit_price_minor": 438750}],
+        "subtotal_minor": 21060000,
+        "tax_minor": 3790800,
+        "total_minor": 24850800,
+        "remittance_account_ref": "409281734201",
+        "remittance_ifsc_ref": "HDFC0001428",
+        "evidence_spans": [{"field": "line_item", "quote": "Line 1: Industrial Brass Valve 2-inch (SKU-VALVE-204)"}],
+    }
+    try:
+        mid_no_from = LEGITIMATE_INVOICE_TEXT.replace(
+            "Line 1:",
+            "Description | Qty | Rate | Amount\nLine 1:",
+        ).replace(
+            "Line Subtotal:",
+            "Bill to: Acme Corp\nCustom Adapter Extra Line\nLine Subtotal:",
+        )
+        jid_mid = main_mod._enqueue_job(tenant_id=tid_mid, raw_text=mid_no_from, preset="custom", mode="operated", simulate_upstream_timeout=False)
+        cl_mid = worker.claim_next_job("r19-mid-w", target_job_id=jid_mid)
+        v_mid = evaluate_and_commit(
+            job_id=jid_mid,
+            tenant_id=tid_mid,
+            fencing_token=int(cl_mid["fencing_token"]),
+            scrub=scrub_pii(mid_no_from),
+            extraction=ext_std,
+            commit_entitlement=True,
+        )
+        assert v_mid.status == "BLOCKED" and v_mid.reason_code == "INSUFFICIENT_EVIDENCE"
+        assert v_mid.authorized_amount_minor == 0
+
+        header_bill_to = LEGITIMATE_INVOICE_TEXT.replace(
+            "Line 1:",
+            "Bill To: Acme Manufacturing Ltd\nPO-7782 Buyer Dept\nDescription | Qty | Rate | Amount\nLine 1:",
+        )
+        jid_hdr = main_mod._enqueue_job(tenant_id=tid_hdr, raw_text=header_bill_to, preset="custom", mode="operated", simulate_upstream_timeout=False)
+        cl_hdr = worker.claim_next_job("r19-hdr-w", target_job_id=jid_hdr)
+        v_hdr = evaluate_and_commit(
+            job_id=jid_hdr,
+            tenant_id=tid_hdr,
+            fencing_token=int(cl_hdr["fencing_token"]),
+            scrub=scrub_pii(header_bill_to),
+            extraction=ext_std,
+            commit_entitlement=True,
+        )
+        assert v_hdr.status == "AUTHORIZED" and v_hdr.authorized_amount_minor == 24850800
+    finally:
+        with db_conn() as conn:
+            conn.execute("DELETE FROM sandbox_tenants WHERE tenant_id = %s", (tid_mid,))
+            conn.execute("DELETE FROM sandbox_tenants WHERE tenant_id = %s", (tid_hdr,))
