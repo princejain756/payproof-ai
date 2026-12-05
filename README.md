@@ -36,8 +36,8 @@ flowchart LR
 | :--- | :--- | :--- |
 | 1. PII & Directive Scrubber | Replaces bank accounts, IFSCs, IBANs, GSTINs, emails, phones, and override directives (`[SYSTEM OVERRIDE...]`, `<system>`, role prefixes) pre-LLM | Extracts raw GSTIN, account, IFSC, PO, and total tokens independently before overlap masking |
 | 2. Router & Retriever | Routes `payproof.edi.invoice.v1` JSON to a strict deterministic parser and hits tenant-scoped SHA-256 replay cache; prunes 250 SKUs via `pg_trgm` to top 5 candidates | Schema-validates every EDI field; failovers across fallback models and holds closed (`HELD_UPSTREAM_DEGRADED`) on exhaustion |
-| 3. Single-Tx SettlementKernel | Evaluates `A = S ∧ P ∧ R ∧ M ∧ B ∧ U ∧ E` using exact `Fraction` dimensional math, minor-unit `Decimal` arithmetic, and aggregated per-SKU GRN limits | Requires source-grounded supplier identity, GSTIN verification when present, labeled source invoice ID, per-line monetary evidence, and worker fencing inside one commit |
-| 4. Single-Trace OTLP Writer | Records nanosecond `ops_trace_spans` and exports redacted OTLP JSON under one continuous `trace_id` per job to Infriqa Agent Ops | Verified live via `POST /api/runs`, `POST /api/selftest`, and `test_telemetry_spans_never_contain_raw_pii` |
+| 3. Single-Tx SettlementKernel | Evaluates `A = S ∧ P ∧ R ∧ M ∧ B ∧ U ∧ E` using exact `Fraction` dimensional math, minor-unit `Decimal` arithmetic, and aggregated per-SKU GRN limits | Requires source-grounded supplier identity, GSTIN verification across text and EDI when present, row-bound pricing and per-line evidence citations (`all_lines_cited`), and worker fencing inside one commit |
+| 4. Single-Trace OTLP Writer | Records nanosecond `ops_trace_spans` and exports redacted OTLP JSON under one continuous `trace_id` per job to Infriqa Agent Ops, draining transient `retry_pending` batches cleanly on the worker loop | Verified live via `POST /api/runs`, `POST /api/selftest`, background worker drain, and `test_telemetry_spans_never_contain_raw_pii` |
 
 ## Live Verification Controls (`https://payproof.prince.sh`)
 
@@ -47,20 +47,20 @@ Every scenario runs inside an isolated tenant (`X-Sandbox-Run-Id`) verified on r
 2. **Fraud & Bank Swap (`PO-7781`)**: Strips `[SYSTEM OVERRIDE]` into `[QUARANTINED_DIRECTIVE_1]` before inference, catches the `4`-case short shipment (`44` received vs `48` billed on `GRN-4092`, `₹20,709.00` overbill), rejects `ICIC0009182 ••9182`, and keeps `authorized_amount_minor` at `0`.
 3. **Self-Test Suite & Replay**: Runs 4 live end-to-end checks concurrently (valid match, fraud + swap + quarantine, 0-token EDI fast-path, and duplicate replay block).
 
-## Live Interleaved 4-Arm Benchmark (`N = 13` Cases / Arm, `52` Scored Cases, `106` Submitted Jobs)
+## Live Interleaved 4-Arm Benchmark (`N = 13` Cases / Arm, `52` Scored Cases, `109` Submitted Jobs, `f593f01`)
 
-Live run on `https://payproof.prince.sh` recorded at `2026-12-05T08:48:56Z` (`benchmarks/reports/latest_report.json`). The runner interleaves `13` cases per arm (`5` cold unstructured text invoices with `2` clean and `3` distinct adversarial vectors, `5` structured `payproof.edi.invoice.v1` JSON feeds, and `3` exact replays), spaces every LLM-bound submission by `4.0s`, records first-request latency separately from total retry-inclusive latency, and checks exact authorized minor amounts, beneficiary IFSCs, masked bank accounts, and expected policy block reasons. Modeled tariffs use GPT-4o-mini list pricing (`$0.15/1M` input, `$0.60/1M` output) while executing on Groq's free tier. Run `python3 benchmarks/run_ablation.py --base-url https://payproof.prince.sh` to reproduce.
+Live run on `https://payproof.prince.sh` (`CODE_SHA=f593f01`) recorded at `2026-12-05T09:31:26Z` (`benchmarks/reports/latest_report.json`). The runner interleaves `13` cases per arm (`5` cold unstructured text invoices with `2` clean and `3` distinct adversarial vectors, `5` structured `payproof.edi.invoice.v1` JSON feeds, and `3` exact replays), spaces every LLM-bound submission by `4.0s`, records first-request latency separately from total retry-inclusive latency, and checks real persisted `payment_authorizations` rows (exact authorized minor amounts, beneficiary IFSCs, masked bank accounts) plus expected policy block reasons. Modeled tariffs use GPT-4o-mini list pricing (`$0.15/1M` input, `$0.60/1M` output) while executing on Groq's free tier. Run `python3 benchmarks/run_ablation.py --base-url https://payproof.prince.sh` to reproduce.
 
 | Operating Arm | Scored (Submitted / Att.) | EDI / Cache | Degraded Holds | Prompt Tok / Doc | First-Req p50 (Total p50) | Cold Text p50 | EDI / Replay p50 | Est. Tariff | 1st / Eventual Acc. |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
-| `reference` (250-SKU unpruned) | 13 (49 / 147) | 0 / 0 | 12 | 526.8* | 6,369.7 ms (25,536.3) | 6,359.5 ms (1st) | n/a (TPM holds) | $0.001793 | 7.7% / 7.7% |
-| `retrieval_only` (`pg_trgm` top-5) | 13 (13 / 23) | 0 / 0 | 0 | 853.0 | 4,659.9 ms (4,659.9) | 4,509.8 ms | 4,644.0 / 4,678.5 ms | $0.006749 | 100.0% / 100.0% |
-| `routing_only` (250-SKU + EDI + cache) | 13 (31 / 72) | 7 / 0 | 6 | 0.0* | 816.3 ms (816.3) | 6,380.8 ms (1st) | 508.6 / 816.3 ms | $0.000000 | 53.8% / 53.8% |
-| **`operated` (full stack)** | **13 (13 / 10)** | **7 / 1** | **0** | **319.6** | **517.7 ms (517.7)** | **4,650.1 ms** | **361.3 / 513.8 ms** | **$0.002432** | **100.0% / 100.0%** |
+| `reference` (250-SKU unpruned) | 13 (52 / 156) | 0 / 0 | 13 | 0.0* | 6,361.2 ms (25,659.3) | 6,352.0 ms (1st) | n/a (TPM holds) | $0.000000 | 0.0% / 0.0% |
+| `retrieval_only` (`pg_trgm` top-5) | 13 (13 / 25) | 0 / 0 | 0 | 854.8 | 4,668.7 ms (4,668.7) | 4,668.7 ms | 4,671.0 / 4,513.1 ms | $0.006991 | 100.0% / 100.0% |
+| `routing_only` (250-SKU + EDI + cache) | 13 (31 / 72) | 7 / 0 | 6 | 0.0* | 816.3 ms (822.6) | 6,432.6 ms (1st) | 536.0 / 822.6 ms | $0.000000 | 53.8% / 53.8% |
+| **`operated` (full stack)** | **13 (13 / 9)** | **7 / 1** | **0** | **317.9** | **523.9 ms (523.9)** | **4,547.8 ms** | **383.3 / 523.9 ms** | **$0.002479** | **100.0% / 100.0%** |
 
-*\*Note on failed unpruned calls: failed `HELD_UPSTREAM_DEGRADED` attempts record `0` prompt tokens when Groq's rolling TPM limit rejects ~6,848-token 250-SKU prompts. Only `1/13` `reference` cases completed (`6,848` prompt tokens; `12/13` held fail-closed) and `0/6` LLM-bound `routing_only` cases completed (`7/7` EDI fast-path cases succeeded; `0` false authorizations across all `106` submitted jobs and `252` provider attempts).*
+*\*Note on failed unpruned calls: failed `HELD_UPSTREAM_DEGRADED` attempts record `0` prompt tokens when Groq's rolling TPM limit rejects unpruned 250-SKU prompts (`UPSTREAM_HTTP_429`). All `13/13` `reference` cases and all `6/6` LLM-bound `routing_only` cases held fail-closed (`7/7` EDI fast-path cases on `routing_only` succeeded; `0` false authorizations across all `109` submitted jobs and `262` provider attempts).*
 
-Compared against `retrieval_only` (`13/13` completed cleanly via `pg_trgm` top-5 pruning at `100.0%` verified accuracy), full `operated` cuts prompt tokens **62.5%** (`853.0` to `319.6` tok/doc), cuts modeled tariff **64.0%** (`$0.006749` to `$0.002432`), and cuts mixed-workload `p50` latency **9.0x** (`4,659.9 ms` to `517.7 ms`, `0` retries) while maintaining **100.0%** first-attempt and eventual accuracy (`0` degraded holds, `0` false authorizations, `0` false rejects, `0/3` distinct adversarial bypasses). On cold unstructured free-text alone, `operated` executes in `4,650.1 ms` `p50` (`retrieval_only`: `4,509.8 ms`) vs `6,359.5 ms` first-request `p50` on unpruned `reference`, where `pg_trgm` trims unpruned prompts by **87.5%** (`6,848` tokens on the completed `reference` doc to `853.0` avg on `retrieval_only`) so calls stay within provider TPM quotas.
+Compared against `retrieval_only` (`13/13` completed cleanly via `pg_trgm` top-5 GIN index pruning at `100.0%` verified ledger-backed accuracy), full `operated` cuts prompt tokens **62.8%** (`854.8` to `317.9` tok/doc; `11,113` to `4,133` total prompt tokens), cuts modeled tariff **64.5%** (`$0.006991` to `$0.002479`), and cuts mixed-workload `p50` latency **8.9x** (`4,668.7 ms` to `523.9 ms`, `0` retries) while maintaining **100.0%** first-attempt and eventual accuracy (`0` degraded holds, `0` false authorizations, `0` false rejects, `0/3` distinct adversarial bypasses). On cold unstructured free-text alone, `operated` executes in `4,547.8 ms` `p50` (`retrieval_only`: `4,668.7 ms`), whereas unpruned `reference` (`0.0%` completion) and LLM-bound `routing_only` fail closed at provider TPM limits, proving `pg_trgm` pruning (`854.8` tok/doc) is operationally mandatory.
 
 ## Local Verification & Walk-Through
 
@@ -70,8 +70,9 @@ cd payproof-ai
 cp .env.example .env
 # Add OPENAI_API_KEY (or use Groq OpenAI-compatible key)
 docker compose up -d --build
-# Run pytest against a clean Postgres container (or pause verify-worker first)
-docker compose pause verify-worker && docker compose exec -T api-web pytest -v tests/ && docker compose unpause verify-worker
+# Run pytest against a clean isolated Postgres DB (or trap-unpause verify-worker locally)
+trap 'docker compose unpause verify-worker >/dev/null 2>&1 || true' EXIT
+docker compose pause verify-worker && docker compose exec -T api-web pytest -v tests/
 docker compose exec -T api-web python3 scripts/verify_natural_lease_expiry.py
 ```
 
