@@ -22,7 +22,6 @@ import {
   formatUSD,
   labelFor,
   MODE_LABELS,
-  otlpDeliveryLabel,
   STAGE_LABELS,
 } from "../lib/displayLabels";
 
@@ -77,9 +76,30 @@ export function OperateDrawer({
     ? (Math.max(...bounds.map(({ end }) => end)) - startNs) / 1e6
     : spans.reduce((acc, sp) => acc + Math.max(0, Number(sp.duration_ms) || 0), 0);
   const axisMs = totalMs || 1;
-  const otlpStatus =
-    spans.find((s) => s.otlp_delivery_status && s.otlp_delivery_status !== "recorded_local")
-      ?.otlp_delivery_status ?? spans[0]?.otlp_delivery_status;
+  const otlpCounts = spans.reduce(
+    (acc, sp) => {
+      const st = sp.otlp_delivery_status || "";
+      if (st === "http_200" || st === "http_201" || st === "http_202") {
+        acc.delivered += 1;
+      } else if (!st || st === "retry_pending" || st === "recorded_local" || st === "pending" || st === "local_only") {
+        acc.pending += 1;
+      } else {
+        acc.failed += 1;
+      }
+      return acc;
+    },
+    { delivered: 0, pending: 0, failed: 0 }
+  );
+  const otlpBadgeText = (() => {
+    if (spans.length === 0) return "OTLP Pending";
+    if (otlpCounts.delivered === spans.length) {
+      return `OTLP ${otlpCounts.delivered}/${spans.length} Delivered`;
+    }
+    const parts = [`OTLP ${otlpCounts.delivered}/${spans.length} Delivered`];
+    if (otlpCounts.pending > 0) parts.push(`${otlpCounts.pending} Pending`);
+    if (otlpCounts.failed > 0) parts.push(`${otlpCounts.failed} Failed`);
+    return parts.join(" · ");
+  })();
 
   let runningStart = 0;
   const timelineSpans = spans.map((sp, i) => {
@@ -476,7 +496,7 @@ export function OperateDrawer({
               </h3>
             </div>
             <span className="rounded-md border border-emerald-700/20 bg-emerald-50 dark:bg-emerald-950/60 px-2.5 py-0.5 text-xs font-semibold text-emerald-900 dark:text-emerald-200">
-              {otlpDeliveryLabel(otlpStatus)}
+              {otlpBadgeText}
             </span>
           </div>
 

@@ -71,18 +71,22 @@ def _no_duplicate_keys(pairs: list[tuple[str, object]]) -> dict:
     return obj
 
 
+_EDI_SCHEMA_ID_RE = re.compile(r'"schema"\s*:\s*"payproof\.edi\.invoice\.v1"')
+
+
 def _edi_payload(raw_text: str) -> dict | None:
     if not raw_text.lstrip().startswith("{"):
         return None
     try:
-        payload = json.loads(raw_text)
-    except (ValueError, RecursionError):
+        payload = json.loads(raw_text, object_pairs_hook=_no_duplicate_keys)
+    except (ValueError, RecursionError) as exc:
+        if "Duplicate JSON key" in str(exc) and (
+            _EDI_SCHEMA_ID_RE.search(raw_text) or "payproof.edi.invoice.v1" in raw_text
+        ):
+            return {"_malformed_edi": "DUPLICATE_JSON_KEY"}
         return None
     if isinstance(payload, dict) and payload.get("schema") == "payproof.edi.invoice.v1":
-        try:
-            return json.loads(raw_text, object_pairs_hook=_no_duplicate_keys)
-        except (ValueError, RecursionError):
-            return {"_malformed_edi": "DUPLICATE_JSON_KEY"}
+        return payload
     return None
 
 
@@ -102,6 +106,7 @@ def _valid_invoice_lines(lines) -> bool:
     return isinstance(lines, list) and bool(lines) and all(
         isinstance(item, dict)
         and isinstance(item.get("sku_id"), str) and bool(item["sku_id"].strip())
+        and ("description" not in item or (isinstance(item.get("description"), str) and bool(item["description"].strip())))
         and isinstance(item.get("billed_unit"), str) and bool(item["billed_unit"].strip())
         and _positive_quantity(item.get("billed_qty"))
         and type(item.get("unit_price_minor")) is int and item["unit_price_minor"] > 0

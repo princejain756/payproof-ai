@@ -92,13 +92,10 @@ def _enqueue_job(
     allow_cache: bool = True,
 ) -> str:
     started_ns = time.time_ns()
-    started = time.perf_counter()
     job_id = str(uuid.uuid4())
     span_id = str(uuid.uuid4())
     payload_sha = hashlib.sha256(raw_text.encode("utf-8")).hexdigest()
     trace_id = uuid.uuid4().hex
-    duration_ms = round((time.perf_counter() - started) * 1000.0, 3)
-    end_ns = time.time_ns()
 
     with db_conn() as conn:
         with conn.cursor() as cur:
@@ -121,9 +118,9 @@ def _enqueue_job(
                     GIT_SHA,
                     POLICY_VERSION,
                     span_id,
-                    duration_ms,
+                    0.0,
                     started_ns,
-                    end_ns,
+                    started_ns,
                 ),
             )
             conn.commit()

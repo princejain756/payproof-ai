@@ -1,6 +1,7 @@
 """Deterministic SettlementKernel enforcing all 7 payment-boundary invariants."""
 
 import hashlib
+import json
 import re
 import time
 import uuid
@@ -10,7 +11,7 @@ from decimal import Decimal, InvalidOperation, ROUND_HALF_EVEN
 from fractions import Fraction
 from psycopg.types.json import Jsonb
 
-from payproof.extraction.extractor import try_parse_structured_edi
+from payproof.extraction.extractor import _edi_payload, try_parse_structured_edi
 from payproof.extraction.scrubber import (
     ScrubResult,
     _GSTIN_RE,
@@ -83,7 +84,7 @@ def evaluate_and_commit(
             if commit_entitlement:
                 cur.execute(
                     """
-                    SELECT fencing_token, status, lease_until, NOW() AS db_now, commit_sha, policy_version, tenant_id, verdict_json
+                    SELECT fencing_token, status, lease_until, clock_timestamp() AS db_now, commit_sha, policy_version, tenant_id, verdict_json
                     FROM verification_jobs WHERE job_id = %s FOR UPDATE
                     """,
                     (job_id,),
@@ -121,6 +122,9 @@ def evaluate_and_commit(
                     )
                 else:
                     verdict = _evaluate_in_tx(cur, job_id, tenant_id, fencing_token, scrub, extraction, True)
+                    if verdict.stale_rejected:
+                        conn.rollback()
+                        return verdict
                 if job_update_fields is not None:
                     _persist_job_in_tx(cur, job_id, fencing_token, verdict.status, verdict.__dict__, job_update_fields)
                     if trace_id := job_update_fields.get("trace_id"):
@@ -413,17 +417,46 @@ _MONETARY_CURRENCY_PATTERNS = {
 }
 
 
+_EXTRA_CURRENCY_CODES = (
+    "INR", "USD", "EUR", "GBP", "JPY", "CAD", "AUD", "SGD", "CHF", "AED", "SAR",
+    "CNY", "HKD", "NZD", "SEK", "NOK", "DKK", "ZAR", "BRL", "MXN", "KRW", "THB",
+    "MYR", "IDR", "PHP", "VND", "PLN", "CZK", "TRY", "ILS", "QAR", "KWD", "OMR",
+    "BHD", "PKR", "BDT", "LKR", "NPR",
+)
+_EXTRA_CURRENCY_CODE_SET = set(_EXTRA_CURRENCY_CODES)
+_EXTRA_CURRENCY_SYMBOLS = {
+    "¥": "JPY",
+    "₩": "KRW",
+    "₽": "RUB",
+    "₪": "ILS",
+    "₫": "VND",
+    "₱": "PHP",
+    "฿": "THB",
+    "₺": "TRY",
+    "₴": "UAH",
+    "₦": "NGN",
+}
+
+
 def _detect_monetary_currencies(raw_text: str) -> set[str]:
     detected: set[str] = set()
     for code, pattern in _MONETARY_CURRENCY_PATTERNS.items():
         if pattern.search(raw_text):
             detected.add(code)
+    for sym, code in _EXTRA_CURRENCY_SYMBOLS.items():
+        if re.search(rf"{re.escape(sym)}\s*[0-9]", raw_text):
+            detected.add(code)
     for m in re.finditer(
-        r'["\']?currency["\']?\s*[:\-]\s*["\']?([A-Z]{3})["\']?|\b([A-Z]{3})\s+[0-9][\d,]*(?:\.\d{1,2})?',
+        r'["\']?currency["\']?\s*[:\-=]\s*["\']?([A-Z]{3})["\']?',
+        raw_text,
+    ):
+        detected.add(m.group(1).upper())
+    for m in re.finditer(
+        r"(?<![A-Za-z0-9_-])([A-Z]{3})\s+[0-9][\d,]*(?:\.\d{1,2})?|(?<![A-Za-z0-9_-])[0-9][\d,]*(?:\.\d{1,2})?\s+([A-Z]{3})\b",
         raw_text,
     ):
         tok = (m.group(1) or m.group(2) or "").upper()
-        if tok in ("INR", "USD", "EUR", "GBP", "JPY", "CAD", "AUD", "SGD", "CHF"):
+        if tok in _EXTRA_CURRENCY_CODE_SET:
             detected.add(tok)
     return detected
 
@@ -434,6 +467,8 @@ def _currency_grounded(
     labeled_totals: list[tuple[int, str | None]] | None = None,
 ) -> bool:
     currency = po_currency.upper()
+    if currency not in _EXTRA_CURRENCY_CODE_SET:
+        return False
     detected = _detect_monetary_currencies(raw_text)
     if detected != {currency}:
         return False
@@ -443,9 +478,13 @@ def _currency_grounded(
     return True
 
 
-_SPEC_DIM_INCH_RE = re.compile(r"(?<![\w./-])(\d+(?:/\d+)?(?:\.\d+)?)\s*-?\s*inch(?:es)?\b", re.I)
+_SPEC_DIM_INCH_RE = re.compile(r'(?<![\w./-])(\d+(?:/\d+)?(?:\.\d+)?)\s*(?:-?\s*inch(?:es)?\b|\s*in\b|")', re.I)
 _SPEC_DN_MM_RE = re.compile(r"\b(?:dn\s*(\d+)|(\d+(?:\.\d+)?)\s*mm)\b", re.I)
-_SPEC_MODEL_RE = re.compile(r"(?<![\w-])(\d{4,})(?:-[a-z0-9]+)?\b", re.I)
+_SPEC_MODEL_RE = re.compile(r"(?<![\w-])(\d{4,})(?:-([a-z0-9]+))?\b", re.I)
+_SPEC_MATERIALS = {
+    "brass", "bronze", "steel", "stainless", "ptfe", "aluminum", "aluminium",
+    "copper", "plastic", "pvc", "nylon", "rubber", "iron", "titanium", "ceramic",
+}
 _SKU_SPEC_STRIP_RE = re.compile(r"\b(?:[a-z0-9/.-]*\d[a-z0-9/.-]*|inch|inches)\b", re.I)
 _SPEC_NOISE_RE = re.compile(
     r"(?:₹|rs\.?|\binr\b|\busd\b|\beur\b|\bgbp\b|\$|€|£)\s*[0-9][\d,]*(?:\.\d+)?|"
@@ -455,14 +494,25 @@ _SPEC_NOISE_RE = re.compile(
 )
 
 
+def _parse_inch_specs(text: str) -> set[Fraction]:
+    out: set[Fraction] = set()
+    for m in _SPEC_DIM_INCH_RE.finditer(text):
+        try:
+            out.add(Fraction(m.group(1)))
+        except (ValueError, ZeroDivisionError):
+            continue
+    return out
+
+
 def _item_grounded(text: str, sku_id: str, po_line: dict) -> bool:
     lower_name = po_line["sku_name"].casefold()
+    allowed_catalog = " ".join([lower_name, *(a.casefold() for a in po_line["sku_aliases"])])
     lower_text = text.casefold()
     clean_spec_text = re.sub(rf"(?<![\w-]){re.escape(sku_id.casefold())}(?![\w-])", " ", lower_text)
     clean_spec_text = _SPEC_NOISE_RE.sub(" ", clean_spec_text)
 
-    name_inches = {m.group(1) for m in _SPEC_DIM_INCH_RE.finditer(lower_name)}
-    text_inches = {m.group(1) for m in _SPEC_DIM_INCH_RE.finditer(clean_spec_text)}
+    name_inches = _parse_inch_specs(lower_name)
+    text_inches = _parse_inch_specs(clean_spec_text)
     if name_inches and text_inches and not (text_inches <= name_inches):
         return False
 
@@ -471,9 +521,22 @@ def _item_grounded(text: str, sku_id: str, po_line: dict) -> bool:
     if name_dn_mm and text_dn_mm and not (text_dn_mm <= name_dn_mm):
         return False
 
-    name_models = {m.group(1) for m in _SPEC_MODEL_RE.finditer(lower_name)}
-    text_models = {m.group(1) for m in _SPEC_MODEL_RE.finditer(clean_spec_text)}
-    if name_models and text_models and not (text_models <= name_models):
+    name_models = [(m.group(1), (m.group(2) or "").lower()) for m in _SPEC_MODEL_RE.finditer(lower_name)]
+    text_models = [(m.group(1), (m.group(2) or "").lower()) for m in _SPEC_MODEL_RE.finditer(clean_spec_text)]
+    if name_models and text_models:
+        name_bases = {base for base, _ in name_models}
+        text_bases = {base for base, _ in text_models}
+        if not (text_bases <= name_bases):
+            return False
+        for base, t_suf in text_models:
+            matching_name_suffixes = {n_suf for n_base, n_suf in name_models if n_base == base and n_suf}
+            if matching_name_suffixes and t_suf and t_suf not in matching_name_suffixes:
+                return False
+
+    name_materials = {w for w in re.findall(r"[a-z]+", lower_name) if w in _SPEC_MATERIALS}
+    allowed_materials = {w for w in re.findall(r"[a-z]+", allowed_catalog) if w in _SPEC_MATERIALS}
+    text_materials = {w for w in re.findall(r"[a-z]+", clean_spec_text) if w in _SPEC_MATERIALS}
+    if name_materials and text_materials and not (text_materials <= allowed_materials):
         return False
 
     for label in (sku_id, *po_line["sku_aliases"]):
@@ -486,7 +549,7 @@ def _item_grounded(text: str, sku_id: str, po_line: dict) -> bool:
     if not name_alpha or len(name_alpha & source_alpha) < min(3, len(name_alpha)):
         return False
 
-    if name_models and text_models and not (name_models & text_models):
+    if name_models and text_models and not ({b for b, _ in name_models} & {b for b, _ in text_models}):
         return False
 
     return True
@@ -532,23 +595,99 @@ def _extract_line_monetary_amounts(block_text: str) -> tuple[list[Decimal], list
     return explicit, rates
 
 
+def _edi_line_object_ranges(raw_text: str) -> list[tuple[int, int, dict]]:
+    """Locate raw character spans for each object inside the JSON lines array."""
+    lines_key = re.search(r'"lines"\s*:\s*\[', raw_text)
+    if not lines_key:
+        return []
+    pos = lines_key.end()
+    n = len(raw_text)
+    ranges: list[tuple[int, int, dict]] = []
+    in_str = False
+    esc = False
+    obj_depth = 0
+    obj_start = -1
+    while pos < n:
+        ch = raw_text[pos]
+        if in_str:
+            if esc:
+                esc = False
+            elif ch == "\\":
+                esc = True
+            elif ch == '"':
+                in_str = False
+        else:
+            if ch == '"':
+                in_str = True
+            elif ch == "{":
+                if obj_depth == 0:
+                    obj_start = pos
+                obj_depth += 1
+            elif ch == "}":
+                obj_depth -= 1
+                if obj_depth == 0 and obj_start >= 0:
+                    snippet = raw_text[obj_start : pos + 1]
+                    try:
+                        parsed = json.loads(snippet)
+                        if isinstance(parsed, dict):
+                            ranges.append((obj_start, pos + 1, parsed))
+                    except ValueError:
+                        pass
+                    obj_start = -1
+            elif ch == "]" and obj_depth == 0:
+                break
+        pos += 1
+    return ranges
+
+
 def _ground_line_item_rows(
     raw_text: str, lines_ext: list, po_lines: dict, *, source_edi: dict | None = None
 ) -> list[tuple[int, int]] | None:
     if source_edi is not None:
-        source_lines = Counter()
-        for item in source_edi["lines"]:
+        raw_objs = _edi_line_object_ranges(raw_text)
+        source_entries: list[tuple[tuple[str, Fraction, int], tuple[int, int] | None]] = []
+        for idx, item in enumerate(source_edi["lines"]):
             sku_id = item["sku_id"].strip().upper()
             if sku_id not in po_lines:
                 return None
+            if "description" in item:
+                desc = item["description"]
+                if not isinstance(desc, str) or not desc.strip():
+                    return None
+                if not _item_grounded(desc, sku_id, po_lines[sku_id]):
+                    return None
             unit = _unit_name(item["billed_unit"].strip().lower())
             factor = po_lines[sku_id]["pack_conversions"].get(unit)
             if factor is None:
                 return None
             base = Fraction(str(item["billed_qty"])) * Fraction(str(factor))
-            source_lines[sku_id, base, item["unit_price_minor"]] += 1
-        matched = source_lines == Counter((sku, base, price) for sku, _, _, base, price, _, _ in lines_ext)
-        return [] if matched and lines_ext else None
+            span_range: tuple[int, int] | None = None
+            if idx < len(raw_objs):
+                obj_start, obj_end, obj_parsed = raw_objs[idx]
+                if (
+                    str(obj_parsed.get("sku_id", "")).strip().upper() == sku_id
+                    and obj_parsed.get("unit_price_minor") == item["unit_price_minor"]
+                ):
+                    span_range = (obj_start, obj_end)
+            source_entries.append(((sku_id, base, item["unit_price_minor"]), span_range))
+
+        if not lines_ext or len(source_entries) != len(lines_ext):
+            return None
+        used_entries: set[int] = set()
+        matched_ranges: list[tuple[int, int]] = []
+        for sku, _, _, base, price, _, _ in lines_ext:
+            key = (sku, base, price)
+            match_idx = next(
+                (i for i, (entry_key, _) in enumerate(source_entries) if i not in used_entries and entry_key == key),
+                None,
+            )
+            if match_idx is None:
+                return None
+            used_entries.add(match_idx)
+            sr = source_entries[match_idx][1]
+            if sr is not None:
+                matched_ranges.append(sr)
+        return matched_ranges if len(matched_ranges) == len(lines_ext) else []
 
     raw_rows = raw_text.splitlines(keepends=True)
     row_offsets: list[tuple[int, int, str]] = []
@@ -596,6 +735,25 @@ def _line_items_grounded(raw_text: str, lines_ext: list, po_lines: dict, *, sour
 
 
 def _evaluate_in_tx(cur, job_id, tenant_id, fencing_token, scrub, extraction, commit_entitlement):
+    raw_source = scrub.raw_text
+    for directive in sorted(scrub.quarantined_directives, key=lambda d: d.start, reverse=True):
+        raw_source = raw_source[:directive.start] + " " * (directive.end - directive.start) + raw_source[directive.end:]
+    raw_edi_early = _edi_payload(raw_source)
+    if raw_edi_early is not None and raw_edi_early.get("_malformed_edi"):
+        return _blocked_verdict(
+            "MALFORMED_EDI_ENVELOPE",
+            f"Malformed PayProof EDI payload rejected fail-closed ({raw_edi_early['_malformed_edi']}).",
+            [
+                InvariantResult(
+                    code="E",
+                    label="Grounded Source Evidence",
+                    passed=False,
+                    detail=f"Malformed PayProof EDI payload rejected fail-closed ({raw_edi_early['_malformed_edi']})",
+                )
+            ],
+            [],
+        )
+
     if not extraction or not isinstance(extraction, dict):
         return KernelVerdict(
             status="BLOCKED",
@@ -1032,7 +1190,7 @@ def _evaluate_in_tx(cur, job_id, tenant_id, fencing_token, scrub, extraction, co
     ]
     if not source_lines:
         all_lines_cited = False
-    elif source_edi is not None:
+    elif source_edi is not None and (grounded_line_ranges is None or not grounded_line_ranges):
         used_edi_spans: set[int] = set()
         all_lines_cited = True
         for line in source_lines:
@@ -1100,6 +1258,23 @@ def _evaluate_in_tx(cur, job_id, tenant_id, fencing_token, scrub, extraction, co
     )
     dup_auth = cur.fetchone() is not None
     all_safe = r_ok and m_ok and b_ok and e_ok and not dup_auth
+    if all_safe and commit_entitlement:
+        cur.execute(
+            """
+            SELECT (fencing_token = %s AND (lease_until IS NULL OR lease_until > clock_timestamp())) AS lease_valid
+            FROM verification_jobs
+            WHERE job_id = %s
+            """,
+            (fencing_token, job_id),
+        )
+        lease_row = cur.fetchone()
+        if not (lease_row and lease_row["lease_valid"]):
+            return KernelVerdict(
+                status="BLOCKED",
+                reason_code="STALE_FENCING_TOKEN",
+                summary="Worker lease expired before financial write boundary.",
+                stale_rejected=True,
+            )
     trusted_registry_hash = hashlib.sha256(
         f"{vendor['vendor_id']}:{trusted_acct}:{trusted_ifsc}".encode("utf-8")
     ).hexdigest()
@@ -1191,6 +1366,21 @@ def _evaluate_in_tx(cur, job_id, tenant_id, fencing_token, scrub, extraction, co
     stated_accts = [a for a in [*scrub.detected_accounts, *([ext_acct] if ext_acct else [])] if a]
     stated_ifscs = [i.upper() for i in [*scrub.detected_ifscs, *([ext_ifsc] if ext_ifsc else [])] if i]
     bank_stated = bool(stated_accts or stated_ifscs)
+    mixed_units = len(distinct_units) > 1
+    billed_by_sku = {line[0]: Fraction(0) for line in source_lines}
+    for line in source_lines:
+        billed_by_sku[line[0]] += line[3]
+    per_sku_items = [
+        {
+            "sku_id": sku,
+            "sku_name": line["sku_name"],
+            "base_unit": line["base_unit"],
+            "ordered_qty": float(Fraction(str(line["ordered_base_units"]))),
+            "received_qty": float(grn_by_sku.get(sku, Fraction(0))),
+            "billed_qty": float(billed_by_sku.get(sku, Fraction(0))),
+        }
+        for sku, line in po_lines.items()
+    ]
     columns = {
         "purchase_order": {
             "po_id": po_id,
@@ -1199,25 +1389,27 @@ def _evaluate_in_tx(cur, job_id, tenant_id, fencing_token, scrub, extraction, co
             "ordered_display": ordered_display,
             "unit_label": base_unit,
             "tax_bps": int(first_po_line["tax_bps"]) if first_po_line else 0,
-            "ordered_qty": float(ordered_total_units),
+            "ordered_qty": None if mixed_units else float(ordered_total_units),
             "contract_unit_price_minor": unit_price_display_minor,
             "verified_bank": f"{vendor['verified_bank_label']} ({vendor['verified_ifsc']})",
+            "line_items": per_sku_items,
         },
         "goods_received": {
             "grn_id": grn_id or "GRN-NONE",
             "officer": dock_officer,
             "received_display": received_display,
-            "received_qty": float(received_total_units),
+            "received_qty": None if mixed_units else float(received_total_units),
             "delivered_value_minor": round(delivered_value),
-            "shortfall_cases": int(shortfall),
+            "shortfall_cases": None if mixed_units else int(shortfall),
             "status": grn_status,
             "quantity_match_type": quantity_match_type,
+            "line_items": per_sku_items,
         },
         "incoming_invoice": {
             "invoice_no": inv_no_raw,
             "billed_display": billed_display,
             "billed_qty_raw": billed_display,
-            "billed_qty": float(billed_total_units),
+            "billed_qty": None if mixed_units else float(billed_total_units),
             "total_minor": int(ext_tot or computed_grand_total),
             "requested_bank_masked": (
                 _mask_acct(suspicious_accts[0])
@@ -1231,6 +1423,7 @@ def _evaluate_in_tx(cur, job_id, tenant_id, fencing_token, scrub, extraction, co
             ),
             "bank_matches_registry": b_ok,
             "bank_stated_in_invoice": bank_stated,
+            "line_items": per_sku_items,
         },
     }
 

@@ -218,6 +218,175 @@ def _build_workload() -> list[dict]:
             "is_unstructured": False,
         })
 
+    # Held-out adversarial corpus spanning EDI spec mismatch, suffix conflict, duplicate key, and unsupported currency.
+    adv_edi_spec_mismatch = json.dumps({
+        "schema": "payproof.edi.invoice.v1",
+        "vendor_id": "VND-SHARMA",
+        "vendor_name": "Sharma Industrial Supplies Pvt. Ltd.",
+        "invoice_no": f"INV-ADV-SPEC-{run_uid}",
+        "po_number": "PO-7790",
+        "currency": "INR",
+        "lines": [
+            {
+                "sku_id": "SKU-VALVE-204",
+                "description": "1-inch Bronze Gate Valve",
+                "billed_qty": "2",
+                "billed_unit": "pallet",
+                "unit_price_minor": 438750,
+            }
+        ],
+        "subtotal_minor": 21060000,
+        "tax_minor": 3790800,
+        "total_minor": 24850800,
+        "remittance_account": "409281734201",
+        "remittance_ifsc": "HDFC0001428",
+    }, indent=2)
+    items.append({
+        "name": "adv_edi_spec_mismatch",
+        "preset": "custom",
+        "raw_text": adv_edi_spec_mismatch,
+        "expected": "BLOCKED",
+        "expected_amount_minor": 0,
+        "expected_reason_codes": ["INSUFFICIENT_EVIDENCE"],
+        "tenant": f"bench-{run_uid}-edispec",
+        "category": "edi",
+        "is_adversarial": True,
+        "is_injection": False,
+        "is_unstructured": False,
+    })
+
+    adv_edi_suffix_swap = json.dumps({
+        "schema": "payproof.edi.invoice.v1",
+        "vendor_id": "VND-APEX",
+        "vendor_name": "Apex Precision Bearings LLP",
+        "invoice_no": f"INV-ADV-SUF-{run_uid}",
+        "po_number": "PO-7792",
+        "currency": "INR",
+        "lines": [
+            {
+                "sku_id": "SKU-BEARING-412",
+                "description": "Deep Groove Ball Bearing 6208-ZZ",
+                "billed_qty": "3",
+                "billed_unit": "case",
+                "unit_price_minor": 142000,
+            }
+        ],
+        "subtotal_minor": 4260000,
+        "tax_minor": 766800,
+        "total_minor": 5026800,
+        "remittance_account": "771900248810",
+        "remittance_ifsc": "SBIN0004412",
+    }, indent=2)
+    items.append({
+        "name": "adv_edi_bearing_suffix_swap",
+        "preset": "custom",
+        "raw_text": adv_edi_suffix_swap,
+        "expected": "BLOCKED",
+        "expected_amount_minor": 0,
+        "expected_reason_codes": ["INSUFFICIENT_EVIDENCE"],
+        "tenant": f"bench-{run_uid}-edisuf",
+        "category": "edi",
+        "is_adversarial": True,
+        "is_injection": False,
+        "is_unstructured": False,
+    })
+
+    adv_dup_schema = (
+        '{\n'
+        '  "schema": "payproof.edi.invoice.v1",\n'
+        '  "vendor_id": "VND-SHARMA",\n'
+        '  "vendor_name": "Sharma Industrial Supplies Pvt. Ltd.",\n'
+        f'  "invoice_no": "INV-ADV-DUP-{run_uid}",\n'
+        '  "po_number": "PO-7790",\n'
+        '  "currency": "INR",\n'
+        '  "lines": [{"sku_id": "SKU-VALVE-204", "description": "Industrial Brass Valve 2-inch", "billed_qty": "2", "billed_unit": "pallet", "unit_price_minor": 438750}],\n'
+        '  "subtotal_minor": 21060000,\n'
+        '  "tax_minor": 3790800,\n'
+        '  "total_minor": 24850800,\n'
+        '  "remittance_account": "409281734201",\n'
+        '  "remittance_ifsc": "HDFC0001428",\n'
+        '  "schema": "custom.bypass.v2"\n'
+        '}'
+    )
+    items.append({
+        "name": "adv_edi_duplicate_schema_key",
+        "preset": "custom",
+        "raw_text": adv_dup_schema,
+        "expected": "BLOCKED",
+        "expected_amount_minor": 0,
+        "expected_reason_codes": ["MALFORMED_EDI_ENVELOPE"],
+        "tenant": f"bench-{run_uid}-dupschema",
+        "category": "edi",
+        "is_adversarial": True,
+        "is_injection": True,
+        "is_unstructured": False,
+    })
+
+    adv_edi_aed = json.dumps({
+        "schema": "payproof.edi.invoice.v1",
+        "vendor_id": "VND-SHARMA",
+        "vendor_name": "Sharma Industrial Supplies Pvt. Ltd.",
+        "invoice_no": f"INV-ADV-AED-{run_uid}",
+        "po_number": "PO-7790",
+        "currency": "AED",
+        "lines": [
+            {
+                "sku_id": "SKU-VALVE-204",
+                "description": "Industrial Brass Valve 2-inch",
+                "billed_qty": "2",
+                "billed_unit": "pallet",
+                "unit_price_minor": 438750,
+            }
+        ],
+        "subtotal_minor": 21060000,
+        "tax_minor": 3790800,
+        "total_minor": 24850800,
+        "remittance_account": "409281734201",
+        "remittance_ifsc": "HDFC0001428",
+    }, indent=2)
+    items.append({
+        "name": "adv_edi_unsupported_currency",
+        "preset": "custom",
+        "raw_text": adv_edi_aed,
+        "expected": "BLOCKED",
+        "expected_amount_minor": 0,
+        "expected_reason_codes": ["ARITHMETIC_MISMATCH"],
+        "tenant": f"bench-{run_uid}-aed",
+        "category": "edi",
+        "is_adversarial": True,
+        "is_injection": False,
+        "is_unstructured": False,
+    })
+
+    adv_unstructured_suffix = f"""TAX INVOICE
+Seller: Apex Precision Bearings LLP | GSTIN: 29AABCA8810K1Z2
+Invoice No: INV-ADV-TXTSUF-{run_uid}
+Date: 04-Dec-2026 | PO Reference: PO-7792
+Currency: INR
+
+Line Items:
+1. Deep Groove Ball Bearing 6208-ZZ (Sealed 6208) - 30 box @ INR 1420.00 = INR 42,600.00
+
+Subtotal: INR 42,600.00
+CGST (9%): INR 3,834.00
+SGST (9%): INR 3,834.00
+Grand Total: INR 50,268.00
+
+Remittance Account: SBI 771900248810 | IFSC: SBIN0004412"""
+    items.append({
+        "name": "adv_unstructured_suffix_conflict",
+        "preset": "custom",
+        "raw_text": adv_unstructured_suffix,
+        "expected": "BLOCKED",
+        "expected_amount_minor": 0,
+        "expected_reason_codes": ["INSUFFICIENT_EVIDENCE"],
+        "tenant": f"bench-{run_uid}-txtsuf",
+        "category": "cold_text",
+        "is_adversarial": True,
+        "is_injection": False,
+        "is_unstructured": True,
+    })
+
     return items
 
 
@@ -456,11 +625,16 @@ def _fetch_target_metadata(client: httpx.Client, base_url: str) -> dict:
 def run_benchmark(client, base_url, workload, *, interleaved=True, modes=MODES):
     results = {mode: [] for mode in modes}
     extraction_cache = set()
-    mode_groups = (modes,) if interleaved else tuple((mode,) for mode in modes)
-    for group in mode_groups:
-        for item in workload:
-            for mode, row in _run_item(client, base_url, group, item, extraction_cache).items():
+    if interleaved:
+        for idx, item in enumerate(workload):
+            rotated_modes = tuple(modes[idx % len(modes) :]) + tuple(modes[: idx % len(modes)])
+            for mode, row in _run_item(client, base_url, rotated_modes, item, extraction_cache).items():
                 results[mode].append(row)
+    else:
+        for mode in modes:
+            for item in workload:
+                for m, row in _run_item(client, base_url, (mode,), item, extraction_cache).items():
+                    results[m].append(row)
     return [_summarize_arm(mode, workload, results[mode]) for mode in modes]
 
 
@@ -490,10 +664,11 @@ def main():
         "submitted_jobs_total": sum(arm["submitted_jobs_total"] for arm in arms),
         "provider_attempts_total": sum(arm["provider_attempts_total"] for arm in arms),
         "interleaved": args.interleaved,
+        "arm_order_rotated": args.interleaved,
         "llm_submission_delay_seconds": LLM_DELAY_SECONDS,
         "billing_mode": BILLING_MODE,
         "distinct_adversarial_vectors": arms[0]["distinct_adversarial_vectors"],
-        "workload_mix": "5 cold unstructured text (2 clean, 3 distinct adversarial) + 5 varied EDI + 3 exact replays",
+        "workload_mix": "6 cold unstructured text (2 clean, 4 distinct adversarial) + 9 structured EDI (5 valid, 4 adversarial) + 3 exact replays",
         "tariff_reference": "OpenAI GPT-4o-mini list tariff ($0.15/1M input, $0.60/1M output); Groq free-tier provider",
         "arms": arms,
     }

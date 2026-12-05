@@ -23,38 +23,50 @@ export interface HighlightedSpan {
   severity?: "danger" | "quarantine" | "ok";
 }
 
+export interface ReconciliationLineItemSummary {
+  sku_id: string;
+  sku_name: string;
+  base_unit: string;
+  ordered_qty: number;
+  received_qty: number;
+  billed_qty: number;
+}
+
 export interface ReconciliationColumns {
   purchase_order?: {
     po_id: string;
     supplier: string;
     sku: string;
     ordered_display: string;
-    ordered_qty?: number;
+    ordered_qty?: number | null;
     unit_label?: string;
     tax_bps?: number;
     contract_unit_price_minor: number;
     verified_bank: string;
+    line_items?: ReconciliationLineItemSummary[];
   };
   goods_received?: {
     grn_id: string;
     officer: string;
     received_display: string;
-    received_qty?: number;
+    received_qty?: number | null;
     delivered_value_minor?: number;
-    shortfall_cases: number;
+    shortfall_cases: number | null;
     status: string;
     quantity_match_type?: string;
+    line_items?: ReconciliationLineItemSummary[];
   };
   incoming_invoice?: {
     invoice_no: string;
     billed_display: string;
     billed_qty_raw?: string;
-    billed_qty?: number;
+    billed_qty?: number | null;
     total_minor: number;
     requested_bank_masked: string;
     requested_ifsc: string;
     bank_matches_registry: boolean;
     bank_stated_in_invoice?: boolean;
+    line_items?: ReconciliationLineItemSummary[];
   };
 }
 

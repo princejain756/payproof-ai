@@ -149,8 +149,12 @@ def init_db() -> bool:
                     ) RETURNS VOID
                     LANGUAGE plpgsql
                     SECURITY DEFINER
-                    SET search_path = pg_catalog, {sch}
+                    SET search_path = pg_catalog, {sch}, pg_temp
                     AS $fn$
+                    DECLARE
+                        v_computed_sha256 TEXT;
+                        v_end_time_ns BIGINT;
+                        v_duration_ms DOUBLE PRECISION;
                     BEGIN
                         IF p_tenant_id IS NULL OR length(p_tenant_id) NOT BETWEEN 1 AND 64 OR p_tenant_id !~ '^[A-Za-z0-9_-]+$' THEN
                             RAISE EXCEPTION 'Invalid tenant_id' USING ERRCODE = '22023';
@@ -171,7 +175,15 @@ def init_db() -> bool:
                             RAISE EXCEPTION 'Invalid invoice text payload' USING ERRCODE = '22023';
                         END IF;
 
-                        INSERT INTO catalog_skus (
+                        v_computed_sha256 := pg_catalog.encode(
+                            pg_catalog.sha256(pg_catalog.convert_to(p_raw_text, 'UTF8')),
+                            'hex'
+                        );
+                        IF p_payload_sha256 <> v_computed_sha256 THEN
+                            RAISE EXCEPTION 'Payload SHA-256 mismatch' USING ERRCODE = '22023';
+                        END IF;
+
+                        INSERT INTO {sch}.catalog_skus (
                             sku_id, vendor_id, name, aliases, search_text, base_unit,
                             pack_conversions, contract_unit_price_minor, tax_bps, tolerance_bps
                         ) VALUES
@@ -182,18 +194,18 @@ def init_db() -> bool:
                             ('SKU-HOSE-505', 'VND-APEX', 'Hydraulic Braided Hose 3/4-inch', ARRAY['Hydraulic Hose 0.75in', 'SAE 100R2 Hose'], 'SKU-HOSE-505 Hydraulic Braided Hose 3/4-inch Hydraulic Hose 0.75in SAE 100R2 Hose', 'coil', '{{"pallet": "8", "coil": "1"}}'::jsonb, 625000, 1800, 50)
                         ON CONFLICT (sku_id) DO NOTHING;
 
-                        INSERT INTO sandbox_tenants (tenant_id)
+                        INSERT INTO {sch}.sandbox_tenants (tenant_id)
                         VALUES (p_tenant_id)
                         ON CONFLICT (tenant_id) DO NOTHING;
 
-                        INSERT INTO vendors (
+                        INSERT INTO {sch}.vendors (
                             tenant_id, vendor_id, legal_name, verified_bank_account, verified_ifsc, verified_bank_label, gstin, active
                         ) VALUES
                             (p_tenant_id, 'VND-SHARMA', 'Sharma Industrial Supplies Pvt. Ltd.', '409281734201', 'HDFC0001428', 'HDFC Bank ·•4201', '27AABCS1429B1Z5', TRUE),
                             (p_tenant_id, 'VND-APEX', 'Apex Precision Bearings LLP', '771900248810', 'SBIN0004412', 'SBI ·•8810', '29AABCA8810K1Z2', TRUE)
                         ON CONFLICT (tenant_id, vendor_id) DO NOTHING;
 
-                        INSERT INTO purchase_orders (tenant_id, po_id, vendor_id, currency, status)
+                        INSERT INTO {sch}.purchase_orders (tenant_id, po_id, vendor_id, currency, status)
                         VALUES
                             (p_tenant_id, 'PO-7782', 'VND-SHARMA', 'INR', 'OPEN'),
                             (p_tenant_id, 'PO-7781', 'VND-SHARMA', 'INR', 'OPEN'),
@@ -202,7 +214,7 @@ def init_db() -> bool:
                             (p_tenant_id, 'PO-7792', 'VND-APEX', 'INR', 'OPEN')
                         ON CONFLICT (tenant_id, po_id) DO NOTHING;
 
-                        INSERT INTO po_lines (
+                        INSERT INTO {sch}.po_lines (
                             tenant_id, po_id, line_no, sku_id, ordered_base_units, unit_price_minor, tax_bps, tolerance_bps
                         ) VALUES
                             (p_tenant_id, 'PO-7782', 1, 'SKU-VALVE-204', 48, 438750, 1800, 50),
@@ -212,7 +224,7 @@ def init_db() -> bool:
                             (p_tenant_id, 'PO-7792', 1, 'SKU-BEARING-412', 30, 142000, 1800, 50)
                         ON CONFLICT (tenant_id, po_id, line_no) DO NOTHING;
 
-                        INSERT INTO goods_receipts (tenant_id, grn_id, po_id, dock_officer)
+                        INSERT INTO {sch}.goods_receipts (tenant_id, grn_id, po_id, dock_officer)
                         VALUES
                             (p_tenant_id, 'GRN-4095', 'PO-7782', 'R. Deshmukh (Receiving Bay 2)'),
                             (p_tenant_id, 'GRN-4092', 'PO-7781', 'R. Deshmukh (Receiving Bay 2)'),
@@ -221,7 +233,7 @@ def init_db() -> bool:
                             (p_tenant_id, 'GRN-4101', 'PO-7792', 'M. Iyer')
                         ON CONFLICT (tenant_id, grn_id) DO NOTHING;
 
-                        INSERT INTO grn_lines (tenant_id, grn_id, po_id, line_no, sku_id, received_base_units)
+                        INSERT INTO {sch}.grn_lines (tenant_id, grn_id, po_id, line_no, sku_id, received_base_units)
                         VALUES
                             (p_tenant_id, 'GRN-4095', 'PO-7782', 1, 'SKU-VALVE-204', 48),
                             (p_tenant_id, 'GRN-4092', 'PO-7781', 1, 'SKU-VALVE-204', 44),
@@ -230,26 +242,37 @@ def init_db() -> bool:
                             (p_tenant_id, 'GRN-4101', 'PO-7792', 1, 'SKU-BEARING-412', 30)
                         ON CONFLICT (tenant_id, grn_id, line_no) DO NOTHING;
 
-                        INSERT INTO verification_jobs (
+                        INSERT INTO {sch}.verification_jobs (
                             job_id, tenant_id, payload_sha256, mode, status,
                             preset, simulate_upstream_timeout, allow_cache, raw_text,
                             trace_id, commit_sha, policy_version, fencing_token,
                             extraction_json, verdict_json
                         ) VALUES (
-                            p_job_id, p_tenant_id, p_payload_sha256, p_mode, 'QUEUED',
+                            p_job_id, p_tenant_id, v_computed_sha256, p_mode, 'QUEUED',
                             p_preset, COALESCE(p_simulate_upstream_timeout, FALSE), COALESCE(p_allow_cache, TRUE), p_raw_text,
                             COALESCE(p_trace_id, ''), COALESCE(p_commit_sha, ''), COALESCE(p_policy_version, ''), 0,
                             NULL, NULL
                         );
 
-                        INSERT INTO ops_trace_spans (
+                        v_end_time_ns := GREATEST(
+                            COALESCE(p_end_time_ns, 0),
+                            (EXTRACT(EPOCH FROM pg_catalog.clock_timestamp()) * 1000000000.0)::bigint
+                        );
+                        v_duration_ms := round(
+                            GREATEST(
+                                COALESCE(p_duration_ms, 0.0),
+                                ((v_end_time_ns - COALESCE(p_start_time_ns, v_end_time_ns))::double precision / 1000000.0)
+                            )::numeric,
+                            3
+                        )::double precision;
+
+                        INSERT INTO {sch}.ops_trace_spans (
                             span_id, trace_id, job_id, tenant_id, stage_name, status,
                             duration_ms, start_time_ns, end_time_ns, attributes, otlp_delivery_status
                         ) VALUES (
                             p_span_id, COALESCE(p_trace_id, ''), p_job_id, p_tenant_id, 'request_validation_and_enqueue', 'ok',
-                            round(GREATEST(0.0, COALESCE(p_duration_ms, 0.0))::numeric, 3)::double precision,
-                            p_start_time_ns, p_end_time_ns,
-                            jsonb_build_object('preset', p_preset, 'mode', p_mode, 'payload_sha256', left(p_payload_sha256, 12)),
+                            v_duration_ms, p_start_time_ns, v_end_time_ns,
+                            jsonb_build_object('preset', p_preset, 'mode', p_mode, 'payload_sha256', left(v_computed_sha256, 12)),
                             'recorded_local'
                         );
                     END;
@@ -261,7 +284,7 @@ def init_db() -> bool:
                     ) RETURNS JSONB
                     LANGUAGE plpgsql
                     SECURITY DEFINER
-                    SET search_path = pg_catalog, {sch}
+                    SET search_path = pg_catalog, {sch}, pg_temp
                     AS $fn$
                     DECLARE
                         v_job RECORD;
@@ -270,7 +293,7 @@ def init_db() -> bool:
                         v_auth JSONB;
                     BEGIN
                         SELECT * INTO v_job
-                        FROM verification_jobs
+                        FROM {sch}.verification_jobs
                         WHERE job_id = p_job_id;
 
                         IF NOT FOUND THEN
@@ -279,7 +302,7 @@ def init_db() -> bool:
 
                         SELECT COALESCE(bool_or(expires_at > NOW()), FALSE)
                         INTO v_active
-                        FROM sandbox_tenants
+                        FROM {sch}.sandbox_tenants
                         WHERE tenant_id = v_job.tenant_id;
 
                         IF NOT v_active THEN
@@ -295,14 +318,14 @@ def init_db() -> bool:
                         FROM (
                             SELECT span_id, trace_id, stage_name, status, duration_ms, start_time_ns, end_time_ns,
                                    attributes, otlp_delivery_status, created_at
-                            FROM ops_trace_spans
+                            FROM {sch}.ops_trace_spans
                             WHERE job_id = p_job_id
                             ORDER BY created_at ASC
                         ) s;
 
                         SELECT to_jsonb(a)
                         INTO v_auth
-                        FROM payment_authorizations a
+                        FROM {sch}.payment_authorizations a
                         WHERE a.job_id = p_job_id;
 
                         RETURN jsonb_build_object(
@@ -318,35 +341,35 @@ def init_db() -> bool:
                     RETURNS JSONB
                     LANGUAGE sql
                     SECURITY DEFINER
-                    SET search_path = pg_catalog, {sch}
+                    SET search_path = pg_catalog, {sch}, pg_temp
                     AS $fn$
                     SELECT jsonb_build_object(
                         'stalled_jobs', (
-                            SELECT COUNT(*) FROM verification_jobs
+                            SELECT COUNT(*) FROM {sch}.verification_jobs
                             WHERE status = 'QUEUED' AND preset <> 'crash_recovery_test'
                               AND created_at < NOW() - INTERVAL '30 seconds'
                         ),
                         'expired_processing_jobs', (
-                            SELECT COUNT(*) FROM verification_jobs
+                            SELECT COUNT(*) FROM {sch}.verification_jobs
                             WHERE status = 'PROCESSING' AND preset <> 'crash_recovery_test'
                               AND lease_until < NOW() - INTERVAL '30 seconds'
                         ),
                         'active_workers', (
-                            SELECT COUNT(*) FROM worker_heartbeats
+                            SELECT COUNT(*) FROM {sch}.worker_heartbeats
                             WHERE last_seen_at > NOW() - INTERVAL '20 seconds'
                         ),
-                        'total_jobs', (SELECT COUNT(*) FROM verification_jobs),
+                        'total_jobs', (SELECT COUNT(*) FROM {sch}.verification_jobs),
                         'authorized_jobs', (
-                            SELECT COUNT(*) FROM verification_jobs vj
+                            SELECT COUNT(*) FROM {sch}.verification_jobs vj
                             WHERE vj.status = 'AUTHORIZED'
-                              AND EXISTS (SELECT 1 FROM payment_authorizations pa WHERE pa.job_id = vj.job_id)
+                              AND EXISTS (SELECT 1 FROM {sch}.payment_authorizations pa WHERE pa.job_id = vj.job_id)
                         ),
-                        'blocked_jobs', (SELECT COUNT(*) FROM verification_jobs WHERE status = 'BLOCKED'),
-                        'degraded_jobs', (SELECT COUNT(*) FROM verification_jobs WHERE status = 'HELD_UPSTREAM_DEGRADED'),
-                        'total_prompt_tokens', (SELECT COALESCE(SUM(prompt_tokens), 0) FROM verification_jobs),
-                        'total_completion_tokens', (SELECT COALESCE(SUM(completion_tokens), 0) FROM verification_jobs),
-                        'total_billed_usd', (SELECT COALESCE(SUM(billed_usd), 0) FROM verification_jobs),
-                        'total_tariff_usd', (SELECT COALESCE(SUM(estimated_tariff_usd), 0) FROM verification_jobs)
+                        'blocked_jobs', (SELECT COUNT(*) FROM {sch}.verification_jobs WHERE status = 'BLOCKED'),
+                        'degraded_jobs', (SELECT COUNT(*) FROM {sch}.verification_jobs WHERE status = 'HELD_UPSTREAM_DEGRADED'),
+                        'total_prompt_tokens', (SELECT COALESCE(SUM(prompt_tokens), 0) FROM {sch}.verification_jobs),
+                        'total_completion_tokens', (SELECT COALESCE(SUM(completion_tokens), 0) FROM {sch}.verification_jobs),
+                        'total_billed_usd', (SELECT COALESCE(SUM(billed_usd), 0) FROM {sch}.verification_jobs),
+                        'total_tariff_usd', (SELECT COALESCE(SUM(estimated_tariff_usd), 0) FROM {sch}.verification_jobs)
                     );
                     $fn$;
                     """).format(sch=sch_id)
@@ -357,6 +380,8 @@ def init_db() -> bool:
                     BEGIN
                         REVOKE ALL ON ALL TABLES IN SCHEMA {sch} FROM payproof_api;
                         REVOKE ALL ON ALL SEQUENCES IN SCHEMA {sch} FROM payproof_api;
+                        REVOKE CREATE ON SCHEMA {sch} FROM payproof_api;
+                        REVOKE CREATE ON SCHEMA public FROM payproof_api;
                         REVOKE EXECUTE ON FUNCTION {sch}.enqueue_sandbox_verification(
                             TEXT, UUID, TEXT, TEXT, TEXT, BOOLEAN, BOOLEAN, TEXT, TEXT, TEXT, TEXT, UUID, DOUBLE PRECISION, BIGINT, BIGINT
                         ) FROM PUBLIC;

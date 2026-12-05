@@ -9,7 +9,7 @@ from benchmarks import run_ablation as benchmark
 
 def test_retry_cost_and_accuracy_use_all_attempts_in_interleaved_order(monkeypatch):
     full_workload = benchmark._build_workload()
-    assert len({item["raw_text"] for item in full_workload if item["is_adversarial"]}) == 3
+    assert len({item["raw_text"] for item in full_workload if item["is_adversarial"]}) == 8
     workload = [full_workload[0], full_workload[2]]
     requests = []
     counts = Counter()
@@ -66,7 +66,12 @@ def test_retry_cost_and_accuracy_use_all_attempts_in_interleaved_order(monkeypat
     with httpx.Client(transport=httpx.MockTransport(handle)) as client:
         reference, _, _, operated = benchmark.run_benchmark(client, "https://benchmark.test", workload)
 
-    assert requests[:8] == [(item["name"], mode) for item in workload for mode in benchmark.MODES]
+    expected_requests = [
+        (item["name"], mode)
+        for idx, item in enumerate(workload)
+        for mode in (benchmark.MODES[idx % len(benchmark.MODES):] + benchmark.MODES[: idx % len(benchmark.MODES)])
+    ]
+    assert requests[:8] == expected_requests
     assert sleeps == [4.0] * len(requests)
     assert reference["first_attempt_accuracy_pct"] == reference["eventual_accuracy_pct"] == 50.0
     assert reference["submitted_jobs_total"] == 5

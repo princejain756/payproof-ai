@@ -132,6 +132,23 @@ async def export_otlp_trace(
         if sp.get("stage_name") == "request_validation_and_enqueue":
             root_span_id = str(sp["span_id"]).replace("-", "")[:16].ljust(16, "0")
             break
+    if root_span_id is None:
+        try:
+            with db_conn() as conn:
+                with conn.cursor() as cur:
+                    cur.execute(
+                        """
+                        SELECT span_id FROM ops_trace_spans
+                        WHERE job_id = %s AND stage_name = 'request_validation_and_enqueue'
+                        ORDER BY created_at ASC LIMIT 1
+                        """,
+                        (job_id,),
+                    )
+                    r_row = cur.fetchone()
+                    if r_row and r_row.get("span_id"):
+                        root_span_id = str(r_row["span_id"]).replace("-", "")[:16].ljust(16, "0")
+        except Exception:
+            pass
 
     otlp_spans = []
     for sp in spans:

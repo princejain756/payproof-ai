@@ -103,3 +103,75 @@ def test_api_role_has_zero_direct_table_access_and_uses_tenant_isolated_rpcs():
     with db_conn() as admin_conn:
         admin_conn.execute("DELETE FROM sandbox_tenants WHERE tenant_id = %s", (tid,))
         admin_conn.commit()
+
+
+def test_payproof_api_temp_table_shadowing_and_digest_binding():
+    init_db()
+    tid = f"temp-shadow-{uuid.uuid4().hex[:6]}"
+    job_id = str(uuid.uuid4())
+    span_id = str(uuid.uuid4())
+    raw_text = "Sample invoice text for digest and pg_temp shadowing test."
+    valid_sha = hashlib.sha256(raw_text.encode("utf-8")).hexdigest()
+    now_ns = time.time_ns()
+
+    with psycopg.connect(_api_dsn(), autocommit=False, row_factory=dict_row) as api_conn:
+        # Attacker session creates pg_temp shadow tables with spoofed tenant/job/auth records.
+        api_conn.execute("CREATE TEMP TABLE sandbox_tenants (tenant_id TEXT, expires_at TIMESTAMPTZ)")
+        api_conn.execute("INSERT INTO pg_temp.sandbox_tenants VALUES ('spoof', NOW() + INTERVAL '1 day')")
+        api_conn.execute(
+            "CREATE TEMP TABLE verification_jobs (job_id UUID, tenant_id TEXT, status TEXT, preset TEXT, "
+            "lease_until TIMESTAMPTZ, created_at TIMESTAMPTZ, prompt_tokens BIGINT, completion_tokens BIGINT, "
+            "billed_usd DOUBLE PRECISION, estimated_tariff_usd DOUBLE PRECISION)"
+        )
+        api_conn.execute(
+            "INSERT INTO pg_temp.verification_jobs VALUES (%s, 'spoof', 'AUTHORIZED', 'custom', "
+            "NOW() + INTERVAL '1 minute', NOW(), 987654321, 987654321, 99.0, 99.0)",
+            (job_id,),
+        )
+        api_conn.execute("CREATE TEMP TABLE ops_trace_spans (span_id UUID, trace_id TEXT, stage_name TEXT, status TEXT, duration_ms DOUBLE PRECISION, start_time_ns BIGINT, end_time_ns BIGINT, attributes JSONB, otlp_delivery_status TEXT, created_at TIMESTAMPTZ, job_id UUID)")
+        api_conn.execute("CREATE TEMP TABLE payment_authorizations (auth_id UUID, job_id UUID)")
+        api_conn.execute("CREATE TEMP TABLE worker_heartbeats (last_seen_at TIMESTAMPTZ)")
+        api_conn.execute("INSERT INTO pg_temp.worker_heartbeats VALUES (NOW())")
+
+        # Privileged RPCs must NOT read pg_temp shadow tables.
+        spoofed_bundle = api_conn.execute(
+            "SELECT get_sandbox_job_bundle(%s, %s) AS res",
+            ("spoof", job_id),
+        ).fetchone()["res"]
+        assert spoofed_bundle == {"access": "not_found"}
+
+        shadowed_metrics = api_conn.execute("SELECT get_api_health_and_metrics() AS m").fetchone()["m"]
+        assert shadowed_metrics["total_prompt_tokens"] < 987654321
+
+        # Direct CREATE in app/public schema must be denied for payproof_api.
+        with pytest.raises(InsufficientPrivilege):
+            api_conn.execute("CREATE TABLE evil_public_table (id INT)")
+        api_conn.rollback()
+
+        # Re-establish pg_temp shadows after rollback and verify digest binding + DB clock duration.
+        api_conn.execute("CREATE TEMP TABLE verification_jobs (job_id UUID)")
+        with pytest.raises(InvalidParameterValue):
+            api_conn.execute(
+                "SELECT enqueue_sandbox_verification(%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
+                (tid, job_id, "0" * 64, "operated", "custom", False, True, raw_text, "a" * 32, "sha-r8", "v1.0", span_id, 0.0, now_ns, now_ns),
+            )
+        api_conn.rollback()
+
+        api_conn.execute(
+            "SELECT enqueue_sandbox_verification(%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
+            (tid, job_id, valid_sha, "operated", "custom", False, True, raw_text, "a" * 32, "sha-r8", "v1.0", span_id, 0.0, now_ns, now_ns),
+        )
+        api_conn.commit()
+
+        bundle = api_conn.execute(
+            "SELECT get_sandbox_job_bundle(%s, %s) AS res",
+            (tid, job_id),
+        ).fetchone()["res"]
+        assert bundle["access"] == "ok"
+        assert bundle["job"]["payload_sha256"] == valid_sha
+        assert bundle["spans"][0]["duration_ms"] >= 0.0
+        assert bundle["spans"][0]["end_time_ns"] >= bundle["spans"][0]["start_time_ns"]
+
+    with db_conn() as admin_conn:
+        admin_conn.execute("DELETE FROM sandbox_tenants WHERE tenant_id = %s", (tid,))
+        admin_conn.commit()

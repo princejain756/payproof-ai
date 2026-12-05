@@ -86,7 +86,7 @@ export function ReconciliationTape({
       field: "Quantity & Pack",
       poVal: po?.ordered_display ?? "Pending count",
       grnVal: grn
-        ? `${grn.received_display} received${grn.shortfall_cases > 0 ? ` (-${grn.shortfall_cases} missing)` : ""}`
+        ? `${grn.received_display} received${(grn.shortfall_cases ?? 0) > 0 ? ` (-${grn.shortfall_cases} missing)` : ""}`
         : "Pending count",
       invVal: billedQuantity ? `${billedQuantity} billed` : "Pending count",
       ok: !qtyEval ? undefined : Boolean(qtyOk),
@@ -97,7 +97,7 @@ export function ReconciliationTape({
             ? "Exact Match"
             : "Within Remaining GRN"
           : grn?.status ?? "Variance",
-      quote: grn && grn.shortfall_cases > 0 ? billedQuantity ?? null : null,
+      quote: grn && (grn.shortfall_cases ?? 0) > 0 ? billedQuantity ?? null : null,
     },
     {
       field: po?.tax_bps != null ? `Rate & Total (${po.tax_bps / 100}% tax)` : "Rate & Total",
