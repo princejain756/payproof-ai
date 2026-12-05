@@ -61,6 +61,7 @@ CREATE TABLE IF NOT EXISTS purchase_orders (
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     PRIMARY KEY (tenant_id, po_id),
     CONSTRAINT fk_po_vendor FOREIGN KEY (tenant_id, vendor_id) REFERENCES vendors(tenant_id, vendor_id) ON DELETE CASCADE,
+    CONSTRAINT chk_po_id_format CHECK (po_id ~ '^[A-Za-z0-9][A-Za-z0-9/_-]{0,63}$'),
     CONSTRAINT chk_po_currency CHECK (currency ~ '^[A-Z]{3}$'),
     CONSTRAINT chk_po_status CHECK (status IN ('OPEN', 'CLOSED', 'CANCELLED'))
 );

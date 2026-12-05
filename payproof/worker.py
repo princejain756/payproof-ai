@@ -148,7 +148,7 @@ def claim_next_job(worker_id: str, lease_seconds: int = LEASE_SECONDS, target_jo
 
             cur.execute(
                 f"""
-                SELECT vj.job_id, vj.trace_id FROM verification_jobs vj
+                SELECT vj.job_id, vj.trace_id, st.is_demo FROM verification_jobs vj
                 JOIN sandbox_tenants st ON st.tenant_id = vj.tenant_id
                 WHERE {available} AND {scope} AND vj.attempt_count < %s
                 ORDER BY
@@ -199,6 +199,7 @@ def claim_next_job(worker_id: str, lease_seconds: int = LEASE_SECONDS, target_jo
             )
             claimed = cur.fetchone()
             claimed["lease_seconds"] = lease_seconds
+            claimed["is_demo"] = bool(row["is_demo"])
             record_local_span(
                 trace_id=claimed["trace_id"],
                 job_id=str(claimed["job_id"]),
@@ -314,7 +315,15 @@ def _reserve_provider_attempt(job_id: str, fencing_token: int) -> bool:
             return True
 
 
-def _record_provider_usage(job_id: str, fencing_token: int, prompt: int, completion: int) -> None:
+def _record_provider_usage(
+    job_id: str,
+    fencing_token: int,
+    prompt: int,
+    completion: int,
+    *,
+    tenant_id: str | None = None,
+    is_demo: bool | None = None,
+) -> None:
     with db_conn() as conn:
         with conn.cursor() as cur:
             cur.execute(
@@ -327,7 +336,13 @@ def _record_provider_usage(job_id: str, fencing_token: int, prompt: int, complet
                 (job_id,),
             )
             job_meta = cur.fetchone()
-            if job_meta:
+            event_tenant = job_meta["tenant_id"] if job_meta else tenant_id
+            event_is_demo = (
+                bool(job_meta["is_demo"])
+                if job_meta is not None
+                else (True if is_demo is None else bool(is_demo))
+            )
+            if event_tenant:
                 cur.execute(
                     """
                     INSERT INTO provider_token_usage_events (
@@ -336,22 +351,23 @@ def _record_provider_usage(job_id: str, fencing_token: int, prompt: int, complet
                     """,
                     (
                         job_id,
-                        job_meta["tenant_id"],
-                        bool(job_meta["is_demo"]),
+                        event_tenant,
+                        event_is_demo,
                         int(fencing_token),
                         int(prompt),
                         int(completion),
                     ),
                 )
-            cur.execute(
-                """
-                UPDATE verification_jobs
-                SET prompt_tokens = prompt_tokens + %s, completion_tokens = completion_tokens + %s
-                WHERE job_id = %s AND fencing_token = %s AND status = 'PROCESSING'
-                  AND lease_until IS NOT NULL AND lease_until > clock_timestamp()
-                """,
-                (prompt, completion, job_id, fencing_token),
-            )
+            if job_meta:
+                cur.execute(
+                    """
+                    UPDATE verification_jobs
+                    SET prompt_tokens = prompt_tokens + %s, completion_tokens = completion_tokens + %s
+                    WHERE job_id = %s AND fencing_token = %s AND status = 'PROCESSING'
+                      AND lease_until IS NOT NULL AND lease_until > clock_timestamp()
+                    """,
+                    (prompt, completion, job_id, fencing_token),
+                )
             conn.commit()
 
 
@@ -487,7 +503,13 @@ async def _process_job(job, trace_id, allow_cache, commit_entitlement):
         simulate_upstream_timeout=bool(job.get("simulate_upstream_timeout")),
         allow_cache=allow_cache,
         reserve_provider_attempt=partial(_reserve_provider_attempt, job_id, fencing_token),
-        record_provider_usage=partial(_record_provider_usage, job_id, fencing_token),
+        record_provider_usage=partial(
+            _record_provider_usage,
+            job_id,
+            fencing_token,
+            tenant_id=tenant_id,
+            is_demo=bool(job.get("is_demo", True)),
+        ),
         preset=job["preset"],
     )
     ext_ms = (time.perf_counter() - t1) * 1000.0

@@ -2,7 +2,7 @@
 
 import argparse
 
-from payproof.ledger.db import close_pool, init_db, validate_migrated_constraints
+from payproof.ledger.db import close_pool, init_db, list_unvalidated_constraints, validate_migrated_constraints
 from payproof.ledger.seed import ensure_catalog_seeded
 
 
@@ -17,9 +17,14 @@ def main() -> None:
     try:
         pg_trgm_ok = init_db()
         sku_count = ensure_catalog_seeded()
-        remaining = validate_migrated_constraints(strict=True) if args.validate_constraints else []
+        remaining = (
+            validate_migrated_constraints(strict=True)
+            if args.validate_constraints
+            else list_unvalidated_constraints()
+        )
+        suffix = f" ({','.join(remaining)})" if remaining else ""
         print(
-            f"[payproof-migrate] ok pg_trgm={pg_trgm_ok} catalog_skus={sku_count} unvalidated={len(remaining)}",
+            f"[payproof-migrate] ok pg_trgm={pg_trgm_ok} catalog_skus={sku_count} unvalidated={len(remaining)}{suffix}",
             flush=True,
         )
     finally:

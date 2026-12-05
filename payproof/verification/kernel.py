@@ -1124,6 +1124,47 @@ _DOC_CODE_ONLY_RE = re.compile(r"^(?:[A-Z]{1,6}[-/][A-Z0-9][A-Z0-9/_-]{0,31}|\+?
 _TRAILING_COLUMN_NUM_RE = re.compile(r"(?:\t|\s{2,})([0-9][0-9,]*(?:\.\d{1,2})?)\s*$")
 
 
+_TABLE_HEADER_KEYWORDS = frozenset({
+    "item", "items", "sku", "desc", "description", "particulars", "product", "products",
+    "service", "services", "qty", "quantity", "uom", "unit", "units", "rate", "price",
+    "amount", "amt", "subtotal", "tax", "gst", "total", "hsn", "sac", "sr", "sl", "no", "#",
+})
+_TABULAR_CELL_SPLIT_RE = re.compile(r"\s*[|;\t]\s*|\s{2,}")
+_NUMERIC_CELL_RE = re.compile(
+    r"^(?:[₹$€£]|\b(?:INR|USD|EUR|GBP|Rs\.?)\b)?\s*-?([0-9][0-9,]*(?:\.\d{1,2})?)(?:\s*(?:[a-zA-Z_]{1,12}|%))?\s*$",
+    re.I,
+)
+_TABULAR_SAFE_META_KEY_RE = re.compile(
+    r"^(?:invoice\s*(?:no\.?|number|id|date)|inv\s*(?:no\.?|#)|date|due\s+date|payment\s+terms|terms|contact|phone|tel|mobile|mob|email|e-mail|beneficiary|account|acct|ifsc|iban|swift|bic|remit|po\b|purchase\s+order|gstin|pan|cin|grn|currency|delivery\s+note|challan|waybill)",
+    re.I,
+)
+_TABLE_EXIT_FOOTER_RE = re.compile(
+    r"^\s*(?:bank(?:\s+details|\s+name|\s+account)?|remittance(?:\s+details|\s+instructions)?|payment\s+(?:details|instructions|terms)|terms(?:\s+and\s+conditions)?|notes?|remarks?|bill\s*to|ship\s*to|sold\s*to|remit\s*to|authorized\s+signatory)\b",
+    re.I,
+)
+_SHORT_ALPHA_PROSE_WORDS = frozenset({
+    "IN", "OR", "TO", "OF", "ON", "AT", "BY", "AS", "NO", "PO", "ID", "RS", "NA",
+    "IT", "IS", "IF", "AN", "BE", "DO", "GO", "SO", "UP", "US", "WE", "OK",
+    "TAX", "QTY", "INR", "USD", "EUR", "GBP", "AED", "NET", "DUE", "PAY", "PER",
+    "FOR", "THE", "AND", "ALL", "ADD", "BOX", "PCS", "SET", "SKU", "GRN", "INV",
+    "PAN", "GST", "TDS", "VAT", "REF", "TEL", "MOB", "FAX", "YES", "TWO", "ONE",
+})
+
+
+def _is_table_header_row(row: str) -> bool:
+    s = row.strip()
+    if not s:
+        return False
+    if _TABLE_COL_HEADER_RE.fullmatch(s):
+        return True
+    if any(ch.isdigit() for ch in s):
+        return False
+    tokens = [t.lower() for t in re.split(r"[\s|,;/:\t]+", s) if t]
+    if len(tokens) < 2:
+        return False
+    return all(tok in _TABLE_HEADER_KEYWORDS for tok in tokens) and len(set(tokens) - {"no", "#", "sr", "sl"}) >= 2
+
+
 def _row_has_financial_cue(seg: str) -> bool:
     if (
         _ROW_CUR_TAG_RE.search(seg)
@@ -1233,10 +1274,52 @@ def _classify_freetext_segment(seg: str, *, in_buyer_block: bool = False) -> tup
     return "UNKNOWN", False
 
 
-def _classify_freetext_row(row: str, *, is_matched_item: bool, in_buyer_block: bool = False) -> tuple[str, bool]:
+def _classify_freetext_row(
+    row: str,
+    *,
+    is_matched_item: bool,
+    in_buyer_block: bool = False,
+    in_item_table: bool = False,
+) -> tuple[str, bool]:
     """Classify an entire free-text line into HEADER|METADATA|ITEM|SUMMARY|ADJUSTMENT|UNKNOWN."""
     if is_matched_item:
         return "ITEM", False
+    s = row.strip()
+    if not s:
+        return "METADATA", False
+    if _is_table_header_row(s):
+        return "HEADER", False
+
+    # Whole-row multi-column tabular check BEFORE cell splitting preserves description <-> numeric column correlation.
+    cols = [c.strip() for c in _TABULAR_CELL_SPLIT_RE.split(s) if c.strip()]
+    if len(cols) >= 2:
+        pos_numeric_cells = 0
+        has_suspicious_col = False
+        has_unrecognized_or_unexempt_col = False
+        for col in cols:
+            num_m = _NUMERIC_CELL_RE.fullmatch(col)
+            if num_m is not None:
+                try:
+                    if Decimal(num_m.group(1).replace(",", "")) > 0:
+                        pos_numeric_cells += 1
+                    continue
+                except InvalidOperation:
+                    pass
+            col_cls, col_susp = _classify_freetext_segment(col, in_buyer_block=in_buyer_block)
+            if col_susp:
+                has_suspicious_col = True
+                return col_cls, True
+            if col_cls not in ("HEADER", "SUMMARY"):
+                if col_cls == "METADATA" and _TABULAR_SAFE_META_KEY_RE.match(col):
+                    continue
+                has_unrecognized_or_unexempt_col = True
+        if has_suspicious_col or (
+            not in_buyer_block
+            and pos_numeric_cells >= 1
+            and (has_unrecognized_or_unexempt_col or pos_numeric_cells >= 2)
+        ):
+            return "ITEM", True
+
     last_class = "METADATA"
     for raw_seg in re.split(r"[|;]", row):
         seg = raw_seg.strip()
@@ -1246,6 +1329,16 @@ def _classify_freetext_row(row: str, *, is_matched_item: bool, in_buyer_block: b
         last_class = row_class
         if suspicious:
             return row_class, True
+
+    if (
+        in_item_table
+        and not in_buyer_block
+        and last_class == "UNKNOWN"
+        and not _HEADER_LABEL_RE.fullmatch(s)
+        and not _DOC_CODE_ONLY_RE.fullmatch(s)
+        and re.search(r"[A-Za-z]{2,}", s)
+    ):
+        return "UNKNOWN", True
     return last_class, False
 
 
@@ -1370,12 +1463,17 @@ def _ground_line_item_rows(
         return None
     in_buyer_block = False
     buyer_lines_skipped = 0
+    in_item_table = False
     for idx, (_, _, row) in enumerate(row_offsets):
         stripped = row.strip()
-        if idx in used_rows or not stripped:
+        if idx in used_rows:
+            if not in_buyer_block:
+                in_item_table = True
             if stripped:
                 in_buyer_block = False
                 buyer_lines_skipped = 0
+            continue
+        if not stripped:
             continue
         if _EXPLICIT_SUPPLIER_HEADER_RE.match(stripped) or (
             _SUPPLIER_CONTEXT_RE.search(stripped) and not _BUYER_CONTEXT_RE.search(stripped)
@@ -1393,9 +1491,24 @@ def _ground_line_item_rows(
             if buyer_lines_skipped >= 10:
                 in_buyer_block = False
 
-        _, suspicious = _classify_freetext_row(
-            row, is_matched_item=False, in_buyer_block=in_buyer_block
+        if _is_table_header_row(stripped) and not in_buyer_block:
+            in_item_table = True
+        elif (
+            in_buyer_block
+            or _DOC_SUMMARY_SEGMENT_RE.fullmatch(stripped)
+            or _PAYABLE_TOTAL_RE.fullmatch(stripped)
+            or _TABLE_EXIT_FOOTER_RE.match(stripped)
+        ):
+            in_item_table = False
+
+        row_class, suspicious = _classify_freetext_row(
+            row,
+            is_matched_item=False,
+            in_buyer_block=in_buyer_block,
+            in_item_table=in_item_table,
         )
+        if row_class == "SUMMARY":
+            in_item_table = False
         if suspicious:
             return None
     return matched_ranges
@@ -1483,7 +1596,8 @@ def _evaluate_in_tx(cur, job_id, tenant_id, fencing_token, scrub, extraction, co
         ("po_number", po_id),
         ("remittance_ifsc", ext_ifsc or ""),
     ):
-        if anchor and len(anchor) >= 4:
+        min_anchor_len = 1 if f_name == "po_number" else 4
+        if anchor and len(anchor) >= min_anchor_len:
             mapped = scrub.map_quote_to_raw_span(anchor)
             if mapped and (mapped[0], mapped[1]) not in seen_spans:
                 seen_spans.add((mapped[0], mapped[1]))
@@ -1590,9 +1704,29 @@ def _evaluate_in_tx(cur, job_id, tenant_id, fencing_token, scrub, extraction, co
     cur.execute("SELECT po_id FROM purchase_orders WHERE tenant_id = %s", (tenant_id,))
     for po_cand in cur.fetchall():
         enrolled_po = str(po_cand["po_id"] or "").strip()
-        if len(enrolled_po) >= 4 and re.search(
-            rf"(?<![\w/-]){re.escape(enrolled_po)}(?![\w/-])", po_scan_text, re.I
-        ):
+        if not enrolled_po:
+            continue
+        esc_po = re.escape(enrolled_po)
+        labeled_hit = bool(
+            re.search(
+                rf"\b(?:purchase\s+order|p\.?\s*o\.?)(?:\s+(?:ref(?:erence)?|no\.?|number|id))?\s*(?:[:#\-]|\s+)\s*{esc_po}(?![\w/-])",
+                po_scan_text,
+                re.I,
+            )
+        )
+        has_structured_shape = (
+            len(enrolled_po) >= 4
+            or any(c.isdigit() for c in enrolled_po)
+            or any(sep in enrolled_po for sep in "-/_")
+        )
+        if has_structured_shape:
+            standalone_hit = bool(re.search(rf"(?<![\w/-]){esc_po}(?![\w/-])", po_scan_text, re.I))
+        else:
+            standalone_hit = (
+                enrolled_po.upper() not in _SHORT_ALPHA_PROSE_WORDS
+                and bool(re.search(rf"(?<![\w/-]){esc_po}(?![\w/-])", po_scan_text))
+            )
+        if labeled_hit or standalone_hit:
             up = enrolled_po.upper()
             if up not in detected_pos:
                 detected_pos.append(up)

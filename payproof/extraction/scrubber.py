@@ -6,9 +6,9 @@ from dataclasses import dataclass, field
 
 
 _IFSC_RE = re.compile(r"\b([A-Z]{4}0[A-Z0-9]{6})\b", re.I)
-_IFSC_SEP_RE = re.compile(r"\b([A-Z]{4}[\s-]0(?:[\s-]?[A-Z0-9]){6})\b", re.I)
+_IFSC_SEP_RE = re.compile(r"\b([A-Z](?:[\s-]?[A-Z]){3}[\s-]?0(?:[\s-]?[A-Z0-9]){6})\b", re.I)
 _IBAN_RE = re.compile(r"\b([A-Z]{2}\d{2}[A-Z0-9]{10,26})\b", re.I)
-_IBAN_SEP_RE = re.compile(r"\b([A-Z]{2}\d{2}(?:[\s-][A-Z0-9]{2,4}){3,7}(?:[\s-][A-Z0-9]{1,4})?)\b", re.I)
+_IBAN_SEP_RE = re.compile(r"\b([A-Z]{2}\d{2}(?:[\s-]?[A-Z0-9]{2,4}){3,7}(?:[\s-]?[A-Z0-9]{1,4})?)\b", re.I)
 _ACCT_RE = re.compile(r"\b(\d{9,18})\b")
 _ACCT_SEP_RE = re.compile(r"\b(\d{2,6}(?:[\s-]\d{2,6}){1,5})\b")
 _NON_BANK_ID_PREFIX_RE = re.compile(
@@ -37,9 +37,26 @@ ISO_4217_CURRENCY_CODES = frozenset({
 })
 ENGLISH_HOMOGRAPH_CURRENCIES = frozenset({"ALL", "BAM", "BOB", "CUP", "GEL", "PEN", "SOS", "TOP", "TRY"})
 _BANK_LINE_CONTEXT_RE = re.compile(
-    r"\b(?:account|acct|bank|remit|remittance|beneficiary|ifsc|iban|wire|neft|rtgs|imps)\b",
+    r"\b(?:account|acct|bank|remit|remittance|beneficiary|ifsc|iban|wire|neft|rtgs|imps|branch|routing|swift|bic|payment\s+details|pay\s+to|transfer|credit\s+to)\b",
     re.I,
 )
+_IFSC_SPACE_PROSE_WORDS = frozenset({
+    "CASE", "ITEM", "UNIT", "LINE", "DATE", "CODE", "PAGE", "PART", "STEP", "LOTS",
+    "BAGS", "PACK", "TERM", "DAYS", "YEAR", "FORM", "NOTE", "BILL", "SHIP", "FROM",
+    "PAID", "ZERO", "TIME", "RATE", "AREA", "ZONE", "SITE", "PORT", "TYPE", "SIZE",
+})
+_LABELED_IFSC_FIELD_RE = re.compile(
+    r"\b(?:ifsc(?:\s+code)?|bank\s+ifsc)\s*[:#]\s*([^\n,;]{4,32})",
+    re.I,
+)
+_LABELED_ACCT_FIELD_RE = re.compile(
+    r"\b(?:remittance\s+account|beneficiary\s+account|bank\s+account|account\s+(?:no\.?|number|#)|iban(?:\s+no\.?)?)\s*[:#]\s*([^\n,;]{4,40})",
+    re.I,
+)
+_BANK_FIELD_PLACEHOLDERS = frozenset({
+    "NA", "N/A", "NONE", "NULL", "MISSING", "TBD", "PENDING", "ONFILE", "ON FILE",
+    "ASPERREGISTRY", "VERIFIED", "TRUSTED", "UNKNOWN",
+})
 _EMAIL_RE = re.compile(r"\b([A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,})\b")
 _PHONE_RE = re.compile(r"(?<!\d)(\+91[-\s]?\d{10}|\b[6-9]\d{9}\b)")
 _GSTIN_RE = re.compile(r"\b(\d{2}[A-Z]{5}\d{4}[A-Z][1-9A-Z]Z[0-9A-Z])\b", re.I)
@@ -54,7 +71,11 @@ _LABELED_PO_KEYWORD_RE = re.compile(
     r"((?=[A-Z0-9/_-]*\d)[A-Z0-9](?:[A-Z0-9/_-]{0,30}[A-Z0-9])?)\b",
     re.I,
 )
-_PO_STOP_WORDS = frozenset({"NA", "N/A", "NONE", "NULL", "MISSING", "TBD", "PENDING", "REF", "REFERENCE"})
+_PO_STOP_WORDS = frozenset({
+    "NA", "N/A", "NONE", "NULL", "MISSING", "TBD", "PENDING", "REF", "REFERENCE",
+    "NO", "NUMBER", "ID", "DATE", "REQUIRED", "ATTACHED", "VERIFIED", "OPEN",
+    "CLOSED", "TOTAL", "AMOUNT", "STATUS", "DETAILS",
+})
 
 
 def normalize_bank_ref(val: str | None) -> str:
@@ -74,10 +95,7 @@ def extract_po_references(text: str) -> list[str]:
             tok = m.group(1).strip().upper()
             if not tok or tok in _PO_STOP_WORDS:
                 continue
-            has_digit = any(c.isdigit() for c in tok)
-            if require_digit and not has_digit:
-                continue
-            if not has_digit and not any(sep in tok for sep in "-/_"):
+            if require_digit and not any(c.isdigit() for c in tok):
                 continue
             if tok not in found:
                 found.append(tok)
@@ -206,6 +224,10 @@ class ScrubResult:
         """Map a verbatim quote from tokenized_text back to exact [start, end] offsets in raw_text."""
         if not quote:
             return None
+        if self.edi_tokenized and quote in self.decoded_to_raw_spans:
+            for inner_start, inner_end, raw_inner in self.decoded_to_raw_spans[quote]:
+                if inner_start >= start_at:
+                    return (inner_start, inner_end, raw_inner)
         idx = self.raw_text.find(quote, start_at)
         if idx >= 0:
             return (idx, idx + len(quote), quote)
@@ -340,9 +362,16 @@ def _parse_edi_json_no_dups(raw_text: str) -> dict | None:
     return None
 
 
-def _iter_edi_json_string_values(raw_text: str) -> list[tuple[str | None, int, int, str]]:
-    """Scan RFC 8259 JSON text and yield (enclosing_key_or_none, inner_start, inner_end, raw_inner) for string values."""
-    out: list[tuple[str | None, int, int, str]] = []
+_SAFE_EDI_NUMERIC_KEYS = frozenset({
+    "unit_price_minor", "subtotal_minor", "tax_minor", "total_minor",
+    "qty", "billed_qty", "line_no", "tax_bps", "tolerance_bps",
+    "payable_total_minor", "amount_due_minor", "grand_total_minor", "net_payable_minor",
+})
+
+
+def _iter_edi_json_tokens(raw_text: str) -> list[tuple[str, str | None, int, int, str]]:
+    """Scan RFC 8259 JSON text and yield (kind='key'|'str'|'num', key_or_none, start, end, raw_slice)."""
+    out: list[tuple[str, str | None, int, int, str]] = []
     n = len(raw_text)
     i = 0
     stack: list[list[object]] = []  # [container_kind ('{' | '['), active_key, expecting_value]
@@ -416,15 +445,33 @@ def _iter_edi_json_string_values(raw_text: str) -> list[tuple[str | None, int, i
                     decoded_key = raw_inner
                 stack[-1][1] = str(decoded_key)
                 stack[-1][2] = False
+                out.append(("key", None, inner_start, inner_end, raw_inner))
             else:
                 key_name = stack[-1][1] if stack else None
-                out.append((str(key_name) if isinstance(key_name, str) else None, inner_start, inner_end, raw_inner))
+                out.append(("str", str(key_name) if isinstance(key_name, str) else None, inner_start, inner_end, raw_inner))
                 if stack and stack[-1][0] == "{":
                     stack[-1][1] = None
                     stack[-1][2] = False
             continue
+        if ch in "-0123456789":
+            num_start = i
+            i += 1
+            while i < n and raw_text[i] in "0123456789.eE+-":
+                i += 1
+            raw_num = raw_text[num_start:i]
+            key_name = stack[-1][1] if stack else None
+            out.append(("num", str(key_name) if isinstance(key_name, str) else None, num_start, i, raw_num))
+            if stack and stack[-1][0] == "{":
+                stack[-1][1] = None
+                stack[-1][2] = False
+            continue
         i += 1
     return out
+
+
+def _iter_edi_json_string_values(raw_text: str) -> list[tuple[str | None, int, int, str]]:
+    """Backwards-compatible view yielding string value tokens from RFC 8259 JSON."""
+    return [(k, s, e, r) for kind, k, s, e, r in _iter_edi_json_tokens(raw_text) if kind == "str"]
 
 
 def _collect_pii_and_directive_spans(
@@ -448,10 +495,17 @@ def _collect_pii_and_directive_spans(
             prefix, line_text = _line_bounds_and_prefix(text, s, e)
             has_bank_ctx = force_bank_context or bool(_BANK_LINE_CONTEXT_RE.search(line_text))
             if kind == "IFSC_SEP":
-                if not has_bank_ctx:
-                    continue
                 norm = normalize_bank_ref(val)
                 if not _IFSC_RE.fullmatch(norm):
+                    continue
+                is_prose_prefix = len(val) > 4 and val[4] == " " and val[:4].upper() in _IFSC_SPACE_PROSE_WORDS
+                digit_tail = sum(c.isdigit() for c in norm[5:])
+                if not has_bank_ctx and (
+                    _NON_BANK_ID_PREFIX_RE.search(prefix)
+                    or is_prose_prefix
+                    or digit_tail < 3
+                    or not re.match(r"^[A-Z]{4}[\s-]?0", val, re.I)
+                ):
                     continue
                 pii_candidates.append((s, e, "IFSC", val, norm))
                 continue
@@ -462,9 +516,7 @@ def _collect_pii_and_directive_spans(
                 if _NON_BANK_ID_PREFIX_RE.search(prefix) and not has_bank_ctx:
                     continue
                 digit_count = sum(c.isdigit() for c in norm)
-                if kind == "IBAN_SEP" and not (has_bank_ctx or digit_count >= 8):
-                    continue
-                if kind == "IBAN" and not (has_bank_ctx or digit_count >= 8):
+                if not (has_bank_ctx or digit_count >= 8):
                     continue
                 pii_candidates.append((s, e, "IBAN", val, norm))
                 continue
@@ -485,6 +537,27 @@ def _collect_pii_and_directive_spans(
                 continue
             canonical = val.upper() if kind in ("IFSC", "GSTIN") else val
             pii_candidates.append((s, e, kind, val, canonical))
+
+    # Structural labeled bank/IFSC fallback for unconventional delimiters (e.g. IFSC: ICIC0/009182 or ICIC0.009182)
+    for kind, pat in (("IFSC", _LABELED_IFSC_FIELD_RE), ("ACCT", _LABELED_ACCT_FIELD_RE)):
+        for m in pat.finditer(text):
+            raw_field = m.group(1).strip()
+            s, e = m.start(1), m.end(1)
+            raw_clean = re.split(r"\s*\(|\s+(?:ifsc|account|acct|bank|branch|beneficiary|remit)\b", raw_field, maxsplit=1, flags=re.I)[0].strip()
+            if not raw_clean or raw_clean.startswith("["):
+                continue
+            e = s + len(raw_clean)
+            if any(not (e <= cs or s >= ce) for cs, ce, *_ in pii_candidates):
+                continue
+            norm = re.sub(r"[\s\-/.]+", "", raw_clean).upper()
+            if not norm or norm in _BANK_FIELD_PLACEHOLDERS or len(norm) < 4:
+                continue
+            if kind == "IFSC":
+                if any(c.isdigit() for c in norm):
+                    pii_candidates.append((s, e, "IFSC", raw_clean, norm))
+            else:
+                if sum(c.isdigit() for c in norm) >= 6:
+                    pii_candidates.append((s, e, "ACCT", raw_clean, norm))
 
     directive_candidates: list[tuple[int, int, str, str, str]] = []
     for pat in _DIRECTIVE_PATTERNS:
@@ -572,23 +645,37 @@ def scrub_pii(raw_text: str) -> ScrubResult:
 
     if edi_obj is not None:
         edi_tokenized = True
-        for key_name, inner_start, inner_end, raw_inner in _iter_edi_json_string_values(raw_text):
-            decoded_str, char_spans = _decode_json_string_with_offsets(raw_inner, inner_start)
-            decoded_to_raw_spans.setdefault(decoded_str, []).append((inner_start, inner_end, raw_inner))
-            po_scan_chunks.append(decoded_str)
+        quoted_scalar_spans: set[tuple[int, int]] = set()
+        for tok_kind, key_name, inner_start, inner_end, raw_slice in _iter_edi_json_tokens(raw_text):
+            if tok_kind == "num":
+                kn = (key_name or "").strip().lower()
+                if kn in _SAFE_EDI_NUMERIC_KEYS or not raw_slice.isdigit():
+                    continue
+                has_key_ctx = bool(re.search(r"(?:account|acct|bank|remit|beneficiary|ifsc|iban|phone|mobile|mob|tel|contact)", kn, re.I))
+                if (9 <= len(raw_slice) <= 18) or (has_key_ctx and len(raw_slice) >= 6):
+                    p_kind = "PHONE" if (len(raw_slice) == 10 and re.search(r"(?:phone|mobile|mob|tel|contact)", kn, re.I) and raw_slice[0] in "6789") else "ACCT"
+                    pii_candidates.append((inner_start, inner_end, p_kind, raw_slice, raw_slice))
+                    quoted_scalar_spans.add((inner_start, inner_end))
+                continue
+
+            decoded_str, char_spans = _decode_json_string_with_offsets(raw_slice, inner_start)
+            if tok_kind == "str":
+                decoded_to_raw_spans.setdefault(decoded_str, []).append((inner_start, inner_end, raw_slice))
+                po_scan_chunks.append(decoded_str)
             stripped = decoded_str.strip()
-            if key_name == "remittance_account" and stripped:
-                pii_candidates.append((inner_start, inner_end, "ACCT", raw_inner, normalize_bank_ref(stripped)))
+            if tok_kind == "str" and key_name == "remittance_account" and stripped:
+                pii_candidates.append((inner_start, inner_end, "ACCT", raw_slice, normalize_bank_ref(stripped)))
                 continue
-            if key_name == "remittance_ifsc" and stripped:
-                pii_candidates.append((inner_start, inner_end, "IFSC", raw_inner, normalize_bank_ref(stripped)))
+            if tok_kind == "str" and key_name == "remittance_ifsc" and stripped:
+                pii_candidates.append((inner_start, inner_end, "IFSC", raw_slice, normalize_bank_ref(stripped)))
                 continue
-            if key_name in ("vendor_gstin", "gstin", "buyer_gstin") and _GSTIN_RE.search(stripped):
-                pii_candidates.append((inner_start, inner_end, "GSTIN", raw_inner, stripped.upper()))
+            if tok_kind == "str" and key_name in ("vendor_gstin", "gstin", "buyer_gstin") and _GSTIN_RE.search(stripped):
+                pii_candidates.append((inner_start, inner_end, "GSTIN", raw_slice, stripped.upper()))
                 continue
             if not char_spans:
                 continue
-            sub_pii, sub_dir = _collect_pii_and_directive_spans(decoded_str)
+            key_has_bank_ctx = bool(key_name and _BANK_LINE_CONTEXT_RE.search(key_name))
+            sub_pii, sub_dir = _collect_pii_and_directive_spans(decoded_str, force_bank_context=key_has_bank_ctx)
             for ds, de, kind, _, canonical in sub_pii:
                 if ds < de <= len(char_spans):
                     rs = char_spans[ds][0]
@@ -600,6 +687,7 @@ def scrub_pii(raw_text: str) -> ScrubResult:
                     re_ = char_spans[de - 1][1]
                     directive_candidates.append((rs, re_, kind, raw_text[rs:re_], raw_text[rs:re_]))
     else:
+        quoted_scalar_spans = set()
         pii_candidates, directive_candidates = _collect_pii_and_directive_spans(raw_text)
 
     # Prefer financial identifiers (GSTIN/IFSC/IBAN/ACCT) over PHONE on identical spans when _ACCT_RE accepted the token.
@@ -659,7 +747,8 @@ def scrub_pii(raw_text: str) -> ScrubResult:
         else:
             tok = val_to_token[key]
 
-        parts.append(tok)
+        replacement = f'"{tok}"' if (start, end) in quoted_scalar_spans else tok
+        parts.append(replacement)
         mappings.append(TokenMapping(token=tok, kind=kind, raw_value=raw_lit, start=start, end=end))
         cursor = end
 

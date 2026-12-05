@@ -605,3 +605,88 @@ def test_provider_token_usage_events_immutable_and_expired_lease_skips_job_mutat
             conn.execute("DELETE FROM provider_token_usage_events WHERE job_id = %s", (jid,))
             conn.execute("DELETE FROM sandbox_tenants WHERE tenant_id = %s", (tid,))
             conn.commit()
+
+
+def test_r15_post_lock_lease_expiry_and_deleted_sandbox_late_usage():
+    import threading
+    import psycopg
+    from psycopg.rows import dict_row
+    from payproof.ledger.db import get_dsn
+
+    # R15-P2-01: Two-connection lock wait where lease_until expires wall-clock while waiting before ROLLBACK
+    tid = f"post-lock-{uuid.uuid4().hex[:6]}"
+    jid = main._enqueue_job(
+        tenant_id=tid, raw_text=STRUCTURED_EDI_JSON, preset="structured_fastpath",
+        mode="operated", simulate_upstream_timeout=False,
+    )
+    try:
+        claimed = worker.claim_next_job("post-lock-worker", lease_seconds=1, target_job_id=jid)
+        assert claimed and int(claimed["fencing_token"]) == 1
+        lock_ready = threading.Event()
+        writer_done = threading.Event()
+        results = []
+
+        def span_writer():
+            lock_ready.wait(timeout=5)
+            time.sleep(0.05)
+            res = otlp.record_local_span(
+                trace_id=claimed["trace_id"],
+                job_id=jid,
+                tenant_id=tid,
+                stage_name="post_lock_expiry_stage",
+                status="ok",
+                duration_ms=1.0,
+                fencing_token=1,
+            )
+            results.append(res)
+            writer_done.set()
+
+        t = threading.Thread(target=span_writer, daemon=True)
+        t.start()
+        with psycopg.connect(get_dsn(), autocommit=False, row_factory=dict_row) as holder:
+            holder.execute("SELECT 1 FROM verification_jobs WHERE job_id = %s FOR UPDATE", (jid,))
+            lock_ready.set()
+            time.sleep(1.35)
+            holder.rollback()
+        assert writer_done.wait(timeout=5)
+        t.join(timeout=5)
+        assert results == [None]
+        with db_conn() as conn:
+            assert conn.execute(
+                "SELECT COUNT(*) AS c FROM ops_trace_spans WHERE job_id = %s AND stage_name = 'post_lock_expiry_stage'",
+                (jid,),
+            ).fetchone()["c"] == 0
+    finally:
+        with db_conn() as conn:
+            conn.execute("DELETE FROM sandbox_tenants WHERE tenant_id = %s", (tid,))
+            conn.commit()
+
+    # R15-P2-05: Late provider token accounting still persists into provider_token_usage_events after demo cleanup
+    tid2 = f"late-usage-{uuid.uuid4().hex[:6]}"
+    jid2 = main._enqueue_job(
+        tenant_id=tid2, raw_text=STRUCTURED_EDI_JSON, preset="structured_fastpath",
+        mode="operated", simulate_upstream_timeout=False,
+    )
+    try:
+        claimed2 = worker.claim_next_job("late-usage-worker", target_job_id=jid2)
+        with db_conn() as conn:
+            conn.execute("DELETE FROM sandbox_tenants WHERE tenant_id = %s", (tid2,))
+            conn.commit()
+        worker._record_provider_usage(jid2, int(claimed2["fencing_token"]), 77, 19, tenant_id=tid2, is_demo=True)
+        with db_conn() as conn:
+            row = conn.execute(
+                "SELECT tenant_id, is_demo, fencing_token, prompt_tokens, completion_tokens FROM provider_token_usage_events WHERE job_id = %s",
+                (jid2,),
+            ).fetchone()
+            assert row == {
+                "tenant_id": tid2,
+                "is_demo": True,
+                "fencing_token": int(claimed2["fencing_token"]),
+                "prompt_tokens": 77,
+                "completion_tokens": 19,
+            }
+    finally:
+        with db_conn() as conn:
+            conn.execute("DELETE FROM provider_token_usage_events WHERE job_id = %s", (jid2,))
+            conn.execute("DELETE FROM sandbox_tenants WHERE tenant_id = %s", (tid2,))
+            conn.commit()

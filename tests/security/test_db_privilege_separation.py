@@ -296,3 +296,29 @@ def test_init_db_fails_loudly_under_unprivileged_role(monkeypatch):
     monkeypatch.setattr(db_mod, "db_conn", worker_conn)
     with pytest.raises(InsufficientPrivilege):
         db_mod.init_db()
+
+
+def test_assert_runtime_privileges_catches_unexpected_drift():
+    from payproof.ledger.db import _assert_runtime_privileges
+
+    init_db()
+    with db_conn() as conn:
+        with conn.cursor() as cur:
+            cur.execute("SELECT current_schema() AS sch")
+            sch = str(cur.fetchone()["sch"])
+            _assert_runtime_privileges(cur, sch)
+
+            cur.execute(f"GRANT SELECT ON {sch}.vendors TO payproof_api")
+            with pytest.raises(RuntimeError, match="payproof_api unexpectedly holds SELECT"):
+                _assert_runtime_privileges(cur, sch)
+            conn.rollback()
+
+            cur.execute(f"GRANT UPDATE (unit_price_minor) ON {sch}.po_lines TO payproof_worker")
+            with pytest.raises(RuntimeError, match="unit_price_minor"):
+                _assert_runtime_privileges(cur, sch)
+            conn.rollback()
+
+            cur.execute(f"GRANT CREATE ON SCHEMA {sch} TO payproof_worker")
+            with pytest.raises(RuntimeError, match="CREATE"):
+                _assert_runtime_privileges(cur, sch)
+            conn.rollback()

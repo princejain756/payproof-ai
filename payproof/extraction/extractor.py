@@ -371,7 +371,12 @@ async def extract_invoice(
     use_top5 = mode in ("operated", "retrieval_only")
 
     early_edi = _edi_payload(scrub.raw_text)
-    if early_edi is not None and (early_edi.get("_malformed_edi") or _parse_edi_fields(early_edi) is None):
+    parsed_early = (
+        None
+        if (early_edi is None or early_edi.get("_malformed_edi"))
+        else _parse_edi_fields(early_edi)
+    )
+    if early_edi is not None and parsed_early is None:
         return ExtractionOutput(
             parsed_format="malformed_edi_json",
             data=None,
@@ -382,6 +387,21 @@ async def extract_invoice(
             billed_usd=0.0,
             estimated_tariff_usd=0.0,
             provider_request_id=None,
+            cache_hit=False,
+        )
+    if parsed_early is not None and (
+        parsed_early.get("edi_unresolved_adjustment") or parsed_early.get("edi_payable_conflict")
+    ):
+        return ExtractionOutput(
+            parsed_format="structured_edi_json",
+            data=parsed_early,
+            candidate_sku_count=0,
+            retrieval_engine="deterministic_edi_parser",
+            prompt_tokens=0,
+            completion_tokens=0,
+            billed_usd=0.0,
+            estimated_tariff_usd=0.0,
+            provider_request_id="deterministic-edi-policy-gate",
             cache_hit=False,
         )
 

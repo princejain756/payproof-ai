@@ -5,7 +5,7 @@ from contextlib import contextmanager
 import psycopg
 import pytest
 from psycopg import sql
-from psycopg.errors import CheckViolation, UniqueViolation
+from psycopg.errors import CheckViolation, ForeignKeyViolation, UniqueViolation
 from psycopg.rows import dict_row
 
 from payproof.ledger import db
@@ -126,11 +126,13 @@ def test_init_db_migrates_existing_ledger_in_place(monkeypatch):
             assert unval == ["chk_positive_auth_amount"]
             with monkeypatch.context() as patch:
                 patch.setattr(db, "db_conn", legacy_connection)
+                assert db.list_unvalidated_constraints() == ["payment_authorizations.chk_positive_auth_amount"]
                 with pytest.raises(CheckViolation):
                     db.validate_migrated_constraints(strict=True)
                 conn.execute("DELETE FROM payment_authorizations WHERE authorized_amount_minor <= 0")
                 conn.commit()
                 assert db.validate_migrated_constraints(strict=True) == []
+                assert db.list_unvalidated_constraints() == []
             assert conn.execute(
                 "SELECT c.conname FROM pg_constraint c JOIN pg_namespace n ON n.oid = c.connamespace WHERE n.nspname = %s AND NOT c.convalidated",
                 (schema,),
@@ -138,3 +140,82 @@ def test_init_db_migrates_existing_ledger_in_place(monkeypatch):
     finally:
         with db.db_conn() as conn:
             conn.execute(sql.SQL("DROP SCHEMA {} CASCADE").format(sql.Identifier(schema)))
+
+
+def test_r15_concurrent_reference_vendor_write_skew_prevented():
+    import threading
+    import time
+
+    from payproof.ledger.seed import enroll_production_reference_data, provision_production_tenant
+
+    db.init_db()
+    tid = f"org-skew-{uuid.uuid4().hex[:6]}"
+    provision_production_tenant(tid)
+    try:
+        enroll_production_reference_data(
+            tid,
+            vendors=[
+                {
+                    "vendor_id": "VND-A",
+                    "legal_name": "Alpha Supplies",
+                    "gstin": "27AAAAA0000A1Z5",
+                    "verified_bank_account": "111122223333",
+                    "verified_ifsc": "HDFC0000001",
+                    "verified_bank_label": "Alpha",
+                },
+                {
+                    "vendor_id": "VND-B",
+                    "legal_name": "Beta Supplies",
+                    "gstin": "29BBBBB0000B1Z5",
+                    "verified_bank_account": "444455556666",
+                    "verified_ifsc": "ICIC0000002",
+                    "verified_bank_label": "Beta",
+                },
+            ],
+            catalog_skus=[
+                {
+                    "sku_id": "SKU-A",
+                    "vendor_id": "VND-A",
+                    "name": "Alpha Part",
+                    "base_unit": "unit",
+                    "pack_conversions": {"unit": 1},
+                    "contract_unit_price_minor": 1000,
+                }
+            ],
+            purchase_orders=[{"po_id": "PO-SKEW-1", "vendor_id": "VND-A", "currency": "INR"}],
+            po_lines=[],
+            goods_receipts=[],
+            grn_lines=[],
+        )
+
+        tx1_locked = threading.Event()
+        tx2_exc: list[BaseException] = []
+
+        def insert_line():
+            tx1_locked.wait(timeout=5)
+            time.sleep(0.05)
+            with psycopg.connect(db.get_dsn(), autocommit=False, row_factory=dict_row) as c2:
+                try:
+                    c2.execute(
+                        "INSERT INTO po_lines (tenant_id, po_id, line_no, sku_id, ordered_base_units, unit_price_minor) VALUES (%s, 'PO-SKEW-1', 1, 'SKU-A', 10, 1000)",
+                        (tid,),
+                    )
+                    c2.commit()
+                except BaseException as exc:
+                    c2.rollback()
+                    tx2_exc.append(exc)
+
+        t = threading.Thread(target=insert_line, daemon=True)
+        t.start()
+        with psycopg.connect(db.get_dsn(), autocommit=False, row_factory=dict_row) as c1:
+            c1.execute("UPDATE purchase_orders SET vendor_id = 'VND-B' WHERE tenant_id = %s AND po_id = 'PO-SKEW-1'", (tid,))
+            tx1_locked.set()
+            time.sleep(0.2)
+            c1.commit()
+        t.join(timeout=5)
+        assert len(tx2_exc) == 1 and isinstance(tx2_exc[0], ForeignKeyViolation)
+    finally:
+        with db.db_conn() as conn:
+            conn.execute("DELETE FROM payment_authorizations WHERE tenant_id = %s", (tid,))
+            conn.execute("DELETE FROM sandbox_tenants WHERE tenant_id = %s", (tid,))
+            conn.commit()

@@ -127,6 +127,9 @@ def init_db() -> bool:
                     IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'fk_po_vendor' AND conrelid = 'purchase_orders'::regclass) THEN
                         ALTER TABLE purchase_orders ADD CONSTRAINT fk_po_vendor FOREIGN KEY (tenant_id, vendor_id) REFERENCES vendors(tenant_id, vendor_id) ON DELETE CASCADE NOT VALID;
                     END IF;
+                    IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'chk_po_id_format' AND conrelid = 'purchase_orders'::regclass) THEN
+                        ALTER TABLE purchase_orders ADD CONSTRAINT chk_po_id_format CHECK (po_id ~ '^[A-Za-z0-9][A-Za-z0-9/_-]{0,63}$') NOT VALID;
+                    END IF;
                     IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'chk_po_currency' AND conrelid = 'purchase_orders'::regclass) THEN
                         ALTER TABLE purchase_orders ADD CONSTRAINT chk_po_currency CHECK (currency ~ '^[A-Z]{3}$') NOT VALID;
                     END IF;
@@ -634,6 +637,10 @@ def init_db() -> bool:
                         FROM {sch}.sandbox_tenants
                         WHERE tenant_id = NEW.tenant_id;
 
+                        IF v_is_demo IS FALSE THEN
+                            PERFORM pg_advisory_xact_lock(hashtext('payproof_ref_vendor:' || NEW.tenant_id));
+                        END IF;
+
                         SELECT vendor_id INTO v_sku_vendor
                         FROM {sch}.tenant_catalog_skus
                         WHERE tenant_id = NEW.tenant_id AND sku_id = NEW.sku_id;
@@ -678,6 +685,8 @@ def init_db() -> bool:
                             RETURN NEW;
                         END IF;
 
+                        PERFORM pg_advisory_xact_lock(hashtext('payproof_ref_vendor:' || NEW.tenant_id));
+
                         IF TG_TABLE_NAME = 'purchase_orders' THEN
                             IF EXISTS (
                                 SELECT 1
@@ -686,6 +695,14 @@ def init_db() -> bool:
                                   ON tcs.tenant_id = pl.tenant_id AND tcs.sku_id = pl.sku_id
                                 WHERE pl.tenant_id = NEW.tenant_id
                                   AND pl.po_id = NEW.po_id
+                                  AND tcs.vendor_id <> NEW.vendor_id
+                            ) OR EXISTS (
+                                SELECT 1
+                                FROM {sch}.grn_lines gl
+                                JOIN {sch}.tenant_catalog_skus tcs
+                                  ON tcs.tenant_id = gl.tenant_id AND tcs.sku_id = gl.sku_id
+                                WHERE gl.tenant_id = NEW.tenant_id
+                                  AND gl.po_id = NEW.po_id
                                   AND tcs.vendor_id <> NEW.vendor_id
                             ) THEN
                                 RAISE EXCEPTION 'PO % vendor % conflicts with enrolled line SKU vendor',
@@ -700,6 +717,14 @@ def init_db() -> bool:
                                   ON po.tenant_id = pl.tenant_id AND po.po_id = pl.po_id
                                 WHERE pl.tenant_id = NEW.tenant_id
                                   AND pl.sku_id = NEW.sku_id
+                                  AND po.vendor_id <> NEW.vendor_id
+                            ) OR EXISTS (
+                                SELECT 1
+                                FROM {sch}.grn_lines gl
+                                JOIN {sch}.purchase_orders po
+                                  ON po.tenant_id = gl.tenant_id AND po.po_id = gl.po_id
+                                WHERE gl.tenant_id = NEW.tenant_id
+                                  AND gl.sku_id = NEW.sku_id
                                   AND po.vendor_id <> NEW.vendor_id
                             ) THEN
                                 RAISE EXCEPTION 'SKU % vendor % conflicts with enrolled PO vendor',
@@ -740,6 +765,7 @@ def init_db() -> bool:
                     REVOKE ALL ON ALL SEQUENCES IN SCHEMA {sch} FROM payproof_api;
                     REVOKE CREATE ON SCHEMA {sch} FROM payproof_api;
                     REVOKE CREATE ON SCHEMA public FROM payproof_api;
+                    REVOKE ALL ON ALL FUNCTIONS IN SCHEMA {sch} FROM payproof_api;
                     REVOKE EXECUTE ON FUNCTION {sch}.enqueue_sandbox_verification(
                         TEXT, UUID, TEXT, TEXT, TEXT, BOOLEAN, BOOLEAN, TEXT, TEXT, TEXT, TEXT, UUID, DOUBLE PRECISION, BIGINT, BIGINT
                     ) FROM PUBLIC;
@@ -843,11 +869,32 @@ def validate_migrated_constraints(*, strict: bool = True) -> list[str]:
             return remaining
 
 
+def list_unvalidated_constraints() -> list[str]:
+    """Return any constraints currently marked NOT VALID in the active schema."""
+    with db_conn() as conn:
+        with conn.cursor() as cur:
+            cur.execute("SELECT current_schema() AS sch")
+            schema_name = str(cur.fetchone()["sch"])
+            cur.execute(
+                """
+                SELECT c.conname, cls.relname AS table_name
+                FROM pg_constraint c
+                JOIN pg_class cls ON cls.oid = c.conrelid
+                JOIN pg_namespace n ON n.oid = c.connamespace
+                WHERE n.nspname = %s
+                  AND NOT c.convalidated
+                ORDER BY cls.relname, c.conname
+                """,
+                (schema_name,),
+            )
+            return [f"{row['table_name']}.{row['conname']}" for row in cur.fetchall()]
+
+
 def _assert_runtime_privileges(cur, schema_name: str) -> None:
-    """Assert mandatory least-privilege role flags, table grants, and RPC execute privileges."""
+    """Assert mandatory least-privilege role flags, memberships, schema, full-table, column, and RPC privileges."""
     cur.execute(
         """
-        SELECT rolname, rolcanlogin, rolsuper, rolcreaterole, rolcreatedb, rolbypassrls
+        SELECT rolname, rolcanlogin, rolsuper, rolcreaterole, rolcreatedb, rolbypassrls, rolreplication
         FROM pg_roles
         WHERE rolname IN ('payproof_api', 'payproof_worker')
         ORDER BY rolname
@@ -863,54 +910,128 @@ def _assert_runtime_privileges(cur, schema_name: str) -> None:
             or role["rolcreaterole"]
             or role["rolcreatedb"]
             or role["rolbypassrls"]
+            or role["rolreplication"]
         ):
             raise RuntimeError(f"Mandatory runtime role {name} failed least-privilege verification")
 
-    api_forbidden_tables = (
-        "payment_authorizations",
-        "verification_jobs",
-        "vendors",
-        "po_lines",
-        "provider_usage_ledger",
-        "provider_token_usage_events",
+    cur.execute(
+        """
+        SELECT r.rolname AS member, g.rolname AS granted
+        FROM pg_auth_members m
+        JOIN pg_roles r ON r.oid = m.member
+        JOIN pg_roles g ON g.oid = m.roleid
+        WHERE r.rolname IN ('payproof_api', 'payproof_worker')
+        """
     )
-    for tbl in api_forbidden_tables:
+    memberships = cur.fetchall()
+    if memberships:
+        raise RuntimeError(f"Unexpected role memberships detected for runtime roles: {memberships}")
+
+    for role_name in ("payproof_api", "payproof_worker"):
+        cur.execute("SELECT has_schema_privilege(%s, %s, 'USAGE') AS ok", (role_name, schema_name))
+        if not cur.fetchone()["ok"]:
+            raise RuntimeError(f"{role_name} missing USAGE on schema {schema_name}")
+        for protected_sch in (schema_name, "public"):
+            cur.execute("SELECT has_schema_privilege(%s, %s, 'CREATE') AS ok", (role_name, protected_sch))
+            if cur.fetchone()["ok"]:
+                raise RuntimeError(f"{role_name} unexpectedly holds CREATE on schema {protected_sch}")
+
+    cur.execute(
+        """
+        SELECT tablename
+        FROM pg_tables
+        WHERE schemaname = %s
+        ORDER BY tablename
+        """,
+        (schema_name,),
+    )
+    all_tables = [str(r["tablename"]) for r in cur.fetchall()]
+    if not all_tables:
+        raise RuntimeError(f"No tables found in schema {schema_name} during privilege verification")
+
+    expected_worker_privs: dict[str, set[str]] = {
+        "catalog_skus": {"SELECT"},
+        "tenant_catalog_skus": {"SELECT"},
+        "sandbox_tenants": {"SELECT", "INSERT", "UPDATE", "DELETE"},
+        "vendors": {"SELECT", "INSERT"},
+        "purchase_orders": {"SELECT", "INSERT"},
+        "goods_receipts": {"SELECT", "INSERT"},
+        "grn_lines": {"SELECT", "INSERT"},
+        "po_lines": {"SELECT", "INSERT"},
+        "verification_jobs": {"SELECT", "INSERT", "UPDATE"},
+        "ops_trace_spans": {"SELECT", "INSERT", "UPDATE"},
+        "worker_heartbeats": {"SELECT", "INSERT", "UPDATE"},
+        "payment_authorizations": {"SELECT", "INSERT"},
+        "provider_usage_ledger": {"SELECT", "INSERT"},
+        "provider_token_usage_events": {"SELECT", "INSERT"},
+    }
+    all_privs = ("SELECT", "INSERT", "UPDATE", "DELETE", "TRUNCATE", "REFERENCES", "TRIGGER")
+    for tbl in all_tables:
         qname = f"{schema_name}.{tbl}"
-        for priv in ("SELECT", "INSERT", "UPDATE", "DELETE"):
+        for priv in all_privs:
             cur.execute("SELECT has_table_privilege('payproof_api', %s, %s) AS ok", (qname, priv))
             if cur.fetchone()["ok"]:
                 raise RuntimeError(f"payproof_api unexpectedly holds {priv} on {qname}")
-
-    for fn_sig in (
-        f"{schema_name}.enqueue_sandbox_verification(text,uuid,text,text,text,boolean,boolean,text,text,text,text,uuid,double precision,bigint,bigint)",
-        f"{schema_name}.get_sandbox_job_bundle(text,uuid)",
-        f"{schema_name}.get_api_health_and_metrics()",
-    ):
-        cur.execute("SELECT has_function_privilege('payproof_api', %s, 'EXECUTE') AS ok", (fn_sig,))
-        if not cur.fetchone()["ok"]:
-            raise RuntimeError(f"payproof_api missing EXECUTE on {fn_sig}")
-
-    checks = (
-        ("payment_authorizations", "INSERT", True),
-        ("payment_authorizations", "UPDATE", False),
-        ("payment_authorizations", "DELETE", False),
-        ("provider_usage_ledger", "INSERT", True),
-        ("provider_usage_ledger", "DELETE", False),
-        ("provider_token_usage_events", "INSERT", True),
-        ("provider_token_usage_events", "UPDATE", False),
-        ("provider_token_usage_events", "DELETE", False),
-    )
-    for tbl, priv, expected in checks:
-        qname = f"{schema_name}.{tbl}"
-        cur.execute("SELECT has_table_privilege('payproof_worker', %s, %s) AS ok", (qname, priv))
-        if bool(cur.fetchone()["ok"]) is not expected:
-            raise RuntimeError(f"payproof_worker privilege mismatch for {priv} on {qname}")
+        allowed = expected_worker_privs.get(tbl, set())
+        for priv in all_privs:
+            cur.execute("SELECT has_table_privilege('payproof_worker', %s, %s) AS ok", (qname, priv))
+            has_priv = bool(cur.fetchone()["ok"])
+            if has_priv is not (priv in allowed):
+                raise RuntimeError(f"payproof_worker privilege mismatch for {priv} on {qname}: {has_priv}")
 
     cur.execute(
-        "SELECT has_column_privilege('payproof_worker', %s, 'unit_price_minor', 'UPDATE') AS price_upd, "
-        "has_column_privilege('payproof_worker', %s, 'paid_base_units', 'UPDATE') AS paid_upd",
-        (f"{schema_name}.po_lines", f"{schema_name}.po_lines"),
+        """
+        SELECT column_name
+        FROM information_schema.columns
+        WHERE table_schema = %s AND table_name = 'po_lines'
+        ORDER BY ordinal_position
+        """,
+        (schema_name,),
     )
-    col_priv = cur.fetchone()
-    if col_priv["price_upd"] or not col_priv["paid_upd"]:
-        raise RuntimeError("payproof_worker po_lines column privilege verification failed")
+    po_cols = [str(r["column_name"]) for r in cur.fetchall()]
+    if not po_cols:
+        raise RuntimeError("po_lines columns missing during column privilege check")
+    po_qname = f"{schema_name}.po_lines"
+    for col_name in po_cols:
+        cur.execute(
+            "SELECT has_column_privilege('payproof_worker', %s, %s, 'UPDATE') AS ok",
+            (po_qname, col_name),
+        )
+        can_upd = bool(cur.fetchone()["ok"])
+        if can_upd is not (col_name == "paid_base_units"):
+            raise RuntimeError(f"payproof_worker po_lines.{col_name} UPDATE privilege mismatch: {can_upd}")
+
+    allowed_api_rpcs = {
+        "enqueue_sandbox_verification",
+        "get_sandbox_job_bundle",
+        "get_api_health_and_metrics",
+    }
+    cur.execute(
+        """
+        SELECT p.oid::regprocedure::text AS sig, p.proname
+        FROM pg_proc p
+        JOIN pg_namespace n ON n.oid = p.pronamespace
+        WHERE n.nspname = %s
+          AND p.prorettype <> 'trigger'::regtype
+          AND NOT EXISTS (
+              SELECT 1 FROM pg_depend d
+              WHERE d.objid = p.oid AND d.deptype = 'e'
+          )
+        ORDER BY p.proname
+        """,
+        (schema_name,),
+    )
+    funcs = cur.fetchall()
+    seen_rpcs: set[str] = set()
+    for fn in funcs:
+        sig = str(fn["sig"])
+        proname = str(fn["proname"])
+        cur.execute("SELECT has_function_privilege('payproof_api', %s, 'EXECUTE') AS ok", (sig,))
+        has_exec = bool(cur.fetchone()["ok"])
+        expected_exec = proname in allowed_api_rpcs
+        if has_exec is not expected_exec:
+            raise RuntimeError(f"payproof_api EXECUTE privilege mismatch on {sig}: {has_exec}")
+        if expected_exec:
+            seen_rpcs.add(proname)
+    if seen_rpcs != allowed_api_rpcs:
+        raise RuntimeError(f"Missing expected API RPCs: {allowed_api_rpcs - seen_rpcs}")
