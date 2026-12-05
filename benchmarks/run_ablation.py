@@ -618,10 +618,17 @@ def _fetch_target_metadata(client: httpx.Client, base_url: str) -> dict:
             return {
                 "commit_sha": data.get("commit_sha", "unknown"),
                 "policy_version": data.get("policy_version", "unknown"),
+                "llm_base_url": data.get("llm_base_url", "unknown"),
+                "llm_model": data.get("llm_model", "unknown"),
             }
     except Exception:
         pass
-    return {"commit_sha": "unknown", "policy_version": "unknown"}
+    return {
+        "commit_sha": "unknown",
+        "policy_version": "unknown",
+        "llm_base_url": "unknown",
+        "llm_model": "unknown",
+    }
 
 
 def run_benchmark(client, base_url, workload, *, interleaved=True, modes=MODES):
@@ -752,6 +759,7 @@ def main():
     parser.add_argument("--interleaved", action=argparse.BooleanOptionalAction, default=True)
     parser.add_argument("--reconcile-db", action="store_true")
     parser.add_argument("--database-url", default=os.getenv("DATABASE_URL", ""))
+    parser.add_argument("--billing-mode", default=BILLING_MODE)
     args = parser.parse_args()
 
     out_path = Path(args.out)
@@ -763,6 +771,9 @@ def main():
         meta = _fetch_target_metadata(client, target)
         arms = run_benchmark(client, target, workload, interleaved=args.interleaved)
 
+    for arm in arms:
+        arm["billing_mode"] = args.billing_mode
+
     db_reconciliation = None
     if args.reconcile_db:
         if not args.database_url:
@@ -771,11 +782,16 @@ def main():
         if not db_reconciliation["reconciled"]:
             raise SystemExit(f"DB reconciliation failed: {db_reconciliation['discrepancies']}")
 
+    provider_desc = (
+        f"OpenAI-compatible endpoint ({meta['llm_base_url']}, model {meta['llm_model']}, billing_mode={args.billing_mode})"
+    )
     report = {
         "generated_at": datetime.now(timezone.utc).isoformat(),
         "target_url": args.base_url,
         "commit_sha": meta["commit_sha"],
         "policy_version": meta["policy_version"],
+        "provider_base_url": meta["llm_base_url"],
+        "provider_model": meta["llm_model"],
         "n_per_arm": len(workload),
         "scored_cases_total": sum(arm["n"] for arm in arms),
         "submitted_jobs_total": sum(arm["submitted_jobs_total"] for arm in arms),
@@ -783,10 +799,10 @@ def main():
         "interleaved": args.interleaved,
         "arm_order_rotated": args.interleaved,
         "llm_submission_delay_seconds": LLM_DELAY_SECONDS,
-        "billing_mode": BILLING_MODE,
+        "billing_mode": args.billing_mode,
         "distinct_adversarial_vectors": arms[0]["distinct_adversarial_vectors"],
         "workload_mix": "6 cold unstructured text (2 clean, 4 distinct adversarial) + 9 structured EDI (5 valid, 4 adversarial) + 3 exact replays",
-        "tariff_reference": "OpenAI GPT-4o-mini list tariff ($0.15/1M input, $0.60/1M output); Groq free-tier provider",
+        "tariff_reference": f"OpenAI GPT-4o-mini list tariff ($0.15/1M input, $0.60/1M output); {provider_desc}",
         "db_reconciliation": db_reconciliation,
         "arms": arms,
     }
