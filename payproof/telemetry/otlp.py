@@ -13,16 +13,28 @@ from payproof.ledger.db import db_conn
 _SENSITIVE_DIGIT_RE = re.compile(r"\b\d{9,18}\b")
 _SENSITIVE_IFSC_RE = re.compile(r"\b[A-Z]{4}0[A-Z0-9]{6}\b")
 _SENSITIVE_EMAIL_RE = re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b")
+_SENSITIVE_GSTIN_RE = re.compile(r"\b\d{2}[A-Z]{5}\d{4}[A-Z][1-9A-Z]Z[0-9A-Z]\b", re.I)
+_SENSITIVE_IBAN_RE = re.compile(r"\b[A-Z]{2}\d{2}[A-Z0-9]{10,26}\b")
+_SENSITIVE_PHONE_RE = re.compile(r"(?<!\d)(?:\+91[-\s]?\d{10}|\b[6-9]\d{9}\b)")
+_SENSITIVE_KEY_RE = re.compile(
+    r"(?:raw_text|tokenized_text|account|bank|ifsc|iban|gstin|email|phone|secret|password|authorization)",
+    re.I,
+)
 
 
-def sanitize_value(val):
+def sanitize_value(val, *, key_name: str | None = None):
+    if key_name and _SENSITIVE_KEY_RE.search(key_name):
+        return "[REDACTED]"
     if isinstance(val, str):
         s = _SENSITIVE_DIGIT_RE.sub("[REDACTED_ACCT]", val)
         s = _SENSITIVE_IFSC_RE.sub("[REDACTED_IFSC]", s)
         s = _SENSITIVE_EMAIL_RE.sub("[REDACTED_EMAIL]", s)
+        s = _SENSITIVE_GSTIN_RE.sub("[REDACTED_GSTIN]", s)
+        s = _SENSITIVE_IBAN_RE.sub("[REDACTED_IBAN]", s)
+        s = _SENSITIVE_PHONE_RE.sub("[REDACTED_PHONE]", s)
         return s
     if isinstance(val, dict):
-        return {k: sanitize_value(v) for k, v in val.items()}
+        return {k: sanitize_value(v, key_name=str(k)) for k, v in val.items()}
     if isinstance(val, list):
         return [sanitize_value(v) for v in val]
     return val
@@ -115,21 +127,31 @@ async def export_otlp_trace(
     if not spans:
         return "local_only"
 
+    root_span_id = None
+    for sp in spans:
+        if sp.get("stage_name") == "request_validation_and_enqueue":
+            root_span_id = str(sp["span_id"]).replace("-", "")[:16].ljust(16, "0")
+            break
+
     otlp_spans = []
     for sp in spans:
-        otlp_spans.append({
+        span_hex = str(sp["span_id"]).replace("-", "")[:16].ljust(16, "0")
+        span_obj = {
             "traceId": trace_id.replace("-", "")[:32].ljust(32, "0"),
-            "spanId": str(sp["span_id"]).replace("-", "")[:16].ljust(16, "0"),
+            "spanId": span_hex,
             "name": f"payproof.{sp['stage_name']}",
             "kind": 1,
             "startTimeUnixNano": str(sp["start_time_ns"]),
             "endTimeUnixNano": str(sp["end_time_ns"]),
             "attributes": [
-                {"key": str(k), "value": {"stringValue": str(v)}}
+                {"key": str(k), "value": {"stringValue": str(sanitize_value(v, key_name=str(k)))}}
                 for k, v in (sp.get("attributes") or {}).items()
             ],
             "status": {"code": 1 if sp["status"] in ("ok", "passed") else 2},
-        })
+        }
+        if root_span_id and span_hex != root_span_id:
+            span_obj["parentSpanId"] = root_span_id
+        otlp_spans.append(span_obj)
 
     payload = {
         "resourceSpans": [
@@ -168,7 +190,12 @@ async def export_otlp_trace(
     with db_conn() as conn:
         with conn.cursor() as cur:
             cur.execute(
-                "UPDATE ops_trace_spans SET otlp_delivery_status = %s WHERE span_id = ANY(%s::uuid[])",
+                """
+                UPDATE ops_trace_spans
+                SET otlp_delivery_status = %s
+                WHERE span_id = ANY(%s::uuid[])
+                  AND otlp_delivery_status NOT IN ('http_200', 'http_201', 'http_202')
+                """,
                 (stored_status, [str(span["span_id"]) for span in spans]),
             )
             conn.commit()
@@ -210,19 +237,26 @@ async def drain_pending_otlp_traces(limit: int = 5, target_job_id: str | None = 
         keep_retrying = bool(row["keep_retrying"])
         with db_conn() as conn:
             with conn.cursor() as cur:
-                cur.execute(
-                    """
-                    SELECT * FROM ops_trace_spans
-                    WHERE job_id = %s
-                      AND otlp_delivery_status IN ('retry_pending', 'recorded_local', 'pending')
-                    ORDER BY start_time_ns ASC, created_at ASC
-                    """,
-                    (job_id,),
-                )
-                spans = list(cur.fetchall())
-        if spans:
-            await export_otlp_trace(
-                trace_id, job_id, spans, max_attempts=2, timeout_s=2.0, keep_retry_pending=keep_retrying
-            )
-            drained += 1
+                cur.execute("SELECT pg_try_advisory_lock(hashtext('otlp:' || %s)) AS ok", (job_id,))
+                lock_row = cur.fetchone()
+                if not (lock_row and lock_row["ok"]):
+                    continue
+                try:
+                    cur.execute(
+                        """
+                        SELECT * FROM ops_trace_spans
+                        WHERE job_id = %s
+                          AND otlp_delivery_status IN ('retry_pending', 'recorded_local', 'pending')
+                        ORDER BY start_time_ns ASC, created_at ASC
+                        """,
+                        (job_id,),
+                    )
+                    spans = list(cur.fetchall())
+                    if spans:
+                        await export_otlp_trace(
+                            trace_id, job_id, spans, max_attempts=2, timeout_s=2.0, keep_retry_pending=keep_retrying
+                        )
+                        drained += 1
+                finally:
+                    cur.execute("SELECT pg_advisory_unlock(hashtext('otlp:' || %s))", (job_id,))
     return drained

@@ -78,6 +78,8 @@ def init_db() -> bool:
                 ALTER TABLE ops_trace_spans
                     ADD COLUMN IF NOT EXISTS start_time_ns BIGINT,
                     ADD COLUMN IF NOT EXISTS end_time_ns BIGINT;
+                ALTER TABLE payment_authorizations
+                    ADD COLUMN IF NOT EXISTS beneficiary_registry_hash TEXT NOT NULL DEFAULT '';
                 DO $$ BEGIN
                     IF NOT EXISTS (
                         SELECT 1 FROM pg_constraint
@@ -252,6 +254,101 @@ def init_db() -> bool:
                         );
                     END;
                     $fn$;
+
+                    CREATE OR REPLACE FUNCTION {sch}.get_sandbox_job_bundle(
+                        p_tenant_id TEXT,
+                        p_job_id UUID
+                    ) RETURNS JSONB
+                    LANGUAGE plpgsql
+                    SECURITY DEFINER
+                    SET search_path = pg_catalog, {sch}
+                    AS $fn$
+                    DECLARE
+                        v_job RECORD;
+                        v_active BOOLEAN := FALSE;
+                        v_spans JSONB;
+                        v_auth JSONB;
+                    BEGIN
+                        SELECT * INTO v_job
+                        FROM verification_jobs
+                        WHERE job_id = p_job_id;
+
+                        IF NOT FOUND THEN
+                            RETURN jsonb_build_object('access', 'not_found');
+                        END IF;
+
+                        SELECT COALESCE(bool_or(expires_at > NOW()), FALSE)
+                        INTO v_active
+                        FROM sandbox_tenants
+                        WHERE tenant_id = v_job.tenant_id;
+
+                        IF NOT v_active THEN
+                            RETURN jsonb_build_object('access', 'not_found');
+                        END IF;
+
+                        IF p_tenant_id IS NULL OR v_job.tenant_id <> p_tenant_id THEN
+                            RETURN jsonb_build_object('access', 'forbidden');
+                        END IF;
+
+                        SELECT COALESCE(jsonb_agg(s ORDER BY s.created_at ASC), '[]'::jsonb)
+                        INTO v_spans
+                        FROM (
+                            SELECT span_id, trace_id, stage_name, status, duration_ms, start_time_ns, end_time_ns,
+                                   attributes, otlp_delivery_status, created_at
+                            FROM ops_trace_spans
+                            WHERE job_id = p_job_id
+                            ORDER BY created_at ASC
+                        ) s;
+
+                        SELECT to_jsonb(a)
+                        INTO v_auth
+                        FROM payment_authorizations a
+                        WHERE a.job_id = p_job_id;
+
+                        RETURN jsonb_build_object(
+                            'access', 'ok',
+                            'job', to_jsonb(v_job),
+                            'spans', v_spans,
+                            'authorization', v_auth
+                        );
+                    END;
+                    $fn$;
+
+                    CREATE OR REPLACE FUNCTION {sch}.get_api_health_and_metrics()
+                    RETURNS JSONB
+                    LANGUAGE sql
+                    SECURITY DEFINER
+                    SET search_path = pg_catalog, {sch}
+                    AS $fn$
+                    SELECT jsonb_build_object(
+                        'stalled_jobs', (
+                            SELECT COUNT(*) FROM verification_jobs
+                            WHERE status = 'QUEUED' AND preset <> 'crash_recovery_test'
+                              AND created_at < NOW() - INTERVAL '30 seconds'
+                        ),
+                        'expired_processing_jobs', (
+                            SELECT COUNT(*) FROM verification_jobs
+                            WHERE status = 'PROCESSING' AND preset <> 'crash_recovery_test'
+                              AND lease_until < NOW() - INTERVAL '30 seconds'
+                        ),
+                        'active_workers', (
+                            SELECT COUNT(*) FROM worker_heartbeats
+                            WHERE last_seen_at > NOW() - INTERVAL '20 seconds'
+                        ),
+                        'total_jobs', (SELECT COUNT(*) FROM verification_jobs),
+                        'authorized_jobs', (
+                            SELECT COUNT(*) FROM verification_jobs vj
+                            WHERE vj.status = 'AUTHORIZED'
+                              AND EXISTS (SELECT 1 FROM payment_authorizations pa WHERE pa.job_id = vj.job_id)
+                        ),
+                        'blocked_jobs', (SELECT COUNT(*) FROM verification_jobs WHERE status = 'BLOCKED'),
+                        'degraded_jobs', (SELECT COUNT(*) FROM verification_jobs WHERE status = 'HELD_UPSTREAM_DEGRADED'),
+                        'total_prompt_tokens', (SELECT COALESCE(SUM(prompt_tokens), 0) FROM verification_jobs),
+                        'total_completion_tokens', (SELECT COALESCE(SUM(completion_tokens), 0) FROM verification_jobs),
+                        'total_billed_usd', (SELECT COALESCE(SUM(billed_usd), 0) FROM verification_jobs),
+                        'total_tariff_usd', (SELECT COALESCE(SUM(estimated_tariff_usd), 0) FROM verification_jobs)
+                    );
+                    $fn$;
                     """).format(sch=sch_id)
                 )
                 cur.execute(
@@ -263,11 +360,14 @@ def init_db() -> bool:
                         REVOKE EXECUTE ON FUNCTION {sch}.enqueue_sandbox_verification(
                             TEXT, UUID, TEXT, TEXT, TEXT, BOOLEAN, BOOLEAN, TEXT, TEXT, TEXT, TEXT, UUID, DOUBLE PRECISION, BIGINT, BIGINT
                         ) FROM PUBLIC;
+                        REVOKE EXECUTE ON FUNCTION {sch}.get_sandbox_job_bundle(TEXT, UUID) FROM PUBLIC;
+                        REVOKE EXECUTE ON FUNCTION {sch}.get_api_health_and_metrics() FROM PUBLIC;
                         GRANT USAGE ON SCHEMA {sch} TO payproof_api;
-                        GRANT SELECT ON ALL TABLES IN SCHEMA {sch} TO payproof_api;
                         GRANT EXECUTE ON FUNCTION {sch}.enqueue_sandbox_verification(
                             TEXT, UUID, TEXT, TEXT, TEXT, BOOLEAN, BOOLEAN, TEXT, TEXT, TEXT, TEXT, UUID, DOUBLE PRECISION, BIGINT, BIGINT
                         ) TO payproof_api;
+                        GRANT EXECUTE ON FUNCTION {sch}.get_sandbox_job_bundle(TEXT, UUID) TO payproof_api;
+                        GRANT EXECUTE ON FUNCTION {sch}.get_api_health_and_metrics() TO payproof_api;
                     EXCEPTION WHEN undefined_object OR insufficient_privilege THEN
                         NULL;
                     END $$;

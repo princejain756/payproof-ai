@@ -138,6 +138,12 @@ def _verify_tenant_access(job_row_or_bundle, x_sandbox_run_id, tenant_id_param):
         raise HTTPException(status_code=403, detail="Sandbox tenant does not match the run")
 
 
+def _iso_ts(val) -> str | None:
+    if val is None:
+        return None
+    return val.isoformat() if hasattr(val, "isoformat") else str(val)
+
+
 def _load_job_bundle(
     job_id: str,
     tenant_access: tuple[str | None, str | None] | None = None,
@@ -148,38 +154,54 @@ def _load_job_bundle(
         job_uuid = uuid.UUID(job_id)
     except ValueError:
         return None
-    with db_conn() as conn:
-        with conn.cursor() as cur:
-            cur.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
-            cur.execute(
-                """
-                SELECT j.*, t.expires_at > NOW() AS tenant_active
-                FROM verification_jobs j JOIN sandbox_tenants t USING (tenant_id)
-                WHERE j.job_id = %s
-                """,
-                (job_uuid,),
-            )
-            job = cur.fetchone()
-            if not job:
-                return None
-            if tenant_access is not None:
-                _verify_tenant_access(job, *tenant_access)
-            cur.execute(
-                """
-                SELECT span_id, trace_id, stage_name, status, duration_ms, start_time_ns, end_time_ns,
-                       attributes, otlp_delivery_status, created_at
-                FROM ops_trace_spans
-                WHERE job_id = %s
-                ORDER BY created_at ASC
-                """,
-                (job_id,),
-            )
-            spans = cur.fetchall()
-            cur.execute(
-                "SELECT * FROM payment_authorizations WHERE job_id = %s",
-                (job_id,),
-            )
-            auth = cur.fetchone()
+    if tenant_access is not None:
+        x_hdr, tid_param = tenant_access
+        if x_hdr is not None and tid_param is not None and x_hdr != tid_param:
+            raise HTTPException(status_code=403, detail="Sandbox tenant does not match the run")
+        claimant = x_hdr if x_hdr is not None else tid_param
+        with db_conn() as conn:
+            with conn.cursor() as cur:
+                cur.execute("SELECT get_sandbox_job_bundle(%s, %s) AS res", (claimant, job_uuid))
+                payload = cur.fetchone()["res"]
+        access = payload.get("access") if isinstance(payload, dict) else "not_found"
+        if access == "not_found":
+            return None
+        if access == "forbidden":
+            raise HTTPException(status_code=403, detail="Sandbox tenant does not match the run")
+        job = payload["job"]
+        spans = payload.get("spans") or []
+        auth = payload.get("authorization")
+    else:
+        with db_conn() as conn:
+            with conn.cursor() as cur:
+                cur.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+                cur.execute(
+                    """
+                    SELECT j.*, t.expires_at > NOW() AS tenant_active
+                    FROM verification_jobs j JOIN sandbox_tenants t USING (tenant_id)
+                    WHERE j.job_id = %s
+                    """,
+                    (job_uuid,),
+                )
+                job = cur.fetchone()
+                if not job or not job["tenant_active"]:
+                    return None
+                cur.execute(
+                    """
+                    SELECT span_id, trace_id, stage_name, status, duration_ms, start_time_ns, end_time_ns,
+                           attributes, otlp_delivery_status, created_at
+                    FROM ops_trace_spans
+                    WHERE job_id = %s
+                    ORDER BY created_at ASC
+                    """,
+                    (job_id,),
+                )
+                spans = cur.fetchall()
+                cur.execute(
+                    "SELECT * FROM payment_authorizations WHERE job_id = %s",
+                    (job_id,),
+                )
+                auth = cur.fetchone()
 
     verdict = job["verdict_json"]
     if receipt_only:
@@ -222,15 +244,16 @@ def _load_job_bundle(
         "raw_text": job["raw_text"],
         "tokenized_text": job["tokenized_text"] or scrub_preview.tokenized_text,
         "pii_tokens_masked": len(scrub_preview.mappings),
-        "created_at": job["created_at"].isoformat() if job["created_at"] else None,
-        "updated_at": job["updated_at"].isoformat() if job["updated_at"] else None,
+        "created_at": _iso_ts(job.get("created_at")),
+        "updated_at": _iso_ts(job.get("updated_at")),
     }
 
 
-async def _wait_for_terminal(job_id: str, wait_ms: int) -> dict | None:
+async def _wait_for_terminal(job_id: str, wait_ms: int, *, tenant_id: str | None = None) -> dict | None:
     deadline = time.perf_counter() + (wait_ms / 1000.0)
+    tenant_access = (tenant_id, None) if tenant_id is not None else None
     while True:
-        bundle = _load_job_bundle(job_id)
+        bundle = _load_job_bundle(job_id, tenant_access)
         if not bundle:
             return None
         if bundle["status"] in ("AUTHORIZED", "BLOCKED", "HELD_UPSTREAM_DEGRADED"):
@@ -284,29 +307,11 @@ def health_ready():
     try:
         with db_conn() as conn:
             with conn.cursor() as cur:
-                cur.execute(
-                    """
-                    SELECT
-                        COUNT(*) FILTER (
-                            WHERE status = 'QUEUED' AND preset <> %s
-                              AND created_at < NOW() - INTERVAL '30 seconds'
-                        ) AS stalled_jobs,
-                        COUNT(*) FILTER (
-                            WHERE status = 'PROCESSING' AND preset <> %s
-                              AND lease_until < NOW() - INTERVAL '30 seconds'
-                        ) AS expired_processing_jobs,
-                        (
-                            SELECT COUNT(*) FROM worker_heartbeats
-                            WHERE last_seen_at > NOW() - INTERVAL '20 seconds'
-                        ) AS active_workers
-                    FROM verification_jobs
-                    """,
-                    (CRASH_PROBE_PRESET, CRASH_PROBE_PRESET),
-                )
-                row = cur.fetchone()
-                stalled_jobs = row["stalled_jobs"]
-                expired_processing_jobs = row["expired_processing_jobs"]
-                active_workers = row["active_workers"]
+                cur.execute("SELECT get_api_health_and_metrics() AS metrics")
+                row = cur.fetchone()["metrics"]
+                stalled_jobs = int(row["stalled_jobs"])
+                expired_processing_jobs = int(row["expired_processing_jobs"])
+                active_workers = int(row["active_workers"])
     except Exception as exc:
         return JSONResponse(status_code=503, content={"db": f"error: {type(exc).__name__}"})
 
@@ -450,7 +455,7 @@ async def create_run(
         if claimed:
             await execute_claimed_job(claimed)
 
-    bundle = await _wait_for_terminal(job_id, req.wait_ms)
+    bundle = await _wait_for_terminal(job_id, req.wait_ms, tenant_id=tenant_id)
     return bundle
 
 
@@ -544,9 +549,9 @@ async def run_selftest(request: Request, x_sandbox_run_id: str | None = Header(d
                 await execute_claimed_job(c)
 
     b1, b2, b3 = await asyncio.gather(
-        _wait_for_terminal(j1, 25000),
-        _wait_for_terminal(j2, 25000),
-        _wait_for_terminal(j3, 25000),
+        _wait_for_terminal(j1, 25000, tenant_id=tid_clean),
+        _wait_for_terminal(j2, 25000, tenant_id=tid_fraud),
+        _wait_for_terminal(j3, 25000, tenant_id=tid_edi),
     )
 
     # Replay same EDI invoice in tid_edi -> must block duplicate payout with 0 LLM tokens
@@ -561,7 +566,7 @@ async def run_selftest(request: Request, x_sandbox_run_id: str | None = Header(d
         c4 = claim_next_job("sync-selftest", target_job_id=j4)
         if c4:
             await execute_claimed_job(c4)
-    b4 = await _wait_for_terminal(j4, 15000)
+    b4 = await _wait_for_terminal(j4, 15000, tenant_id=tid_edi)
 
     total_ms = round((time.perf_counter() - t0) * 1000.0, 2)
     checks = [
@@ -681,24 +686,8 @@ async def _execute_crash_recovery_probe(x_sandbox_run_id: str | None) -> dict:
 def get_operate_metrics():
     with db_conn() as conn:
         with conn.cursor() as cur:
-            cur.execute(
-                """
-                SELECT
-                    COUNT(*) AS total_jobs,
-                    COUNT(*) FILTER (
-                        WHERE status = 'AUTHORIZED'
-                          AND EXISTS (SELECT 1 FROM payment_authorizations pa WHERE pa.job_id = verification_jobs.job_id)
-                    ) AS authorized_jobs,
-                    COUNT(*) FILTER (WHERE status = 'BLOCKED') AS blocked_jobs,
-                    COUNT(*) FILTER (WHERE status = 'HELD_UPSTREAM_DEGRADED') AS degraded_jobs,
-                    COALESCE(SUM(prompt_tokens), 0) AS total_prompt_tokens,
-                    COALESCE(SUM(completion_tokens), 0) AS total_completion_tokens,
-                    COALESCE(SUM(billed_usd), 0) AS total_billed_usd,
-                    COALESCE(SUM(estimated_tariff_usd), 0) AS total_tariff_usd
-                FROM verification_jobs
-                """
-            )
-            live_stats = cur.fetchone()
+            cur.execute("SELECT get_api_health_and_metrics() AS metrics")
+            live_stats = cur.fetchone()["metrics"]
 
     report_path = Path(__file__).resolve().parent / "benchmarks" / "reports" / "latest_report.json"
     ablation = None

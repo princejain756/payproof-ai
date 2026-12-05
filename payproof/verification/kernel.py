@@ -1,5 +1,6 @@
 """Deterministic SettlementKernel enforcing all 7 payment-boundary invariants."""
 
+import hashlib
 import re
 import time
 import uuid
@@ -15,6 +16,7 @@ from payproof.extraction.scrubber import (
     _GSTIN_RE,
     _UNRESOLVED_ADJUSTMENT_RE,
     extract_labeled_totals_minor,
+    extract_labeled_totals_with_currency,
 )
 from payproof.ledger.db import db_conn
 from payproof.telemetry.otlp import record_local_span
@@ -55,6 +57,7 @@ class KernelVerdict:
     beneficiary_bank_masked: str | None = None
     beneficiary_ifsc: str | None = None
     beneficiary_source: str = "TRUSTED_REGISTRY"
+    beneficiary_registry_hash: str | None = None
     invariants: list[dict] = field(default_factory=list)
     highlighted_spans: list[dict] = field(default_factory=list)
     reconciliation_columns: dict = field(default_factory=dict)
@@ -80,7 +83,7 @@ def evaluate_and_commit(
             if commit_entitlement:
                 cur.execute(
                     """
-                    SELECT fencing_token, status, commit_sha, policy_version, tenant_id, verdict_json
+                    SELECT fencing_token, status, lease_until, NOW() AS db_now, commit_sha, policy_version, tenant_id, verdict_json
                     FROM verification_jobs WHERE job_id = %s FOR UPDATE
                     """,
                     (job_id,),
@@ -108,6 +111,14 @@ def evaluate_and_commit(
                 elif job_row["status"] in ("BLOCKED", "HELD_UPSTREAM_DEGRADED"):
                     verdict = KernelVerdict(**job_row["verdict_json"])
                     job_update_fields = {} if job_update_fields is not None else None
+                elif job_row["lease_until"] is not None and job_row["lease_until"] <= job_row["db_now"]:
+                    conn.rollback()
+                    return KernelVerdict(
+                        status="BLOCKED",
+                        reason_code="STALE_FENCING_TOKEN",
+                        summary="Worker lease expired before commit boundary.",
+                        stale_rejected=True,
+                    )
                 else:
                     verdict = _evaluate_in_tx(cur, job_id, tenant_id, fencing_token, scrub, extraction, True)
                 if job_update_fields is not None:
@@ -184,6 +195,7 @@ def _recover_authorization(auth: dict, stored_verdict: dict | None) -> KernelVer
         currency=auth["currency"],
         beneficiary_bank_masked=auth["beneficiary_bank_masked"],
         beneficiary_ifsc=auth["beneficiary_ifsc"],
+        beneficiary_registry_hash=auth.get("beneficiary_registry_hash") or None,
         auth_id=str(auth["auth_id"]),
     )
 
@@ -373,63 +385,107 @@ def _extract_supplier_gstins(source_text: str, source_edi: dict | None) -> list[
     return found
 
 
-def _currency_grounded(raw_text: str, po_currency: str) -> bool:
+_MONETARY_CURRENCY_PATTERNS = {
+    "INR": re.compile(
+        r"(?:(?:₹|\bRs\.?|\bINR\b)\s*[0-9][\d,]*(?:\.\d{1,2})?|"
+        r"[0-9][\d,]*(?:\.\d{1,2})?\s*(?:INR|Rs\.?)\b|"
+        r'["\']?currency["\']?\s*[:\-]\s*["\']?(?:INR|Rs\.?|₹)["\']?)',
+        re.I,
+    ),
+    "USD": re.compile(
+        r"(?:(?:\$|\bUSD\b)\s*[0-9][\d,]*(?:\.\d{1,2})?|"
+        r"[0-9][\d,]*(?:\.\d{1,2})?\s*USD\b|"
+        r'["\']?currency["\']?\s*[:\-]\s*["\']?(?:USD|\$)["\']?)',
+        re.I,
+    ),
+    "EUR": re.compile(
+        r"(?:(?:€|\bEUR\b)\s*[0-9][\d,]*(?:\.\d{1,2})?|"
+        r"[0-9][\d,]*(?:\.\d{1,2})?\s*EUR\b|"
+        r'["\']?currency["\']?\s*[:\-]\s*["\']?(?:EUR|€)["\']?)',
+        re.I,
+    ),
+    "GBP": re.compile(
+        r"(?:(?:£|\bGBP\b)\s*[0-9][\d,]*(?:\.\d{1,2})?|"
+        r"[0-9][\d,]*(?:\.\d{1,2})?\s*GBP\b|"
+        r'["\']?currency["\']?\s*[:\-]\s*["\']?(?:GBP|£)["\']?)',
+        re.I,
+    ),
+}
+
+
+def _detect_monetary_currencies(raw_text: str) -> set[str]:
+    detected: set[str] = set()
+    for code, pattern in _MONETARY_CURRENCY_PATTERNS.items():
+        if pattern.search(raw_text):
+            detected.add(code)
+    for m in re.finditer(
+        r'["\']?currency["\']?\s*[:\-]\s*["\']?([A-Z]{3})["\']?|\b([A-Z]{3})\s+[0-9][\d,]*(?:\.\d{1,2})?',
+        raw_text,
+    ):
+        tok = (m.group(1) or m.group(2) or "").upper()
+        if tok in ("INR", "USD", "EUR", "GBP", "JPY", "CAD", "AUD", "SGD", "CHF"):
+            detected.add(tok)
+    return detected
+
+
+def _currency_grounded(
+    raw_text: str,
+    po_currency: str,
+    labeled_totals: list[tuple[int, str | None]] | None = None,
+) -> bool:
     currency = po_currency.upper()
-    if currency == "INR":
-        return bool(
-            re.search(
-                r"(?:(?:₹|\bRs\.?|\bINR\b)\s*[0-9][\d,]*(?:\.\d{1,2})?|"
-                r"[0-9][\d,]*(?:\.\d{1,2})?\s*(?:INR|Rs\.?)\b|"
-                r'["\']?currency["\']?\s*[:\-]\s*["\']?(?:INR|Rs\.?|₹)["\']?)',
-                raw_text,
-                re.I,
-            )
-        )
-    sym = {"USD": r"\$", "EUR": r"€", "GBP": r"£"}.get(currency)
-    code_pat = rf"\b{re.escape(currency)}\b"
-    marker = f"(?:{code_pat}|{sym})" if sym else code_pat
-    return bool(
-        re.search(
-            rf"(?:{marker}\s*[0-9][\d,]*(?:\.\d{{1,2}})?|"
-            rf"[0-9][\d,]*(?:\.\d{{1,2}})?\s*{marker}|"
-            rf'["\']?currency["\']?\s*[:\-]\s*["\']?{code_pat}["\']?)',
-            raw_text,
-            re.I,
-        )
-    )
+    detected = _detect_monetary_currencies(raw_text)
+    if detected != {currency}:
+        return False
+    if labeled_totals is not None:
+        if any(cur is not None and cur != currency for _, cur in labeled_totals):
+            return False
+    return True
 
 
 _SPEC_DIM_INCH_RE = re.compile(r"(?<![\w./-])(\d+(?:/\d+)?(?:\.\d+)?)\s*-?\s*inch(?:es)?\b", re.I)
 _SPEC_DN_MM_RE = re.compile(r"\b(?:dn\s*(\d+)|(\d+(?:\.\d+)?)\s*mm)\b", re.I)
-_SPEC_MODEL_RE = re.compile(r"\b(\d{3,})(?:-[a-z0-9]+)?\b", re.I)
+_SPEC_MODEL_RE = re.compile(r"(?<![\w-])(\d{4,})(?:-[a-z0-9]+)?\b", re.I)
 _SKU_SPEC_STRIP_RE = re.compile(r"\b(?:[a-z0-9/.-]*\d[a-z0-9/.-]*|inch|inches)\b", re.I)
+_SPEC_NOISE_RE = re.compile(
+    r"(?:₹|rs\.?|\binr\b|\busd\b|\beur\b|\bgbp\b|\$|€|£)\s*[0-9][\d,]*(?:\.\d+)?|"
+    r"@\s*[0-9][\d,]*(?:\.\d+)?|"
+    r"\b[0-9]{1,3}(?:,[0-9]{2,3})+(?:\.\d+)?\b|\b\d+\.\d+\b",
+    re.I,
+)
 
 
 def _item_grounded(text: str, sku_id: str, po_line: dict) -> bool:
+    lower_name = po_line["sku_name"].casefold()
+    lower_text = text.casefold()
+    clean_spec_text = re.sub(rf"(?<![\w-]){re.escape(sku_id.casefold())}(?![\w-])", " ", lower_text)
+    clean_spec_text = _SPEC_NOISE_RE.sub(" ", clean_spec_text)
+
+    name_inches = {m.group(1) for m in _SPEC_DIM_INCH_RE.finditer(lower_name)}
+    text_inches = {m.group(1) for m in _SPEC_DIM_INCH_RE.finditer(clean_spec_text)}
+    if name_inches and text_inches and not (text_inches <= name_inches):
+        return False
+
+    name_dn_mm = {m.group(1) or m.group(2) for m in _SPEC_DN_MM_RE.finditer(lower_name)}
+    text_dn_mm = {m.group(1) or m.group(2) for m in _SPEC_DN_MM_RE.finditer(clean_spec_text)}
+    if name_dn_mm and text_dn_mm and not (text_dn_mm <= name_dn_mm):
+        return False
+
+    name_models = {m.group(1) for m in _SPEC_MODEL_RE.finditer(lower_name)}
+    text_models = {m.group(1) for m in _SPEC_MODEL_RE.finditer(clean_spec_text)}
+    if name_models and text_models and not (text_models <= name_models):
+        return False
+
     for label in (sku_id, *po_line["sku_aliases"]):
         if label and re.search(rf"(?<![\w-]){re.escape(label)}(?![\w-])", text, re.I):
             return True
 
-    lower_name = po_line["sku_name"].casefold()
-    lower_text = text.casefold()
     clean_name = _SKU_SPEC_STRIP_RE.sub(" ", lower_name)
     name_alpha = set(re.findall(r"[a-z]{4,}", clean_name))
     source_alpha = set(re.findall(r"[a-z]{4,}", lower_text))
     if not name_alpha or len(name_alpha & source_alpha) < min(3, len(name_alpha)):
         return False
 
-    name_inches = {m.group(1) for m in _SPEC_DIM_INCH_RE.finditer(lower_name)}
-    text_inches = {m.group(1) for m in _SPEC_DIM_INCH_RE.finditer(lower_text)}
-    if name_inches and text_inches and not (text_inches <= name_inches):
-        return False
-
-    name_dn_mm = {m.group(1) or m.group(2) for m in _SPEC_DN_MM_RE.finditer(lower_name)}
-    text_dn_mm = {m.group(1) or m.group(2) for m in _SPEC_DN_MM_RE.finditer(lower_text)}
-    if name_dn_mm and text_dn_mm and not (text_dn_mm <= name_dn_mm):
-        return False
-
-    name_models = {m.group(1) for m in _SPEC_MODEL_RE.finditer(lower_name)}
-    text_models = {m.group(1) for m in _SPEC_MODEL_RE.finditer(lower_text)}
     if name_models and text_models and not (name_models & text_models):
         return False
 
@@ -449,6 +505,31 @@ def _source_quantities(text: str) -> set[tuple[Fraction, str]]:
 def _billed_quantities(line: tuple, po_line: dict) -> set[tuple[Fraction, str]]:
     _, billed_qty, billed_unit, billed_base, *_ = line
     return {(billed_qty, billed_unit), (billed_base, po_line["base_unit"])}
+
+
+_LINE_EXPLICIT_MONEY_RE = re.compile(
+    r"(?:(?:₹|\bRs\.?|\bINR\b|\bUSD\b|\bEUR\b|\bGBP\b|\$|€|£)\s*([0-9][0-9,]*(?:\.\d{1,2})?)|"
+    r"([0-9][0-9,]*(?:\.\d{1,2})?)\s*(?:INR|Rs\.?|USD|EUR|GBP)\b|"
+    r"@\s*(?:(?:₹|\bRs\.?|\bINR\b|\bUSD\b|\bEUR\b|\bGBP\b|\$|€|£)\s*)?([0-9][0-9,]*(?:\.\d{1,2})?)|"
+    r"(?:unit\s+price|rate|line\s+subtotal|line\s+total|subtotal|amount)\s*[:\-]\s*(?:(?:₹|\bRs\.?|\bINR\b|\bUSD\b|\bEUR\b|\bGBP\b|\$|€|£)\s*)?([0-9][0-9,]*(?:\.\d{1,2})?))",
+    re.I,
+)
+_LINE_RATE_RE = re.compile(
+    r"@\s*(?:(?:₹|\bRs\.?|\bINR\b|\bUSD\b|\bEUR\b|\bGBP\b|\$|€|£)\s*)?([0-9][0-9,]*(?:\.\d{1,2})?)",
+    re.I,
+)
+
+
+def _extract_line_monetary_amounts(block_text: str) -> tuple[list[Decimal], list[Decimal]]:
+    explicit: list[Decimal] = []
+    rates: list[Decimal] = []
+    for m in _LINE_EXPLICIT_MONEY_RE.finditer(block_text):
+        num = m.group(1) or m.group(2) or m.group(3) or m.group(4)
+        if num:
+            explicit.append(Decimal(num.replace(",", "")))
+    for m in _LINE_RATE_RE.finditer(block_text):
+        rates.append(Decimal(m.group(1).replace(",", "")))
+    return explicit, rates
 
 
 def _ground_line_item_rows(
@@ -484,6 +565,7 @@ def _ground_line_item_rows(
         po_line = po_lines[sku_id]
         quantities = _billed_quantities(line, po_line)
         line_amounts = {amount / Decimal(100) for amount in (subtotal, price, gross)}
+        expected_rate = price / Decimal(100)
         for i, (_, _, row) in enumerate(row_offsets):
             if i in used_rows or not _item_grounded(row, sku_id, po_line):
                 continue
@@ -495,7 +577,12 @@ def _ground_line_item_rows(
                 block_indices.append(j)
             block_text = " ".join(row_offsets[idx][2] for idx in block_indices)
             row_numbers = {Decimal(m.group().replace(",", "")) for m in _SOURCE_NUMBER_RE.finditer(block_text)}
-            if (quantities & _source_quantities(block_text)) and (row_numbers & line_amounts):
+            explicit_amounts, rate_amounts = _extract_line_monetary_amounts(block_text)
+            amounts_consistent = (
+                all(amt in line_amounts for amt in explicit_amounts)
+                and all(rate == expected_rate for rate in rate_amounts)
+            )
+            if (quantities & _source_quantities(block_text)) and (row_numbers & line_amounts) and amounts_consistent:
                 used_rows.update(block_indices)
                 matched_ranges.append((row_offsets[block_indices[0]][0], row_offsets[block_indices[-1]][1]))
                 break
@@ -538,8 +625,17 @@ def _evaluate_in_tx(cur, job_id, tenant_id, fencing_token, scrub, extraction, co
             continue
         q = str(sp.get("quote") or "").strip()
         f_name = str(sp.get("field") or "evidence")
-        mapped = scrub.map_quote_to_raw_span(q)
-        if mapped and (mapped[0], mapped[1]) not in seen_spans:
+        start_at = 0
+        mapped = None
+        while True:
+            cand = scrub.map_quote_to_raw_span(q, start_at=start_at)
+            if cand is None:
+                break
+            if (cand[0], cand[1]) not in seen_spans:
+                mapped = cand
+                break
+            start_at = cand[0] + 1
+        if mapped:
             seen_spans.add((mapped[0], mapped[1]))
             verified_spans.append({
                 "field": f_name,
@@ -797,7 +893,14 @@ def _evaluate_in_tx(cur, job_id, tenant_id, fencing_token, scrub, extraction, co
         m_ok = False
         m_details.append(f"Invoice currency differs from purchase order currency {po['currency']}")
 
-    source_totals = extract_labeled_totals_minor(source_text) if source_edi is None else []
+    labeled_totals_cur = extract_labeled_totals_with_currency(source_text) if source_edi is None else []
+    source_totals = [amt for amt, _ in labeled_totals_cur] if source_edi is None else []
+    detected_currencies = _detect_monetary_currencies(source_text)
+    currency_conflict = (
+        len(detected_currencies) > 1
+        or (detected_currencies and detected_currencies != {po["currency"].upper()})
+        or any(cur is not None and cur != po["currency"].upper() for _, cur in labeled_totals_cur)
+    )
     edi_unresolved = bool(source_edi and source_edi.get("edi_unresolved_adjustment"))
     edi_payable_conflict = bool(source_edi and source_edi.get("edi_payable_conflict"))
     unresolved_adjustment = edi_unresolved or bool(source_edi is None and _UNRESOLVED_ADJUSTMENT_RE.search(source_text))
@@ -810,6 +913,9 @@ def _evaluate_in_tx(cur, job_id, tenant_id, fencing_token, scrub, extraction, co
     ):
         m_ok = False
         m_details.append(f"Invoice math mismatch: billed {ext_tot} minor units vs computed {computed_grand_total}")
+    elif currency_conflict:
+        m_ok = False
+        m_details.append("Conflicting or mixed currencies detected in invoice")
     elif edi_payable_conflict:
         m_ok = False
         m_details.append("Structured EDI payable balance disagrees with computed total")
@@ -919,7 +1025,7 @@ def _evaluate_in_tx(cur, job_id, tenant_id, fencing_token, scrub, extraction, co
         )
     grounded_line_ranges = _ground_line_item_rows(source_text, source_lines, po_lines, source_edi=source_edi)
     lines_grounded = len(source_lines) == len(lines_ext) and grounded_line_ranges is not None
-    currency_grounded = _currency_grounded(source_text, po["currency"])
+    currency_grounded = _currency_grounded(source_text, po["currency"], labeled_totals_cur if source_edi is None else None)
     valid_span_objs = [
         span for span in extractor_spans
         if span["quote"] == source_text[span["start"]:span["end"]]
@@ -927,14 +1033,23 @@ def _evaluate_in_tx(cur, job_id, tenant_id, fencing_token, scrub, extraction, co
     if not source_lines:
         all_lines_cited = False
     elif source_edi is not None:
-        all_lines_cited = all(
-            any(
-                _item_grounded(span["quote"], line[0], po_lines[line[0]])
-                or bool(_source_quantities(span["quote"]) & _billed_quantities(line, po_lines[line[0]]))
-                for span in valid_span_objs
-            )
-            for line in source_lines
-        )
+        used_edi_spans: set[int] = set()
+        all_lines_cited = True
+        for line in source_lines:
+            matched_idx = None
+            for idx, span in enumerate(valid_span_objs):
+                if idx in used_edi_spans:
+                    continue
+                if (
+                    _item_grounded(span["quote"], line[0], po_lines[line[0]])
+                    or bool(_source_quantities(span["quote"]) & _billed_quantities(line, po_lines[line[0]]))
+                ):
+                    matched_idx = idx
+                    break
+            if matched_idx is None:
+                all_lines_cited = False
+                break
+            used_edi_spans.add(matched_idx)
     elif grounded_line_ranges is None or len(grounded_line_ranges) != len(source_lines):
         all_lines_cited = False
     else:
@@ -985,6 +1100,9 @@ def _evaluate_in_tx(cur, job_id, tenant_id, fencing_token, scrub, extraction, co
     )
     dup_auth = cur.fetchone() is not None
     all_safe = r_ok and m_ok and b_ok and e_ok and not dup_auth
+    trusted_registry_hash = hashlib.sha256(
+        f"{vendor['vendor_id']}:{trusted_acct}:{trusted_ifsc}".encode("utf-8")
+    ).hexdigest()
     auth_id = None
     if all_safe and commit_entitlement:
         cur.execute(
@@ -992,15 +1110,15 @@ def _evaluate_in_tx(cur, job_id, tenant_id, fencing_token, scrub, extraction, co
             INSERT INTO payment_authorizations (
                 auth_id, tenant_id, vendor_id, normalized_invoice_no, po_id,
                 authorized_amount_minor, currency, beneficiary_bank_masked,
-                beneficiary_ifsc, beneficiary_source, job_id, fencing_token
-            ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, 'TRUSTED_REGISTRY', %s, %s)
+                beneficiary_ifsc, beneficiary_source, beneficiary_registry_hash, job_id, fencing_token
+            ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, 'TRUSTED_REGISTRY', %s, %s, %s)
             ON CONFLICT (tenant_id, vendor_id, normalized_invoice_no) DO NOTHING
             RETURNING auth_id
             """,
             (
                 uuid.uuid4(), tenant_id, vendor["vendor_id"], norm_inv, po_id,
                 int(computed_grand_total), po["currency"], _mask_acct(trusted_acct),
-                trusted_ifsc, job_id, fencing_token,
+                trusted_ifsc, trusted_registry_hash, job_id, fencing_token,
             ),
         )
         inserted = cur.fetchone()
@@ -1032,7 +1150,21 @@ def _evaluate_in_tx(cur, job_id, tenant_id, fencing_token, scrub, extraction, co
     unit_price_display_minor = int(first_po_line["unit_price_minor"]) if first_po_line else 0
     distinct_units = {line["base_unit"] for line in po_lines.values()}
     base_unit = next(iter(distinct_units)) if len(distinct_units) == 1 else "unit"
-    billed_display = _quantity_label(billed_total_units, base_unit)
+    ordered_display = (
+        _quantity_label(ordered_total_units, base_unit)
+        if len(distinct_units) == 1
+        else f"{len(po_lines)} mixed-unit lines"
+    )
+    billed_display = (
+        _quantity_label(billed_total_units, base_unit)
+        if len(distinct_units) == 1
+        else f"{len(requested_by_sku)} mixed-unit lines"
+    )
+    received_display = (
+        _quantity_label(received_total_units, base_unit)
+        if len(distinct_units) == 1
+        else f"{len(po_lines)} mixed-unit lines"
+    )
     delivered_value = sum(
         grn_by_sku.get(sku, Fraction(0)) * line["unit_price_minor"] * Fraction(10000 + line["tax_bps"], 10000)
         for sku, line in po_lines.items()
@@ -1064,7 +1196,7 @@ def _evaluate_in_tx(cur, job_id, tenant_id, fencing_token, scrub, extraction, co
             "po_id": po_id,
             "supplier": vendor["legal_name"],
             "sku": ", ".join(line["sku_name"] for line in po_lines.values()),
-            "ordered_display": _quantity_label(ordered_total_units, base_unit),
+            "ordered_display": ordered_display,
             "unit_label": base_unit,
             "tax_bps": int(first_po_line["tax_bps"]) if first_po_line else 0,
             "ordered_qty": float(ordered_total_units),
@@ -1074,7 +1206,7 @@ def _evaluate_in_tx(cur, job_id, tenant_id, fencing_token, scrub, extraction, co
         "goods_received": {
             "grn_id": grn_id or "GRN-NONE",
             "officer": dock_officer,
-            "received_display": _quantity_label(received_total_units, base_unit),
+            "received_display": received_display,
             "received_qty": float(received_total_units),
             "delivered_value_minor": round(delivered_value),
             "shortfall_cases": int(shortfall),
@@ -1118,6 +1250,7 @@ def _evaluate_in_tx(cur, job_id, tenant_id, fencing_token, scrub, extraction, co
             beneficiary_bank_masked=_mask_acct(trusted_acct),
             beneficiary_ifsc=trusted_ifsc,
             beneficiary_source="TRUSTED_REGISTRY",
+            beneficiary_registry_hash=trusted_registry_hash,
             invariants=[inv.__dict__ for inv in invariants],
             highlighted_spans=verified_spans,
             reconciliation_columns=columns,
@@ -1159,6 +1292,7 @@ def _evaluate_in_tx(cur, job_id, tenant_id, fencing_token, scrub, extraction, co
         beneficiary_bank_masked=_mask_acct(trusted_acct),
         beneficiary_ifsc=trusted_ifsc,
         beneficiary_source="TRUSTED_REGISTRY",
+        beneficiary_registry_hash=trusted_registry_hash,
         invariants=[inv.__dict__ for inv in invariants],
         highlighted_spans=verified_spans,
         reconciliation_columns=columns,

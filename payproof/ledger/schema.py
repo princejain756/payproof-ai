@@ -124,6 +124,7 @@ CREATE TABLE IF NOT EXISTS payment_authorizations (
     beneficiary_bank_masked TEXT NOT NULL,
     beneficiary_ifsc TEXT NOT NULL,
     beneficiary_source TEXT NOT NULL CHECK (beneficiary_source = 'TRUSTED_REGISTRY'),
+    beneficiary_registry_hash TEXT NOT NULL DEFAULT '',
     job_id UUID NOT NULL REFERENCES verification_jobs(job_id) ON DELETE CASCADE,
     fencing_token BIGINT NOT NULL,
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),

@@ -21,10 +21,21 @@ def _api_dsn() -> str:
     return urlunparse((parsed.scheme, netloc, parsed.path, "", "", ""))
 
 
-def test_api_role_has_zero_direct_table_writes_and_enqueues_via_rpc_only():
+def test_api_role_has_zero_direct_table_access_and_uses_tenant_isolated_rpcs():
     init_db()
     with psycopg.connect(_api_dsn(), autocommit=False, row_factory=dict_row) as api_conn:
         for statement in (
+            "SELECT * FROM sandbox_tenants LIMIT 1",
+            "SELECT * FROM vendors LIMIT 1",
+            "SELECT * FROM purchase_orders LIMIT 1",
+            "SELECT * FROM po_lines LIMIT 1",
+            "SELECT * FROM goods_receipts LIMIT 1",
+            "SELECT * FROM grn_lines LIMIT 1",
+            "SELECT * FROM verification_jobs LIMIT 1",
+            "SELECT * FROM payment_authorizations LIMIT 1",
+            "SELECT * FROM ops_trace_spans LIMIT 1",
+            "SELECT * FROM provider_usage_ledger LIMIT 1",
+            "SELECT * FROM worker_heartbeats LIMIT 1",
             "INSERT INTO sandbox_tenants (tenant_id) VALUES ('forged-tenant')",
             "INSERT INTO catalog_skus (sku_id, vendor_id, name, base_unit, pack_conversions, contract_unit_price_minor) VALUES ('SKU-FORGED', 'VND-FORGED', 'Forged', 'case', '{}'::jsonb, 100)",
             "INSERT INTO vendors (tenant_id, vendor_id, legal_name, verified_bank_account, verified_ifsc, verified_bank_label, gstin, active) VALUES ('x', 'VND-EVIL', 'Evil', '999999999999', 'ICIC0009999', 'Evil Bank', '27AABCS1429B1Z5', TRUE)",
@@ -62,19 +73,32 @@ def test_api_role_has_zero_direct_table_writes_and_enqueues_via_rpc_only():
 
         api_conn.execute(
             "SELECT enqueue_sandbox_verification(%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
-            (tid, job_id, payload_sha, "operated", "custom", False, True, "sample invoice", "a" * 32, "sha-r6", "v1.0", span_id, 0.75, now_ns, now_ns + 750000),
+            (tid, job_id, payload_sha, "operated", "custom", False, True, "sample invoice", "a" * 32, "sha-r7", "v1.0", span_id, 0.75, now_ns, now_ns + 750000),
         )
         api_conn.commit()
 
-        job_row = api_conn.execute(
-            "SELECT status, fencing_token, verdict_json, extraction_json FROM verification_jobs WHERE job_id = %s",
-            (job_id,),
-        ).fetchone()
-        assert job_row == {"status": "QUEUED", "fencing_token": 0, "verdict_json": None, "extraction_json": None}
-        vendor_count = api_conn.execute(
-            "SELECT COUNT(*) AS cnt FROM vendors WHERE tenant_id = %s", (tid,)
-        ).fetchone()["cnt"]
-        assert vendor_count == 2
+        denied = api_conn.execute(
+            "SELECT get_sandbox_job_bundle(%s, %s) AS res",
+            ("other-tenant", job_id),
+        ).fetchone()["res"]
+        assert denied == {"access": "forbidden"}
+
+        missing_hdr = api_conn.execute(
+            "SELECT get_sandbox_job_bundle(%s, %s) AS res",
+            (None, job_id),
+        ).fetchone()["res"]
+        assert missing_hdr == {"access": "forbidden"}
+
+        bundle = api_conn.execute(
+            "SELECT get_sandbox_job_bundle(%s, %s) AS res",
+            (tid, job_id),
+        ).fetchone()["res"]
+        assert bundle["access"] == "ok"
+        assert bundle["job"]["status"] == "QUEUED"
+        assert bundle["job"]["fencing_token"] == 0
+
+        metrics = api_conn.execute("SELECT get_api_health_and_metrics() AS m").fetchone()["m"]
+        assert "total_jobs" in metrics and "active_workers" in metrics
 
     with db_conn() as admin_conn:
         admin_conn.execute("DELETE FROM sandbox_tenants WHERE tenant_id = %s", (tid,))

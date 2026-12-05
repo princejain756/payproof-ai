@@ -26,8 +26,9 @@ _PAYABLE_TOTAL_RE = re.compile(
     r"|Totals?(?:\s+(?:Amount|Due|Payable|Owed|Outstanding|Remaining))?"
     r"|(?:Amount|Balance)(?:\s+(?:Total|Due|Payable|Owed|Outstanding|Remaining))+"
     r"|Payable(?:\s+(?:Amount|Balance))?"
-    r")\s*(?:\([^)\n]{1,40}\)\s*)?(?:[:\-]\s*(?:(?:INR|Rs\.?|USD|EUR|GBP|₹|\$)\s*)?|\s+(?:INR|Rs\.?|USD|EUR|GBP|₹|\$)\s*)"
-    r"([0-9][0-9,]*(?:\.\d{1,2})?)(?![\d.,])",
+    r")\s*(?:\([^)\n]{1,40}\)\s*)?(?:[:\-]\s*(?:(INR|Rs\.?|USD|EUR|GBP|₹|\$|€|£)\s*)?|\s+(INR|Rs\.?|USD|EUR|GBP|₹|\$|€|£)\s*)"
+    r"([0-9][0-9,]*(?:\.\d{1,2})?)(?![\d.,])"
+    r"(?:\s*(INR|Rs\.?|USD|EUR|GBP)\b)?",
     re.I | re.M,
 )
 _GRAND_TOTAL_RE = _PAYABLE_TOTAL_RE
@@ -79,19 +80,19 @@ class ScrubResult:
             return self.token_to_raw[val]
         return val
 
-    def map_quote_to_raw_span(self, quote: str) -> tuple[int, int, str] | None:
+    def map_quote_to_raw_span(self, quote: str, start_at: int = 0) -> tuple[int, int, str] | None:
         """Map a verbatim quote from tokenized_text back to exact [start, end] offsets in raw_text."""
         if not quote:
             return None
         # Exact match directly in raw_text first
-        idx = self.raw_text.find(quote)
+        idx = self.raw_text.find(quote, start_at)
         if idx >= 0:
             return (idx, idx + len(quote), quote)
         # Re-hydrate tokens inside quote back to raw values
         restored = quote
         for tok, raw in self.token_to_raw.items():
             restored = restored.replace(tok, raw)
-        idx2 = self.raw_text.find(restored)
+        idx2 = self.raw_text.find(restored, start_at)
         if idx2 >= 0:
             return (idx2, idx2 + len(restored), restored)
         return None
@@ -110,19 +111,47 @@ def _is_non_bank_identifier(raw_text: str, start: int, end: int, digits: str) ->
     return len(digits) == 9 and not _BANK_LINE_CONTEXT_RE.search(line_text)
 
 
-def extract_labeled_totals_minor(raw_text: str) -> list[int]:
-    """Extract all labeled summary/payable totals in minor currency units."""
+def _normalize_currency_marker(marker: str | None) -> str | None:
+    if not marker:
+        return None
+    m = marker.strip().upper().rstrip(".")
+    if m in ("₹", "RS", "INR"):
+        return "INR"
+    if m in ("$", "USD"):
+        return "USD"
+    if m in ("€", "EUR"):
+        return "EUR"
+    if m in ("£", "GBP"):
+        return "GBP"
+    return m
+
+
+def extract_labeled_totals_with_currency(raw_text: str) -> list[tuple[int, str | None]]:
+    """Extract all labeled summary/payable totals as (minor_units, normalized_currency_or_None)."""
     from decimal import Decimal, ROUND_HALF_EVEN
 
-    totals_minor: list[int] = []
+    results: list[tuple[int, str | None]] = []
     for tm in _PAYABLE_TOTAL_RE.finditer(raw_text):
-        num_str = tm.group(1).replace(",", "")
+        pre_cur = _normalize_currency_marker(tm.group(1) or tm.group(2))
+        post_cur = _normalize_currency_marker(tm.group(4))
+        cur = pre_cur or post_cur
+        num_str = tm.group(3).replace(",", "")
         try:
             paise = int((Decimal(num_str) * Decimal(100)).quantize(Decimal("1"), rounding=ROUND_HALF_EVEN))
-            if paise not in totals_minor:
-                totals_minor.append(paise)
+            entry = (paise, cur)
+            if entry not in results:
+                results.append(entry)
         except Exception:
             pass
+    return results
+
+
+def extract_labeled_totals_minor(raw_text: str) -> list[int]:
+    """Extract all labeled summary/payable totals in minor currency units."""
+    totals_minor: list[int] = []
+    for paise, _ in extract_labeled_totals_with_currency(raw_text):
+        if paise not in totals_minor:
+            totals_minor.append(paise)
     return totals_minor
 
 

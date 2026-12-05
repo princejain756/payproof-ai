@@ -62,6 +62,15 @@ def compute_tariff_usd(prompt_tokens: int, completion_tokens: int) -> float:
     )
 
 
+def _no_duplicate_keys(pairs: list[tuple[str, object]]) -> dict:
+    obj: dict = {}
+    for k, v in pairs:
+        if k in obj:
+            raise ValueError(f"Duplicate JSON key: {k}")
+        obj[k] = v
+    return obj
+
+
 def _edi_payload(raw_text: str) -> dict | None:
     if not raw_text.lstrip().startswith("{"):
         return None
@@ -70,7 +79,10 @@ def _edi_payload(raw_text: str) -> dict | None:
     except (ValueError, RecursionError):
         return None
     if isinstance(payload, dict) and payload.get("schema") == "payproof.edi.invoice.v1":
-        return payload
+        try:
+            return json.loads(raw_text, object_pairs_hook=_no_duplicate_keys)
+        except (ValueError, RecursionError):
+            return {"_malformed_edi": "DUPLICATE_JSON_KEY"}
     return None
 
 
@@ -114,6 +126,31 @@ _EDI_PAYABLE_KEYS = {
     "payable_minor",
     "payable_total_minor",
 }
+_ALLOWED_EDI_TOP_KEYS = {
+    "schema",
+    "vendor_id",
+    "vendor_name",
+    "vendor_gstin",
+    "gstin",
+    "buyer_gstin",
+    "invoice_no",
+    "po_number",
+    "currency",
+    "lines",
+    "subtotal_minor",
+    "tax_minor",
+    "total_minor",
+    "remittance_account",
+    "remittance_ifsc",
+}
+_ALLOWED_EDI_LINE_KEYS = {
+    "sku_id",
+    "description",
+    "billed_qty",
+    "billed_unit",
+    "unit_price_minor",
+}
+_EDI_SCALAR_TYPES = (str, int, float, bool, type(None))
 
 
 def _is_nonzero_adjustment(val) -> bool:
@@ -136,12 +173,41 @@ def _is_nonzero_adjustment(val) -> bool:
     return True
 
 
+def _scan_edi_nested(obj, total_minor: int) -> tuple[bool, bool]:
+    """Recursively scan nested structures for hidden adjustments or payable balance conflicts."""
+    adj = False
+    conflict = False
+    if isinstance(obj, dict):
+        for k, v in obj.items():
+            ks = str(k)
+            if ks in _EDI_PAYABLE_KEYS:
+                if type(v) is not int or v != total_minor:
+                    conflict = True
+            elif _EDI_ADJUSTMENT_KEY_RE.search(ks) and _is_nonzero_adjustment(v):
+                adj = True
+            else:
+                # Any nested key/object inside unsupported container fails closed.
+                adj = True
+            sub_adj, sub_conf = _scan_edi_nested(v, total_minor)
+            adj = adj or sub_adj
+            conflict = conflict or sub_conf
+    elif isinstance(obj, list):
+        for item in obj:
+            adj = True
+            sub_adj, sub_conf = _scan_edi_nested(item, total_minor)
+            adj = adj or sub_adj
+            conflict = conflict or sub_conf
+    return adj, conflict
+
+
 def _parse_edi_fields(payload: dict) -> dict | None:
+    if payload.get("_malformed_edi"):
+        return None
     for key in ("vendor_id", "vendor_name", "invoice_no", "po_number", "currency"):
         if not isinstance(payload.get(key), str) or not payload[key].strip():
             return None
-    for key in ("remittance_account", "remittance_ifsc"):
-        if key in payload and not isinstance(payload[key], str):
+    for key in ("remittance_account", "remittance_ifsc", "buyer_gstin"):
+        if key in payload and payload[key] is not None and not isinstance(payload[key], str):
             return None
     gstin_val = payload.get("vendor_gstin", payload.get("gstin"))
     if gstin_val is not None and not isinstance(gstin_val, str):
@@ -151,19 +217,34 @@ def _parse_edi_fields(payload: dict) -> dict | None:
     if any(type(payload.get(key)) is not int for key in ("subtotal_minor", "tax_minor", "total_minor")):
         return None
 
-    edi_unresolved_adjustment = any(
-        _EDI_ADJUSTMENT_KEY_RE.search(str(key)) and _is_nonzero_adjustment(val)
-        for key, val in payload.items()
-    ) or any(
-        _EDI_ADJUSTMENT_KEY_RE.search(str(key)) and _is_nonzero_adjustment(val)
-        for line in payload["lines"]
-        for key, val in line.items()
-    )
     total_minor = int(payload["total_minor"])
-    edi_payable_conflict = any(
-        key in payload and payload[key] is not None and (type(payload[key]) is not int or payload[key] != total_minor)
-        for key in _EDI_PAYABLE_KEYS
-    )
+    edi_unresolved_adjustment = False
+    edi_payable_conflict = False
+
+    for key, val in payload.items():
+        ks = str(key)
+        if ks == "lines":
+            continue
+        if ks in _EDI_PAYABLE_KEYS:
+            if val is not None and (type(val) is not int or val != total_minor):
+                edi_payable_conflict = True
+            continue
+        if ks not in _ALLOWED_EDI_TOP_KEYS or not isinstance(val, _EDI_SCALAR_TYPES):
+            edi_unresolved_adjustment = True
+            if isinstance(val, (dict, list)):
+                sub_adj, sub_conf = _scan_edi_nested(val, total_minor)
+                edi_unresolved_adjustment = edi_unresolved_adjustment or sub_adj
+                edi_payable_conflict = edi_payable_conflict or sub_conf
+
+    for line in payload["lines"]:
+        for key, val in line.items():
+            ks = str(key)
+            if ks not in _ALLOWED_EDI_LINE_KEYS or not isinstance(val, _EDI_SCALAR_TYPES):
+                edi_unresolved_adjustment = True
+                if isinstance(val, (dict, list)):
+                    sub_adj, sub_conf = _scan_edi_nested(val, total_minor)
+                    edi_unresolved_adjustment = edi_unresolved_adjustment or sub_adj
+                    edi_payable_conflict = edi_payable_conflict or sub_conf
 
     spans = []
     for field_name, val in (
