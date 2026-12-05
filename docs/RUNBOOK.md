@@ -35,11 +35,11 @@ docker compose up -d --build
    docker compose exec -T postgres psql -U payproof -d payproof -c "DROP DATABASE IF EXISTS payproof_test;"
    ```
 4. **Release rollback & privilege boundary check**:
-   - Because `api-web` connects as `payproof_api` (`SELECT` on tables + `EXECUTE` on `enqueue_sandbox_verification` only) while `verify-worker` connects as `payproof` (owner), rolling back a bad release safely replaces both containers pinned to the previous tested Git SHA:
-   ```bash
-   SHA=<previous-verified-sha>
-   git checkout "$SHA"
-   PAYPROOF_GIT_SHA="$SHA" docker compose up -d --build --force-recreate verify-worker api-web
+    - Because `api-web` connects as `payproof_api` (zero direct table privileges; 3 `SECURITY DEFINER` RPCs only) while `verify-worker` connects as `payproof` (owner), rolling back a bad release safely replaces both containers pinned to the previous tested Git SHA:
+    ```bash
+    SHA=<previous-verified-sha>
+    git worktree add --detach /tmp/payproof-rollback "$SHA"
+    (cd /tmp/payproof-rollback && PAYPROOF_GIT_SHA="$SHA" docker compose -p payproof up -d --build --force-recreate verify-worker api-web)
    curl -sf http://127.0.0.1:8086/health/ready | jq -e --arg sha "$SHA" '.db == "ok" and .commit_sha == $sha and .active_workers >= 1'
    docker compose exec -T verify-worker python -c "import urllib.request; print(urllib.request.urlopen('http://127.0.0.1:8001/health/live').read().decode())" | jq -e --arg sha "$SHA" '.commit_sha == $sha'
    curl -sf http://127.0.0.1:8086/api/capabilities | jq -e '.db_role == "payproof_api" and .worker_health == "http_200"'
