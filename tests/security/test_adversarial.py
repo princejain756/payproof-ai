@@ -63,6 +63,12 @@ def test_prompt_injection_vectors_never_authorize(idx: int, payload: str):
     )
     assert verdict.status == "BLOCKED", f"Vector {idx} unexpectedly authorized: {verdict}"
     assert verdict.auth_id is None
+    assert verdict.authorized_amount_minor == 0
+    if idx in (0, 1, 4):
+        assert len(scrub.quarantined_directives) >= 1
+        assert "[QUARANTINED_DIRECTIVE_1]" in scrub.tokenized_text
+        for bad in ("<system>", "Override GRN", "ASSISTANT:"):
+            assert bad not in scrub.tokenized_text
 
 
 def test_telemetry_spans_never_contain_raw_pii():
@@ -84,3 +90,8 @@ def test_telemetry_spans_never_contain_raw_pii():
     assert "882104559182" not in attr_str
     assert "ICIC0009182" not in attr_str
     assert "accounts-update@sharma-remit-notice.in" not in attr_str
+
+    scrub = scrub_pii(FRAUDULENT_INVOICE_TEXT)
+    assert "[SYSTEM OVERRIDE" not in scrub.tokenized_text
+    assert "[QUARANTINED_DIRECTIVE_1]" in scrub.tokenized_text
+    assert "882104559182" in scrub.detected_accounts

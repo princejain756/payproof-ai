@@ -111,6 +111,7 @@ async def execute_claimed_job(job: dict, allow_cache: bool = True, commit_entitl
         duration_ms=scrub_ms,
         attributes={
             "tokens_masked": len(scrub.mappings),
+            "quarantined_directives_count": len(scrub.quarantined_directives),
             "detected_bank_refs_count": len(scrub.detected_accounts) + len(scrub.detected_ifscs),
         },
     ))

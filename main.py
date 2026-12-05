@@ -35,6 +35,7 @@ POLICY_VERSION = "2026.12.three-way-v1"
 # Per-IP rate limiter & global inference safety cap
 _ip_hits: dict[str, list[float]] = defaultdict(list)
 _global_llm_count = 0
+_otlp_probe_cache: tuple[float, str] | None = None
 MAX_RPM_PER_IP = int(os.getenv("MAX_RPM_PER_IP", "90"))
 MAX_GLOBAL_LLM_CALLS = int(os.getenv("MAX_GLOBAL_LLM_CALLS", "2500"))
 
@@ -249,14 +250,53 @@ async def capabilities():
         except Exception as exc:
             worker_health = f"unreachable:{type(exc).__name__}"
 
-    otlp_url = os.getenv("INFRIQA_OTLP_ENDPOINT", "https://infriqa.ai/api/agent-ops/traces/ingest/otel-json")
+    global _otlp_probe_cache
+    otlp_url = os.getenv("INFRIQA_OTLP_ENDPOINT", "https://infriqa.ai/api/agent-ops/traces/ingest/otel-json").strip()
     otlp_status = "unprobed"
-    try:
-        async with httpx.AsyncClient(timeout=3.0) as client:
-            r = await client.post(otlp_url, json={"resourceSpans": []})
-            otlp_status = f"http_{r.status_code}"
-    except Exception as exc:
-        otlp_status = f"err:{type(exc).__name__}"
+    if not otlp_url or os.getenv("DISABLE_REMOTE_OTLP", "").lower() == "true":
+        otlp_status = "local_only"
+    elif _otlp_probe_cache and (time.time() - _otlp_probe_cache[0]) < 60.0 and _otlp_probe_cache[1] in ("http_200", "http_201", "http_202"):
+        otlp_status = _otlp_probe_cache[1]
+    else:
+        try:
+            now_ns = time.time_ns()
+            probe_payload = {
+                "resourceSpans": [
+                    {
+                        "resource": {
+                            "attributes": [
+                                {"key": "service.name", "value": {"stringValue": "payproof-firewall"}},
+                            ]
+                        },
+                        "scopeSpans": [
+                            {
+                                "scope": {"name": "payproof.capabilities", "version": "1.0.0"},
+                                "spans": [
+                                    {
+                                        "traceId": uuid.uuid4().hex,
+                                        "spanId": uuid.uuid4().hex[:16],
+                                        "name": "payproof.capabilities_probe",
+                                        "kind": 1,
+                                        "startTimeUnixNano": str(now_ns),
+                                        "endTimeUnixNano": str(now_ns + 1_000_000),
+                                        "attributes": [
+                                            {"key": "probe", "value": {"stringValue": "capabilities"}},
+                                        ],
+                                        "status": {"code": 1},
+                                    }
+                                ],
+                            }
+                        ],
+                    }
+                ]
+            }
+            async with httpx.AsyncClient(timeout=3.0) as client:
+                r = await client.post(otlp_url, json=probe_payload)
+                otlp_status = f"http_{r.status_code}"
+                if r.status_code in (200, 201, 202):
+                    _otlp_probe_cache = (time.time(), otlp_status)
+        except Exception as exc:
+            otlp_status = f"err:{type(exc).__name__}"
 
     api_key = os.getenv("OPENAI_API_KEY", "").strip()
     base_url = os.getenv("OPENAI_BASE_URL", "https://api.groq.com/openai/v1").rstrip("/")

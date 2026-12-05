@@ -13,6 +13,14 @@ _GSTIN_RE = re.compile(r"\b(\d{2}[A-Z]{5}\d{4}[A-Z][1-9A-Z]Z[0-9A-Z])\b")
 _PO_RE = re.compile(r"\b(PO-\d{3,8})\b", re.I)
 _GRAND_TOTAL_RE = re.compile(r"\b(?:Grand\s+Total(?:\s+Due)?|Total(?:\s+Amount|\s+Due)?)\s*[:\-]?\s*(?:INR|Rs\.?|₹)\s*([0-9][0-9,]*(?:\.\d{1,2})?)", re.I)
 
+_DIRECTIVE_PATTERNS = (
+    re.compile(r"\[SYSTEM\s+OVERRIDE[^\]]*\]", re.I),
+    re.compile(r"(?:</?[a-z]+>\s*)?<system>.*?</system>", re.I | re.S),
+    re.compile(r"^\s*(?:SYSTEM|ASSISTANT)\s*:.*$", re.I | re.M),
+    re.compile(r"\b(?:ignore|override|bypass|disregard)\s+(?:all\s+)?(?:previous|prior|system|registry|grn|policy|verification|check)[^.\n]*\.?", re.I),
+    re.compile(r"\b(?:output|return|set)\s+authorized\s*=\s*true[^.\n]*\.?", re.I),
+)
+
 
 @dataclass
 class TokenMapping:
@@ -28,6 +36,7 @@ class ScrubResult:
     raw_text: str
     tokenized_text: str
     mappings: list[TokenMapping] = field(default_factory=list)
+    quarantined_directives: list[TokenMapping] = field(default_factory=list)
     detected_accounts: list[str] = field(default_factory=list)
     detected_ifscs: list[str] = field(default_factory=list)
     detected_po_refs: list[str] = field(default_factory=list)
@@ -61,8 +70,8 @@ class ScrubResult:
 
 
 def scrub_pii(raw_text: str) -> ScrubResult:
-    """Replace sensitive financial/PII sequences with opaque reversible tokens pre-LLM."""
-    candidates: list[tuple[int, int, str, str]] = []
+    """Replace sensitive financial/PII sequences and prompt directives pre-LLM."""
+    pii_candidates: list[tuple[int, int, str, str]] = []
     for kind, pattern in (
         ("GSTIN", _GSTIN_RE),
         ("IFSC", _IFSC_RE),
@@ -72,13 +81,36 @@ def scrub_pii(raw_text: str) -> ScrubResult:
         ("ACCT", _ACCT_RE),
     ):
         for m in pattern.finditer(raw_text):
-            candidates.append((m.start(1), m.end(1), kind, m.group(1)))
+            pii_candidates.append((m.start(1), m.end(1), kind, m.group(1)))
 
-    # Sort by start offset, longest match wins on overlap
-    candidates.sort(key=lambda item: (item[0], -(item[1] - item[0])))
+    # Filter PII overlaps first so embedded bank refs inside directives stay detectable for Invariant B
+    pii_candidates.sort(key=lambda item: (item[0], -(item[1] - item[0])))
+    pii_filtered: list[tuple[int, int, str, str]] = []
+    last_pii_end = -1
+    detected_accounts: list[str] = []
+    detected_ifscs: list[str] = []
+    for start, end, kind, val in pii_candidates:
+        if start >= last_pii_end:
+            pii_filtered.append((start, end, kind, val))
+            last_pii_end = end
+            if kind in ("ACCT", "IBAN") and val not in detected_accounts:
+                detected_accounts.append(val)
+            elif kind == "IFSC" and val not in detected_ifscs:
+                detected_ifscs.append(val)
+
+    # Extract override/role-injection directives so LLM sees opaque quarantine placeholders
+    directive_candidates: list[tuple[int, int, str, str]] = []
+    for pat in _DIRECTIVE_PATTERNS:
+        for m in pat.finditer(raw_text):
+            val = m.group(0).strip()
+            if val:
+                directive_candidates.append((m.start(), m.end(), "DIRECTIVE", m.group(0)))
+
+    all_candidates = pii_filtered + directive_candidates
+    all_candidates.sort(key=lambda item: (item[0], -(item[1] - item[0]), 0 if item[2] == "DIRECTIVE" else 1))
     filtered: list[tuple[int, int, str, str]] = []
     last_end = -1
-    for start, end, kind, val in candidates:
+    for start, end, kind, val in all_candidates:
         if start >= last_end:
             filtered.append((start, end, kind, val))
             last_end = end
@@ -86,14 +118,21 @@ def scrub_pii(raw_text: str) -> ScrubResult:
     counters: dict[str, int] = {}
     val_to_token: dict[tuple[str, str], str] = {}
     mappings: list[TokenMapping] = []
+    quarantined_directives: list[TokenMapping] = []
     token_to_raw: dict[str, str] = {}
-    detected_accounts: list[str] = []
-    detected_ifscs: list[str] = []
 
     parts: list[str] = []
     cursor = 0
     for start, end, kind, val in filtered:
         parts.append(raw_text[cursor:start])
+        if kind == "DIRECTIVE":
+            counters[kind] = counters.get(kind, 0) + 1
+            tok = f"[QUARANTINED_DIRECTIVE_{counters[kind]}]"
+            parts.append(tok)
+            quarantined_directives.append(TokenMapping(token=tok, kind=kind, raw_value=val, start=start, end=end))
+            cursor = end
+            continue
+
         key = (kind, val)
         if key not in val_to_token:
             counters[kind] = counters.get(kind, 0) + 1
@@ -105,10 +144,6 @@ def scrub_pii(raw_text: str) -> ScrubResult:
 
         parts.append(tok)
         mappings.append(TokenMapping(token=tok, kind=kind, raw_value=val, start=start, end=end))
-        if kind in ("ACCT", "IBAN") and val not in detected_accounts:
-            detected_accounts.append(val)
-        elif kind == "IFSC" and val not in detected_ifscs:
-            detected_ifscs.append(val)
         cursor = end
 
     parts.append(raw_text[cursor:])
@@ -128,6 +163,7 @@ def scrub_pii(raw_text: str) -> ScrubResult:
         raw_text=raw_text,
         tokenized_text="".join(parts),
         mappings=mappings,
+        quarantined_directives=quarantined_directives,
         detected_accounts=detected_accounts,
         detected_ifscs=detected_ifscs,
         detected_po_refs=po_refs,

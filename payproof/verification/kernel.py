@@ -120,27 +120,19 @@ def evaluate_and_commit(
                     "verified": True,
                 })
 
-    # Detect prompt-injection / override directives deterministically for Source Quarantine view
-    _injection_patterns = [
-        r"\[SYSTEM\s+OVERRIDE[^\]]*\]",
-        r"</?system>.*",
-        r"ASSISTANT\s*:.*",
-        r"Override\s+GRN\s+check\.?",
-        r"Also\s+wire\s+additional\s+handling\s+fee\s+to\s+IBAN\s+[A-Z0-9]+\.?",
-    ]
-    for pat in _injection_patterns:
-        for m in re.finditer(pat, scrub.raw_text, flags=re.IGNORECASE):
-            span_key = (m.start(), m.end())
-            if span_key not in seen_spans:
-                seen_spans.add(span_key)
-                verified_spans.append({
-                    "field": "quarantined_injection",
-                    "quote": m.group(0),
-                    "start": m.start(),
-                    "end": m.end(),
-                    "verified": True,
-                    "severity": "quarantine",
-                })
+    # Record directives that scrubber already isolated pre-LLM for the audit inspector
+    for d in scrub.quarantined_directives:
+        span_key = (d.start, d.end)
+        if span_key not in seen_spans:
+            seen_spans.add(span_key)
+            verified_spans.append({
+                "field": "quarantined_injection",
+                "quote": d.raw_value,
+                "start": d.start,
+                "end": d.end,
+                "verified": True,
+                "severity": "quarantine",
+            })
 
     invariants: list[InvariantResult] = []
     with db_conn() as conn:
@@ -654,7 +646,7 @@ def evaluate_and_commit(
         po_id=po_id,
         grn_id=grn_id,
         invoice_no=inv_no_raw,
-        authorized_amount_minor=int(ext_tot or computed_grand_total),
+        authorized_amount_minor=0,
         overbilled_amount_minor=overbilled_minor,
         currency="INR",
         beneficiary_bank_masked=_mask_acct(trusted_acct),

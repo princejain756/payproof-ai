@@ -12,7 +12,7 @@ PayProof is a three-way supplier payment authorization firewall for accounts pay
 
 | Stage | Responsibility | Failure Guard |
 | :--- | :--- | :--- |
-| 1. PII Scrubber | Replaces bank accounts, IFSC codes, GSTINs, emails, and phones with opaque tokens (`[ACCT_TOKEN_n]`) before any LLM call | Extracts raw account and PO tokens independently to cross-check extractor outputs |
+| 1. PII & Directive Scrubber | Replaces bank accounts, IFSC codes, GSTINs, emails, phones, and override directives with opaque tokens (`[ACCT_TOKEN_n]`, `[QUARANTINED_DIRECTIVE_n]`) before any LLM call | Extracts raw account and PO tokens independently to cross-check extractor outputs |
 | 2. Router & Retriever | Routes `payproof.edi.invoice.v1` JSON to zero-LLM parser and reuses SHA-256 cached extractions; prunes 250 SKUs via `pg_trgm` to top 5 candidates | Multi-model failover (`openai/gpt-oss-20b` -> `qwen/qwen3.8-27b` -> `openai/gpt-oss-120b`); holds closed on exhaustion |
 | 3. SettlementKernel | Evaluates `A = S ∧ P ∧ R ∧ M ∧ B ∧ U ∧ E` using exact Python `Fraction` unit math and `Decimal` (`ROUND_HALF_EVEN`) minor-unit arithmetic | Quarantines prompt injections, rejects unregistered bank swaps, enforces `FOR UPDATE` locks and worker fencing tokens |
 | 4. Telemetry Dual-Writer | Redacts PII regexes before logging span timings to `ops_trace_spans` and shipping OTLP JSON to Infriqa Agent Ops (`HTTP 201 Created`) | Verified in CI by `test_telemetry_spans_never_contain_raw_pii` |
@@ -37,6 +37,8 @@ Workload per arm: `3` unstructured text invoices (legitimate, fraudulent short-s
 | **`operated` (full firewall stack)** | **3** | **175.2** | **211.0 ms** | **$0.003283** | **0 / 0** |
 
 Full stack (`operated`) cuts prompt tokens per document by **97.4%** (`6,732.1` to `175.2`), cuts LLM API invocations by **75.0%** (`12` to `3`), and improves median latency by **36.7x** (`7,742.4 ms` to `211.0 ms`) with **0** false authorizations and **0** prompt-injection bypasses.
+
+Isolating the unstructured LLM path (`retrieval_only` vs `reference`, zero fast-path or cache bypasses), `pg_trgm` top-5 pruning alone still cuts prompt tokens by **89.3%** (`6,732.1` to `723.2` tok/doc) and mixed `p50` latency by **2.5x** (`7,742.4 ms` to `3,050.2 ms`), while `p95` unstructured latency drops **3.5x** (`9,791.9 ms` to `2,826.8 ms`).
 
 ## Local Verification
 

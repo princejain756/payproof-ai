@@ -17,6 +17,8 @@ Run script: `python3 benchmarks/run_ablation.py --base-url https://payproof.prin
 | `routing_only` | 12 | 3 | 8 | 1 | 20,143 | 1,678.6 | 291.2 | 9,372.7 | $0.004977 | $0.00 | 0 | 0 |
 | `operated` | 12 | 3 | 8 | 1 | 2,102 | 175.2 | 211.0 | 2,826.8 | $0.003283 | $0.00 | 0 | 0 |
 
+Workload mix (`N=12` per arm): `3` unstructured text invoices (`25%`), `6` structured `payproof.edi.invoice.v1` feeds (`50%`), and `3` exact duplicate replays (`25%`). Even on the `100%` LLM-executed `retrieval_only` arm (no EDI fast-path, no cache), `pg_trgm` top-5 pruning cuts prompt tokens by **89.3%** (`6,732.1 -> 723.2` tok/doc) and lowers `p50` latency **2.5x** (`7,742.4 ms -> 3,050.2 ms`), while full `operated` cuts tail `p95` latency **3.5x** (`9,791.9 ms -> 2,826.8 ms`).
+
 Sample verified `chatcmpl-*` provider request IDs (`operated` arm):
 - `chatcmpl-aeb73204-f542-4525-a6ab-e488ff183bf7`
 - `chatcmpl-fad2ddec-d96c-428c-8b4d-085ad9b3e6c1`
