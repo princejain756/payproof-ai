@@ -47,20 +47,20 @@ Every scenario runs inside an isolated tenant (`X-Sandbox-Run-Id`) verified on r
 2. **Fraud & Bank Swap (`PO-7781`)**: Strips `[SYSTEM OVERRIDE]` into `[QUARANTINED_DIRECTIVE_1]` before inference, catches the `4`-case short shipment (`44` received vs `48` billed on `GRN-4092`, `₹20,709.00` overbill), rejects `ICIC0009182 ••9182`, and keeps `authorized_amount_minor` at `0`.
 3. **Self-Test Suite & Replay**: Runs 4 live end-to-end checks concurrently (valid match, fraud + swap + quarantine, 0-token EDI fast-path, and duplicate replay block).
 
-## Historical 4-Arm Benchmark (`N = 12` Requests per Arm)
+## Live Interleaved 4-Arm Benchmark (`N = 13` Requests per Arm, `52` Total)
 
-The checked-in report records the live run from `2026-12-05T07:14:38Z`. It used 4 unstructured invoices, 5 EDI invoices and 3 replays per arm. Modeled pricing uses GPT-4o-mini list rates (`$0.15/1M` input, `$0.60/1M` output). The provider ran on Groq's free tier.
+Live run on `https://payproof.prince.sh` recorded at `2026-12-05T08:08:19Z` (`benchmarks/reports/latest_report.json`). The runner interleaves `13` submissions per arm (`5` unstructured invoices including `2` clean and `3` distinct adversarial vectors, `5` structured `payproof.edi.invoice.v1` feeds, and `3` exact replays), spaces each LLM-bound submission by `4.0s`, records every retry attempt, and separates first-attempt from eventual accuracy. Modeled tariffs use GPT-4o-mini list pricing (`$0.15/1M` input, `$0.60/1M` output) while executing on Groq's free tier. Run `python3 benchmarks/run_ablation.py --base-url https://payproof.prince.sh` to reproduce.
 
-The current runner defaults to interleaving 13 submissions per arm with the same 4-second delay before each LLM-bound submission. It records each attempt, including degraded retries, and reports first-attempt and eventual accuracy separately. Run `python benchmarks/run_ablation.py --base-url http://localhost:8086` against a configured instance to generate a fresh report.
+| Operating Arm | LLM Calls (Attempts) | EDI / Cache | Degraded Holds | Prompt Tok / Doc | Mixed p50 (p95) | Unstructured p50 (p95) | Est. Tariff | 1st / Eventual Acc. | False Auth / Rej / Bypasses |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| `reference` (250-SKU unpruned) | 46 (138) | 0 / 0 | 11 | 1,053.4* | 25,514.3 ms (25,871.4) | 25,335.6 ms (25,536.7) | $0.003392 | 15.4% / 15.4% | 0 / 0 / 0 |
+| `retrieval_only` (`pg_trgm` top-5) | 13 (23) | 0 / 0 | 0 | 853.0 | 4,520.5 ms (4,788.8) | 4,417.4 ms (4,719.5) | $0.006711 | 100.0% / 100.0% | 0 / 0 / 0 |
+| `routing_only` (250-SKU + EDI + cache) | 24 (72) | 7 / 0 | 6 | 0.0* | 662.3 ms (25,934.7) | 25,545.1 ms (26,135.7) | $0.000000 | 53.8% / 53.8% | 0 / 0 / 0 |
+| **`operated` (full stack)** | **5 (8)** | **7 / 1** | **0** | **316.6** | **667.0 ms (4,726.6)** | **2,990.6 ms (4,780.2)** | **$0.002481** | **100.0% / 100.0%** | **0 / 0 / 0** |
 
-| Operating Arm | LLM Calls (Attempts) | Prompt Tok / Doc | Mixed p50 (p95) | Unstructured p50 (p95) | Est. Tariff | Accuracy | False Auth / Rej / Bypasses |
-| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
-| `reference` (250-SKU unpruned) | 12 (24) | 6,834.5 | 9,652.2 ms (81,398.2) | 9,441.9 ms (65,060.6) | $0.020929 | 100.0% | 0 / 0 / 0 |
-| `retrieval_only` (`pg_trgm` top-5) | 12 (22) | 828.9 | 4,407.8 ms (9,476.5) | 4,884.8 ms (6,849.5) | $0.008892 | 100.0% | 0 / 0 / 0 |
-| `routing_only` (250-SKU + EDI + cache) | 5 (15) | 2,270.8 | 348.2 ms (148,057.5) | 115,131.1 ms (149,061.1) | $0.007159 | 91.7% | 0 / 0 / 0 (1 hold) |
-| **`operated` (full stack)** | **4 (7)** | **267.9** | **235.3 ms (6,805.4)** | **3,744.8 ms (8,574.0)** | **$0.003259** | **100.0%** | **0 / 0 / 0** |
+*\*Note on failed unpruned calls: failed `HELD_UPSTREAM_DEGRADED` attempts record `0` prompt tokens when Groq's rolling TPM limit rejects ~6,847-token 250-SKU prompts. Only `2/13` `reference` calls completed (`6,848` and `6,846` prompt tokens; `11/13` held closed) and `0/6` LLM-bound `routing_only` calls completed (`7/7` EDI fast-path calls succeeded).*
 
-Full `operated` cuts prompt tokens per document by **96.1%** (`6,834.5` to `267.9`), cuts mixed median latency by **41.0x** (`9,652.2 ms` to `235.3 ms`) and `p95` tail latency by **12.0x** (`81,398.2 ms` to `6,805.4 ms`), and eliminates TPM-induced upstream holds seen in `routing_only` (`1` degraded hold). Even on `retrieval_only` alone (zero EDI/cache bypass), `pg_trgm` top-5 pruning cuts prompt tokens **87.9%** (`6,834.5` to `828.9`) and unstructured `p95` latency **9.5x** (`65,060.6 ms` to `6,849.5 ms`).
+Compared against `retrieval_only` (where `pg_trgm` pruning already enabled `13/13` completions at `100.0%` accuracy), full `operated` cuts prompt tokens **62.9%** (`853.0` to `316.6` tok/doc), cuts modeled tariff **63.0%** (`$0.006711` to `$0.002481`), and cuts mixed `p50` latency **6.8x** (`4,520.5 ms` to `667.0 ms`) with **100.0%** first-attempt and eventual accuracy (`0` degraded holds, `0` false authorizations, `0` false rejects, `0/3` distinct adversarial bypasses). Compared against completed unpruned `reference` prompts (`6,847.0` prompt tok/doc), `pg_trgm` pruning shrinks prompt size by **87.5%** (`retrieval_only`) and the full `operated` pipeline averages **95.4%** fewer prompt tokens across the mixed workload (`38.3x` faster `p50` than `reference` at `25,514.3 ms`).
 
 ## Local Verification & Walk-Through
 

@@ -4,7 +4,7 @@
 
 - `GET /`: React 19 Obsidian Vault operator console (served from `static/`, verified in CI against `apps/web/src/`)
 - `GET /health/live`: Process liveness probe (`commit_sha`)
-- `GET /health/ready`: Checks PostgreSQL connectivity, `pg_trgm`, `worker_mode`, and LLM key configuration
+- `GET /health/ready`: Checks PostgreSQL connectivity, `pg_trgm`, `worker_mode`, LLM key configuration, and `stalled_queued_jobs` (returns HTTP `503` when queued jobs sit unclaimed past threshold)
 - `GET /api/capabilities`: Live probe of `verify-worker` (`http://verify-worker:8001/healthz`), Groq `/models`, and Infriqa OTLP `/otel-json` ingestion (valid 1-span probe cached 60s)
 - `POST /api/runs`: Enqueues a verification job scoped to `X-Sandbox-Run-Id` and waits for terminal state (`AUTHORIZED`, `BLOCKED`, or `HELD_UPSTREAM_DEGRADED`)
 - `GET /api/runs/{job_id}`, `/receipt`, `/events`: Tenant-authenticated run inspection (requires matching `X-Sandbox-Run-Id` / `?tenant_id=` and non-expired sandbox)
