@@ -4,10 +4,10 @@
 
 - `GET /`: React 19 operator console (served from `static/`, verified in CI against `apps/web/src/`)
 - `GET /health/live`: Process liveness probe (`commit_sha`)
-- `GET /health/ready`: Checks PostgreSQL connectivity, `pg_trgm`, `worker_mode`, fresh worker heartbeat count (`active_workers`), LLM key configuration, `stalled_queued_jobs`, and `expired_processing_jobs` (returns HTTP `503` when no active split worker heartbeat is recent, queued jobs sit unclaimed, or processing leases expire past `30s`)
-- `GET /api/capabilities`: Live probe of database role (`db_role="payproof_api"` on `api-web`), `verify-worker` (`http://verify-worker:8001/healthz`), configured OpenAI-compatible `/models` (`llm_probe`), Infriqa OTLP `/otel-json` ingestion (`http_201`), and `max_demo_llm_calls` / `max_global_llm_calls` headroom
-- `POST /api/runs`: Enqueues a verification job scoped to authenticated `org-*` bearer tenant or `X-Sandbox-Run-Id` demo tenant and waits for terminal state (`AUTHORIZED`, `BLOCKED`, or `HELD_UPSTREAM_DEGRADED`)
-- `GET /api/runs/{job_id}`, `/receipt`, `/events`: Enforces consistent bearer auth for `org-*` tenants (HTTP `403` on unauthenticated `org-*` headers/query params even in `demo_sandbox` mode) and sandbox isolation (`X-Sandbox-Run-Id` or `?tenant_id=`, 24h demo retention)
+- `GET /health/ready`: Checks PostgreSQL connectivity, `pg_trgm`, `worker_mode`, fresh worker heartbeat count (`active_workers`), LLM key configuration, `metrics_scope: demo_only`, `queue_healthy`, demo `stalled_queued_jobs`, and demo `expired_processing_jobs` (returns HTTP `503` when no active split worker heartbeat is recent, demo queues stall, or any production `org-*` job stalls past `30s` without exposing production job counts)
+- `GET /api/capabilities`: Coalesced, TTL-cached probe (`asyncio.Lock`) reporting `db_role="payproof_api"`, `worker-health` (`worker_db_role="payproof_worker"`, `worker_is_superuser=false`), configured OpenAI-compatible `/models` (`llm_probe`), Infriqa OTLP `/otel-json` ingestion (`http_201`), and `max_demo_llm_calls` / `max_global_llm_calls` headroom
+- `POST /api/runs`: Enforces `64 KiB` body limit (`HTTP 413`), bounded per-IP write rate limit (`HTTP 429`), and `HTTP 403` reservation of `diag-*` & unauthenticated `org-*`; enqueues verification job scoped to authenticated `org-*` bearer tenant or `X-Sandbox-Run-Id` demo tenant
+- `GET /api/runs/{job_id}`, `/receipt`, `/events`: Enforces bounded per-IP read rate limits (`HTTP 429`), SSE concurrency caps (`32` global / `4` per-IP), consistent bearer auth for `org-*` tenants (HTTP `403`), reserved `diag-*` (`HTTP 403`), and sandbox isolation (`X-Sandbox-Run-Id` or `?tenant_id=`, 24h demo retention)
 - `POST /api/selftest`: Runs 4 isolated end-to-end checks concurrently inside a reserved `diag-*` namespace (`triggered_by_tenant` recorded)
 - `POST /api/runs/crash-recovery-test`: Proxied from `api-web` (`payproof_api`) to `verify-worker:8001/internal/crash-recovery-test` with `X-Worker-Internal-Token` `hmac.compare_digest` verification (semaphore-guarded `2` concurrent slots, advisory-locked `diag-crash-% < 10` + global demo cap returning HTTP `429` on exhaustion) in a reserved `diag-crash-*` namespace; spawns a disposable worker subprocess acquiring `fencing_token=1`, delivers `SIGKILL` pre-settlement, backdates `lease_until`, reclaims lease at `fencing_token=2`, executes atomic settlement, and rejects a stale token-1 `evaluate_and_commit` attempt with zero extra rows committed
 - `GET /api/operate/metrics`: Returns demo-only (`metrics_scope: demo_only`, `is_demo = TRUE`) live database job dispositions alongside per-row, beneficiary/currency, and per-SKU DB-reconciled `benchmarks/reports/latest_report.json` (`benchmarks/run_ablation.py --reconcile-db`)
@@ -35,12 +35,12 @@ docker compose up -d --build
    docker compose exec -T postgres psql -U payproof -d payproof -c "DROP DATABASE IF EXISTS payproof_test;"
    ```
 4. **Release rollback & privilege boundary check**:
-    - Because `api-web` connects as `payproof_api` (zero direct table privileges; 3 `SECURITY DEFINER` RPCs only) while `verify-worker` connects as `payproof` (owner), adjacent-commit rollback verifies persisted PostgreSQL ledger/authorization survival across schema-compatible releases (production rollbacks must still target a security-compatible release so API/admission protections are preserved):
+    - Because `db-migrate` runs schema bootstrap once while `api-web` connects as zero-table `payproof_api` and `verify-worker` connects as `NOSUPERUSER` `payproof_worker`, adjacent-commit rollback verifies persisted PostgreSQL ledger/authorization survival across schema-compatible releases (production rollbacks must still target a security-compatible release so API/worker/admission protections are preserved):
     ```bash
     SHA=<previous-verified-sha>
     git worktree add --detach /tmp/payproof-rollback "$SHA"
     (cd /tmp/payproof-rollback && PAYPROOF_GIT_SHA="$SHA" docker compose -p payproof up -d --build --force-recreate verify-worker api-web)
-   curl -sf http://127.0.0.1:8086/health/ready | jq -e --arg sha "$SHA" '.db == "ok" and .commit_sha == $sha and .active_workers >= 1'
-   docker compose exec -T verify-worker python -c "import urllib.request; print(urllib.request.urlopen('http://127.0.0.1:8001/health/live').read().decode())" | jq -e --arg sha "$SHA" '.commit_sha == $sha'
-   curl -sf http://127.0.0.1:8086/api/capabilities | jq -e '.db_role == "payproof_api" and .worker_health == "http_200"'
-   ```
+    curl -sf http://127.0.0.1:8086/health/ready | jq -e --arg sha "$SHA" '.db == "ok" and .commit_sha == $sha and .active_workers >= 1'
+    docker compose exec -T verify-worker python -c "import urllib.request; print(urllib.request.urlopen('http://127.0.0.1:8001/health/live').read().decode())" | jq -e --arg sha "$SHA" '.commit_sha == $sha'
+    curl -sf http://127.0.0.1:8086/api/capabilities | jq -e '.db_role == "payproof_api" and .worker_health == "http_200"'
+    ```
