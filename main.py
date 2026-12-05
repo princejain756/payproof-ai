@@ -25,8 +25,7 @@ from payproof.fixtures_data import (
     STRUCTURED_EDI_JSON,
 )
 from payproof.ledger.db import close_pool, db_conn, has_pg_trgm, init_db
-from payproof.ledger.seed import ensure_catalog_seeded, ensure_tenant_seeded
-from payproof.telemetry.otlp import record_local_span
+from payproof.ledger.seed import ensure_catalog_seeded
 from payproof.worker import (
     CRASH_PROBE_PRESET,
     claim_next_job,
@@ -94,36 +93,40 @@ def _enqueue_job(
 ) -> str:
     started_ns = time.time_ns()
     started = time.perf_counter()
-    ensure_tenant_seeded(tenant_id)
     job_id = str(uuid.uuid4())
+    span_id = str(uuid.uuid4())
     payload_sha = hashlib.sha256(raw_text.encode("utf-8")).hexdigest()
     trace_id = uuid.uuid4().hex
+    duration_ms = round((time.perf_counter() - started) * 1000.0, 3)
+    end_ns = time.time_ns()
 
     with db_conn() as conn:
         with conn.cursor() as cur:
             cur.execute(
                 """
-                INSERT INTO verification_jobs (
-                    job_id, tenant_id, payload_sha256, mode, status,
-                    preset, simulate_upstream_timeout, allow_cache, raw_text, trace_id, commit_sha, policy_version
-                ) VALUES (%s, %s, %s, %s, 'QUEUED', %s, %s, %s, %s, %s, %s, %s)
+                SELECT enqueue_sandbox_verification(
+                    %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s
+                )
                 """,
                 (
-                    job_id, tenant_id, payload_sha, mode, preset, simulate_upstream_timeout,
-                    allow_cache, raw_text, trace_id, GIT_SHA, POLICY_VERSION,
+                    tenant_id,
+                    job_id,
+                    payload_sha,
+                    mode,
+                    preset,
+                    simulate_upstream_timeout,
+                    allow_cache,
+                    raw_text,
+                    trace_id,
+                    GIT_SHA,
+                    POLICY_VERSION,
+                    span_id,
+                    duration_ms,
+                    started_ns,
+                    end_ns,
                 ),
             )
-            record_local_span(
-                trace_id=trace_id,
-                job_id=job_id,
-                tenant_id=tenant_id,
-                stage_name="request_validation_and_enqueue",
-                status="ok",
-                duration_ms=(time.perf_counter() - started) * 1000,
-                start_time_ns=started_ns,
-                attributes={"preset": preset, "mode": mode, "payload_sha256": payload_sha[:12]},
-                cur=cur,
-            )
+            conn.commit()
     return job_id
 
 

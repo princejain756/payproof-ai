@@ -283,12 +283,17 @@ export default function App() {
   const isAuthorized = statusKey === "authorized";
   const isDegraded = statusKey === "held_upstream_degraded";
   const isBlocked = statusKey === "blocked";
+  const hasTerminalOutcome = Boolean(run && (isAuthorized || isBlocked || isDegraded));
 
   const invoiceTotalMinor =
     verdict?.reconciliation_columns?.incoming_invoice?.total_minor ??
-    verdict?.authorized_amount_minor ??
-    0;
-  const amountAuthorizedMinor = isAuthorized ? verdict?.authorized_amount_minor ?? 0 : 0;
+    (isAuthorized ? (verdict?.authorized_amount_minor ?? null) : null);
+  const amountAuthorizedMinor =
+    hasTerminalOutcome && !errorMsg
+      ? isAuthorized
+        ? (verdict?.authorized_amount_minor ?? 0)
+        : 0
+      : null;
   const discrepancyMinor = isBlocked ? verdict?.overbilled_amount_minor ?? 0 : 0;
   const failedInvariants = (verdict?.invariants ?? []).filter((i) => !i.passed && i.code !== "U");
   const quarantinedCount = (verdict?.highlighted_spans ?? []).filter(
@@ -641,12 +646,16 @@ export default function App() {
                   </p>
                 </div>
 
-                {/* Authorized Payout Readout (order-2 on mobile so ₹0.00 appears right below verdict; col-2 spanning rows on desktop!) */}
+                {/* Authorized Payout Readout (order-2 on mobile so readout appears right below verdict; col-2 spanning rows on desktop!) */}
                 <div className="order-2 lg:row-span-2 lg:text-right border-y lg:border-y-0 lg:border-l border-white/12 py-2.5 lg:py-0 lg:pl-6 shrink-0 min-w-fit space-y-1">
                   <div className="flex lg:justify-end items-baseline gap-3 text-xs text-slate-300 numeral">
                     <span>Invoice Total</span>
                     <span className="font-mono font-semibold text-slate-100">
-                      {formatMoneyFromMinor(invoiceTotalMinor, currency)}
+                      {invoiceTotalMinor != null
+                        ? formatMoneyFromMinor(invoiceTotalMinor, currency)
+                        : errorMsg || pendingRun
+                          ? "Unconfirmed"
+                          : "Pending"}
                     </span>
                   </div>
 
@@ -657,14 +666,20 @@ export default function App() {
                     <div
                       data-testid="amount-authorized"
                       className={`text-[30px] sm:text-[34px] font-bold tracking-tight font-mono numeral whitespace-nowrap leading-none pt-0.5 ${
-                        isAuthorized
-                          ? "text-emerald-400"
-                          : isBlocked
-                            ? "text-rose-400"
-                            : "text-amber-300"
+                        amountAuthorizedMinor == null
+                          ? "text-amber-300"
+                          : isAuthorized
+                            ? "text-emerald-400"
+                            : isBlocked
+                              ? "text-rose-400"
+                              : "text-amber-300"
                       }`}
                     >
-                      {formatMoneyFromMinor(amountAuthorizedMinor, currency)}
+                      {amountAuthorizedMinor != null
+                        ? formatMoneyFromMinor(amountAuthorizedMinor, currency)
+                        : errorMsg || pendingRun
+                          ? "Unconfirmed"
+                          : "Pending"}
                     </div>
                   </div>
 

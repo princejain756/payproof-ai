@@ -314,20 +314,126 @@ def _supplier_grounded(
     return True, gstin_matched, f"Matched {vendor['legal_name']} ({target_vid}). {gstin_detail}"
 
 
+_BUYER_CONTEXT_RE = re.compile(
+    r"\b(?:buyer|bill\s+to|billed\s+to|ship\s+to|shipped\s+to|customer|consignee|recipient|client|purchaser)\b",
+    re.I,
+)
+_SUPPLIER_CONTEXT_RE = re.compile(
+    r"\b(?:supplier|vendor|seller|from|remit\s+to|issued\s+by)\b",
+    re.I,
+)
+_EDI_BUYER_GSTIN_LINE_RE = re.compile(
+    r'["\']?(?:buyer|customer|bill_to|ship_to|consignee|recipient|purchaser)_gstin["\']?\s*:',
+    re.I,
+)
+
+
+def _extract_supplier_gstins(source_text: str, source_edi: dict | None) -> list[str]:
+    """Partition supplier GSTINs from labeled buyer/consignee GSTINs."""
+    found: list[str] = []
+    if source_edi is not None:
+        edi_gstin = str(source_edi.get("vendor_gstin") or "").strip().upper()
+        if edi_gstin and _GSTIN_RE.fullmatch(edi_gstin):
+            found.append(edi_gstin)
+        for line in source_text.splitlines():
+            if _EDI_BUYER_GSTIN_LINE_RE.search(line):
+                continue
+            for m in _GSTIN_RE.finditer(line):
+                g = m.group(1).upper()
+                if g not in found:
+                    found.append(g)
+        return found
+
+    lines = source_text.splitlines()
+    for idx, line in enumerate(lines):
+        for m in _GSTIN_RE.finditer(line):
+            prefix = line[:m.start(1)]
+            if _BUYER_CONTEXT_RE.search(prefix) and not _SUPPLIER_CONTEXT_RE.search(prefix):
+                continue
+            if not _SUPPLIER_CONTEXT_RE.search(prefix):
+                is_buyer_block = False
+                steps = 0
+                for back in range(idx - 1, -1, -1):
+                    prev = lines[back].strip()
+                    if not prev:
+                        break
+                    steps += 1
+                    if _SUPPLIER_CONTEXT_RE.search(prev) and not _BUYER_CONTEXT_RE.search(prev):
+                        break
+                    if _BUYER_CONTEXT_RE.search(prev):
+                        is_buyer_block = True
+                        break
+                    if steps >= 3:
+                        break
+                if is_buyer_block:
+                    continue
+            g = m.group(1).upper()
+            if g not in found:
+                found.append(g)
+    return found
+
+
 def _currency_grounded(raw_text: str, po_currency: str) -> bool:
     currency = po_currency.upper()
     if currency == "INR":
-        return bool(re.search(r"\b(?:INR|Rs)\b|₹", raw_text, re.I))
-    return bool(re.search(rf"\b{re.escape(currency)}\b", raw_text))
+        return bool(
+            re.search(
+                r"(?:(?:₹|\bRs\.?|\bINR\b)\s*[0-9][\d,]*(?:\.\d{1,2})?|"
+                r"[0-9][\d,]*(?:\.\d{1,2})?\s*(?:INR|Rs\.?)\b|"
+                r'["\']?currency["\']?\s*[:\-]\s*["\']?(?:INR|Rs\.?|₹)["\']?)',
+                raw_text,
+                re.I,
+            )
+        )
+    sym = {"USD": r"\$", "EUR": r"€", "GBP": r"£"}.get(currency)
+    code_pat = rf"\b{re.escape(currency)}\b"
+    marker = f"(?:{code_pat}|{sym})" if sym else code_pat
+    return bool(
+        re.search(
+            rf"(?:{marker}\s*[0-9][\d,]*(?:\.\d{{1,2}})?|"
+            rf"[0-9][\d,]*(?:\.\d{{1,2}})?\s*{marker}|"
+            rf'["\']?currency["\']?\s*[:\-]\s*["\']?{code_pat}["\']?)',
+            raw_text,
+            re.I,
+        )
+    )
+
+
+_SPEC_DIM_INCH_RE = re.compile(r"(?<![\w./-])(\d+(?:/\d+)?(?:\.\d+)?)\s*-?\s*inch(?:es)?\b", re.I)
+_SPEC_DN_MM_RE = re.compile(r"\b(?:dn\s*(\d+)|(\d+(?:\.\d+)?)\s*mm)\b", re.I)
+_SPEC_MODEL_RE = re.compile(r"\b(\d{3,})(?:-[a-z0-9]+)?\b", re.I)
+_SKU_SPEC_STRIP_RE = re.compile(r"\b(?:[a-z0-9/.-]*\d[a-z0-9/.-]*|inch|inches)\b", re.I)
 
 
 def _item_grounded(text: str, sku_id: str, po_line: dict) -> bool:
     for label in (sku_id, *po_line["sku_aliases"]):
         if label and re.search(rf"(?<![\w-]){re.escape(label)}(?![\w-])", text, re.I):
             return True
-    name_tokens = set(re.findall(r"[^\W_]{4,}", po_line["sku_name"].casefold()))
-    source_tokens = set(re.findall(r"[^\W_]{4,}", text.casefold()))
-    return sum(any(c.isalpha() for c in token) for token in name_tokens & source_tokens) >= 2
+
+    lower_name = po_line["sku_name"].casefold()
+    lower_text = text.casefold()
+    clean_name = _SKU_SPEC_STRIP_RE.sub(" ", lower_name)
+    name_alpha = set(re.findall(r"[a-z]{4,}", clean_name))
+    source_alpha = set(re.findall(r"[a-z]{4,}", lower_text))
+    if not name_alpha or len(name_alpha & source_alpha) < min(3, len(name_alpha)):
+        return False
+
+    name_inches = {m.group(1) for m in _SPEC_DIM_INCH_RE.finditer(lower_name)}
+    text_inches = {m.group(1) for m in _SPEC_DIM_INCH_RE.finditer(lower_text)}
+    if name_inches and text_inches and not (text_inches <= name_inches):
+        return False
+
+    name_dn_mm = {m.group(1) or m.group(2) for m in _SPEC_DN_MM_RE.finditer(lower_name)}
+    text_dn_mm = {m.group(1) or m.group(2) for m in _SPEC_DN_MM_RE.finditer(lower_text)}
+    if name_dn_mm and text_dn_mm and not (text_dn_mm <= name_dn_mm):
+        return False
+
+    name_models = {m.group(1) for m in _SPEC_MODEL_RE.finditer(lower_name)}
+    text_models = {m.group(1) for m in _SPEC_MODEL_RE.finditer(lower_text)}
+    if name_models and text_models and not (name_models & text_models):
+        return False
+
+    return True
 
 
 def _source_quantities(text: str) -> set[tuple[Fraction, str]]:
@@ -481,7 +587,7 @@ def _evaluate_in_tx(cur, job_id, tenant_id, fencing_token, scrub, extraction, co
     for directive in sorted(scrub.quarantined_directives, key=lambda d: d.start, reverse=True):
         source_text = source_text[:directive.start] + " " * (directive.end - directive.start) + source_text[directive.end:]
     source_edi = try_parse_structured_edi(source_text, scrub)
-    source_gstins = list(dict.fromkeys(m.group(1).upper() for m in _GSTIN_RE.finditer(source_text)))
+    source_gstins = _extract_supplier_gstins(source_text, source_edi)
 
     invariants: list[InvariantResult] = []
 
@@ -692,7 +798,9 @@ def _evaluate_in_tx(cur, job_id, tenant_id, fencing_token, scrub, extraction, co
         m_details.append(f"Invoice currency differs from purchase order currency {po['currency']}")
 
     source_totals = extract_labeled_totals_minor(source_text) if source_edi is None else []
-    unresolved_adjustment = bool(source_edi is None and _UNRESOLVED_ADJUSTMENT_RE.search(source_text))
+    edi_unresolved = bool(source_edi and source_edi.get("edi_unresolved_adjustment"))
+    edi_payable_conflict = bool(source_edi and source_edi.get("edi_payable_conflict"))
+    unresolved_adjustment = edi_unresolved or bool(source_edi is None and _UNRESOLVED_ADJUSTMENT_RE.search(source_text))
     if (
         computed_subtotal_minor <= 0
         or not 0 < computed_grand_total <= 2**63 - 1
@@ -702,6 +810,9 @@ def _evaluate_in_tx(cur, job_id, tenant_id, fencing_token, scrub, extraction, co
     ):
         m_ok = False
         m_details.append(f"Invoice math mismatch: billed {ext_tot} minor units vs computed {computed_grand_total}")
+    elif edi_payable_conflict:
+        m_ok = False
+        m_details.append("Structured EDI payable balance disagrees with computed total")
     elif unresolved_adjustment:
         m_ok = False
         m_details.append("Unresolved deposit, credit, advance, or tax deduction requires manual payable reconciliation")
@@ -793,7 +904,12 @@ def _evaluate_in_tx(cur, job_id, tenant_id, fencing_token, scrub, extraction, co
     inv_grounded = bool(norm_inv) and len(labeled_invs) == 1 and norm_inv == labeled_invs[0]
     money_grounded = _money_grounded(source_text, computed_grand_total, source_lines, structured=source_edi is not None)
     if source_edi is not None:
-        money_grounded = money_grounded and source_edi["total_minor"] == computed_grand_total
+        money_grounded = (
+            money_grounded
+            and source_edi["total_minor"] == computed_grand_total
+            and not unresolved_adjustment
+            and not edi_payable_conflict
+        )
     else:
         money_grounded = (
             money_grounded

@@ -79,6 +79,26 @@ def record_local_span(
     return span
 
 
+def mark_job_spans_retry_pending(job_id: str) -> str:
+    """Mark unsent job spans as retry_pending in DB so background drain ships them off the claim path."""
+    endpoint = os.getenv("INFRIQA_OTLP_ENDPOINT", "https://infriqa.ai/api/agent-ops/traces/ingest/otel-json").strip()
+    if not endpoint or os.getenv("DISABLE_REMOTE_OTLP", "").lower() == "true":
+        return "local_only"
+    with db_conn() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                UPDATE ops_trace_spans
+                SET otlp_delivery_status = 'retry_pending'
+                WHERE job_id = %s
+                  AND otlp_delivery_status IN ('recorded_local', 'pending')
+                """,
+                (job_id,),
+            )
+            conn.commit()
+    return "retry_pending"
+
+
 async def export_otlp_trace(
     trace_id: str,
     job_id: str,
@@ -171,7 +191,10 @@ async def drain_pending_otlp_traces(limit: int = 5, target_job_id: str | None = 
                 WHERE j.status IN ('AUTHORIZED', 'BLOCKED', 'HELD_UPSTREAM_DEGRADED')
                   AND s.otlp_delivery_status IN ('retry_pending', 'recorded_local', 'pending')
                   AND j.updated_at > NOW() - INTERVAL '24 hours'
-                  AND j.updated_at < NOW() - INTERVAL '2 seconds'
+                  AND (
+                      s.otlp_delivery_status = 'retry_pending'
+                      OR j.updated_at < NOW() - INTERVAL '2 seconds'
+                  )
                   AND (%s::uuid IS NULL OR j.job_id = %s::uuid)
                 ORDER BY j.updated_at ASC
                 LIMIT %s

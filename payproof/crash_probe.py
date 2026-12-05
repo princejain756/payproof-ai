@@ -43,7 +43,7 @@ async def run_crash_recovery_probe(tenant_prefix: str) -> dict:
                 tenant_id=tid,
                 stage_name="request_validation_and_enqueue",
                 status="ok",
-                duration_ms=1.0,
+                duration_ms=round((time.perf_counter() - t0) * 1000.0, 3),
                 start_time_ns=started_ns,
                 attributes={"preset": CRASH_PROBE_PRESET, "mode": "operated", "payload_sha256": payload_sha[:12]},
                 cur=cur,

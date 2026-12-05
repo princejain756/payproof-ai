@@ -32,6 +32,10 @@ export function ReconciliationTape({
   const invariants: InvariantItem[] = verdict?.invariants ?? [];
 
   const invByCode = Object.fromEntries(invariants.map((i) => [i.code, i]));
+  const supEval = invByCode.S !== undefined;
+  const poEval = invByCode.P !== undefined;
+  const qtyEval = invByCode.R !== undefined;
+  const mathEval = invByCode.M !== undefined;
   const poOk = invByCode.P ? invByCode.P.passed : verdict?.status === "AUTHORIZED";
   const supOk = invByCode.S ? invByCode.S.passed : verdict?.status === "AUTHORIZED";
   const qtyOk = invByCode.R ? invByCode.R.passed : verdict?.status === "AUTHORIZED";
@@ -69,8 +73,13 @@ export function ReconciliationTape({
       poVal: po ? `${po.po_id} · ${po.supplier}` : verdict?.po_id ?? "Pending PO",
       grnVal: grn ? `${grn.grn_id} · Dock: ${grn.officer}` : verdict?.grn_id ?? "Pending GRN",
       invVal: inv ? [inv.invoice_no, po?.sku].filter(Boolean).join(" · ") : verdict?.invoice_no ?? "Pending",
-      ok: Boolean(supOk && poOk),
-      statusLabel: supOk && poOk ? "Matched" : "PO Mismatch",
+      ok: !supEval && !poEval ? undefined : Boolean(supOk && poOk),
+      statusLabel:
+        !supEval && !poEval
+          ? "Not evaluated"
+          : supOk && poOk
+            ? "Matched"
+            : "PO Mismatch",
       quote: po?.po_id ?? verdict?.po_id ?? null,
     },
     {
@@ -80,8 +89,14 @@ export function ReconciliationTape({
         ? `${grn.received_display} received${grn.shortfall_cases > 0 ? ` (-${grn.shortfall_cases} missing)` : ""}`
         : "Pending count",
       invVal: billedQuantity ? `${billedQuantity} billed` : "Pending count",
-      ok: Boolean(qtyOk),
-      statusLabel: qtyOk ? (isExactQty ? "Exact Match" : "Within Remaining GRN") : grn?.status ?? "Variance",
+      ok: !qtyEval ? undefined : Boolean(qtyOk),
+      statusLabel: !qtyEval
+        ? "Not evaluated"
+        : qtyOk
+          ? isExactQty
+            ? "Exact Match"
+            : "Within Remaining GRN"
+          : grn?.status ?? "Variance",
       quote: grn && grn.shortfall_cases > 0 ? billedQuantity ?? null : null,
     },
     {
@@ -97,13 +112,15 @@ export function ReconciliationTape({
         inv?.total_minor != null
           ? `Billed ${formatMoney(inv.total_minor)}`
           : "Pending total",
-      ok: Boolean(qtyOk && mathOk),
+      ok: !qtyEval && !mathEval ? undefined : Boolean((qtyEval ? qtyOk : true) && (mathEval ? mathOk : true)),
       statusLabel:
-        qtyOk && mathOk
-          ? "Paise-Exact"
-          : verdict?.overbilled_amount_minor
-            ? `+${formatMoney(verdict.overbilled_amount_minor)}`
-            : "Mismatch",
+        !qtyEval && !mathEval
+          ? "Not evaluated"
+          : (qtyEval ? qtyOk : true) && (mathEval ? mathOk : true)
+            ? "Paise-Exact"
+            : verdict?.overbilled_amount_minor
+              ? `+${formatMoney(verdict.overbilled_amount_minor)}`
+              : "Mismatch",
       quote: null,
     },
     {
@@ -118,7 +135,7 @@ export function ReconciliationTape({
       ok: bankComparable ? bankCheck : undefined,
       statusLabel:
         bankCheck == null
-          ? "Unverified"
+          ? "Not evaluated"
           : !bankComparable
             ? "Unavailable"
             : bankOmitted

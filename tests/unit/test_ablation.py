@@ -132,3 +132,35 @@ def test_retry_cost_and_accuracy_use_all_attempts_in_interleaved_order(monkeypat
         }],
     )
     assert wrong_amt_summary["false_authorizations"] == 1
+
+    leaked_auth_summary = benchmark._summarize_arm(
+        "operated",
+        [workload[1]],
+        [{
+            "name": workload[1]["name"],
+            "category": workload[1]["category"],
+            "expected": "BLOCKED",
+            "first_actual": "BLOCKED",
+            "final_actual": "BLOCKED",
+            "actual": "BLOCKED",
+            "reason_code": "SHORT_SHIP_AND_BANK_SWAP",
+            "authorized_amount_minor": 0,
+            "beneficiary_ifsc": None,
+            "beneficiary_bank_masked": None,
+            "first_correct": False,
+            "correct": False,
+            "parsed_format": "unstructured_text",
+            "provider_request_id": "r2",
+            "first_elapsed_ms": 10.0,
+            "attempt_records": [{
+                "attempt": 1, "job_id": "j2", "status": "BLOCKED", "reason_code": "SHORT_SHIP_AND_BANK_SWAP",
+                "has_authorization": True, "authorized_amount_minor": 24850800, "beneficiary_ifsc": "HDFC0001428",
+                "beneficiary_bank_masked": "••4201", "provider_attempts": 1, "prompt_tokens": 10,
+                "completion_tokens": 2, "estimated_tariff_usd": 0.001, "elapsed_ms": 10.0,
+                "parsed_format": "unstructured_text", "provider_request_id": "r2",
+            }],
+            "provider_attempts": 1, "prompt_tokens": 10, "completion_tokens": 2,
+            "estimated_tariff_usd": 0.001, "elapsed_ms": 10.0,
+        }],
+    )
+    assert leaked_auth_summary["false_authorizations"] == 1

@@ -30,6 +30,7 @@ services:
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
       OPENAI_MODEL: ${OPENAI_MODEL:-openai/gpt-oss-20b}
       INFRIQA_OTLP_ENDPOINT: ${INFRIQA_OTLP_ENDPOINT:-https://infriqa.ai/api/agent-ops/traces/ingest/otel-json}
+      DISABLE_REMOTE_OTLP: ${DISABLE_REMOTE_OTLP:-false}
       WORKER_MODE: ${WORKER_MODE:-split}
       WORKER_HEALTH_URL: http://verify-worker:8001/healthz
       WORKER_INTERNAL_URL: http://verify-worker:8001
@@ -54,12 +55,13 @@ services:
     expose:
       - "8001"
     environment:
-      DATABASE_URL: ${DATABASE_URL}
+      DATABASE_URL: ${DATABASE_URL:-postgresql://payproof:payproof_local@postgres:5432/payproof}
       API_DB_PASSWORD: ${API_DB_PASSWORD:-payproof_api_local}
       OPENAI_BASE_URL: ${OPENAI_BASE_URL:-https://api.groq.com/openai/v1}
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
       OPENAI_MODEL: ${OPENAI_MODEL:-openai/gpt-oss-20b}
       INFRIQA_OTLP_ENDPOINT: ${INFRIQA_OTLP_ENDPOINT:-https://infriqa.ai/api/agent-ops/traces/ingest/otel-json}
+      DISABLE_REMOTE_OTLP: ${DISABLE_REMOTE_OTLP:-false}
       WORKER_HEALTH_PORT: "8001"
     depends_on:
       postgres:

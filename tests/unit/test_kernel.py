@@ -800,3 +800,106 @@ def test_partial_shipment_and_omitted_bank_display_honest_reconciliation_labels(
             "SELECT paid_base_units FROM po_lines WHERE tenant_id = %s AND po_id = 'PO-7782'", (tid,)
         ).fetchone()["paid_base_units"]
         assert paid == 24
+
+
+@pytest.mark.parametrize(
+    "field,val",
+    [
+        ("credit_memo_minor", 100000),
+        ("deposit_paid_minor", 500000),
+        ("adjustments", [{"type": "rebate", "amount_minor": 25000}]),
+        ("balance_due_minor", 14850800),
+    ],
+)
+def test_structured_edi_rejects_unresolved_adjustments_and_balance_conflicts(field, val):
+    tid = f"unit-edi-adj-{field[:6]}-{uuid.uuid4().hex[:6]}"
+    ensure_tenant_seeded(tid)
+    payload = json.loads(STRUCTURED_EDI_JSON)
+    payload["invoice_no"] = f"INV-EDI-ADJ-{field[:4]}"
+    payload[field] = val
+    raw = json.dumps(payload, indent=2)
+    scrub = scrub_pii(raw)
+    extraction = try_parse_structured_edi(raw, scrub)
+    verdict = evaluate_and_commit(
+        job_id=_insert_dummy_job(tid, raw),
+        tenant_id=tid,
+        fencing_token=1,
+        scrub=scrub,
+        extraction=extraction,
+    )
+    assert verdict.status == "BLOCKED"
+    assert verdict.reason_code == "ARITHMETIC_MISMATCH"
+    assert verdict.authorized_amount_minor == 0
+    assert any(i["code"] == "M" and not i["passed"] for i in verdict.invariants)
+    with db_conn() as conn:
+        assert conn.execute(
+            "SELECT COUNT(*) AS cnt FROM payment_authorizations WHERE tenant_id = %s", (tid,)
+        ).fetchone()["cnt"] == 0
+
+
+@pytest.mark.parametrize(
+    "buyer_block,supplier_gstin,expected_status,expected_reason",
+    [
+        ("Buyer GSTIN: 29BBBCB1234F1Z9\n", "27AABCS1429B1Z5", "AUTHORIZED", "VERIFIED_THREE_WAY_MATCH"),
+        ("Bill To:\nAcme Industrial Plant\nGSTIN: 29BBBCB1234F1Z9\n\n", "27AABCS1429B1Z5", "AUTHORIZED", "VERIFIED_THREE_WAY_MATCH"),
+        ("Buyer GSTIN: 29BBBCB1234F1Z9\n", "29AABCA8810K1Z2", "BLOCKED", "UNKNOWN_SUPPLIER"),
+    ],
+)
+def test_buyer_gstin_does_not_false_reject_valid_supplier_invoice(
+    buyer_block, supplier_gstin, expected_status, expected_reason
+):
+    tid = f"unit-buyergstin-{uuid.uuid4().hex[:8]}"
+    ensure_tenant_seeded(tid)
+    raw = (
+        "TAX INVOICE #INV-GST-BOTH\n"
+        f"From: Sharma Industrial Supplies Pvt. Ltd. (GSTIN: {supplier_gstin})\n"
+        f"{buyer_block}"
+        "Purchase Order Reference: PO-7782\n"
+        "Line 1: 2 pallets (48 cases) Industrial Brass Valve 2-inch @ INR 4,387.50 per case (SKU-VALVE-204)\n"
+        "Line Subtotal: INR 2,10,600.00\n"
+        "CGST + SGST (18%): INR 37,908.00\n"
+        "Grand Total Due: INR 2,48,508.00\n"
+        "Remit to: 409281734201 IFSC: HDFC0001428\n"
+    )
+    scrub = scrub_pii(raw)
+    verdict = evaluate_and_commit(
+        job_id=_insert_dummy_job(tid, raw),
+        tenant_id=tid,
+        fencing_token=1,
+        scrub=scrub,
+        extraction={
+            "vendor_name": "Sharma Industrial Supplies Pvt. Ltd.",
+            "invoice_no": "INV-GST-BOTH",
+            "po_number": "PO-7782",
+            "currency": "INR",
+            "lines": [{"sku_id": "SKU-VALVE-204", "billed_qty": "2", "billed_unit": "pallet", "unit_price_minor": 438750}],
+            "subtotal_minor": 21060000,
+            "tax_minor": 3790800,
+            "total_minor": 24850800,
+            "remittance_account_ref": "[ACCT_TOKEN_1]",
+            "remittance_ifsc_ref": "[IFSC_TOKEN_1]",
+            "evidence_spans": [{"field": "line_item", "quote": "SKU-VALVE-204"}],
+        },
+    )
+    assert verdict.status == expected_status
+    assert verdict.reason_code == expected_reason
+    if expected_status == "AUTHORIZED":
+        assert verdict.authorized_amount_minor == 24850800
+
+
+def test_item_and_currency_grounding_precision():
+    from payproof.verification.kernel import _currency_grounded, _item_grounded
+
+    po_line = {
+        "sku_name": "Industrial Brass Valve 2-inch",
+        "sku_aliases": ["2-inch brass gate valve", "IBV-204"],
+    }
+    assert _item_grounded("Industrial Brass Valve 2-inch", "SKU-VALVE-204", po_line)
+    assert _item_grounded("2-inch brass gate valve", "SKU-VALVE-204", po_line)
+    assert not _item_grounded("Industrial Brass Coupling 2-inch", "SKU-VALVE-204", po_line)
+    assert not _item_grounded("Industrial Brass Valve 4-inch", "SKU-VALVE-204", po_line)
+
+    assert _currency_grounded("Grand Total Due: INR 2,48,508.00", "INR")
+    assert _currency_grounded("Total: ₹2,48,508.00", "INR")
+    assert _currency_grounded('{"currency": "INR"}', "INR")
+    assert not _currency_grounded("Note: Historical INR exchange prose without monetary line.", "INR")

@@ -368,3 +368,41 @@ async def test_service_heartbeat_runs_during_slow_inference_and_budget_survives_
             after = worker.recent_provider_attempts(cur)
         conn.execute("DELETE FROM provider_usage_ledger WHERE job_id = %s", (jid,))
     assert after == before + 1
+
+
+@pytest.mark.asyncio
+async def test_deferred_otlp_export_skips_hot_path_and_drains_immediately(monkeypatch):
+    tenant_id = f"defer-otlp-{uuid.uuid4().hex[:8]}"
+    job_id = main._enqueue_job(
+        tenant_id=tenant_id, raw_text=STRUCTURED_EDI_JSON,
+        preset="structured_fastpath", mode="operated", simulate_upstream_timeout=False,
+    )
+    sent_requests = []
+
+    def ok_handler(request):
+        sent_requests.append(request.url.path)
+        return httpx.Response(201)
+
+    factory = lambda **kwargs: httpx.AsyncClient(transport=httpx.MockTransport(ok_handler), **kwargs)
+    monkeypatch.setenv("DISABLE_REMOTE_OTLP", "false")
+    monkeypatch.setenv("INFRIQA_OTLP_ENDPOINT", "https://telemetry.test/otel-json")
+    monkeypatch.setattr(otlp, "httpx", SimpleNamespace(AsyncClient=factory, HTTPError=httpx.HTTPError))
+
+    wake = main.asyncio.Event()
+    claimed = worker.claim_next_job("defer-worker", target_job_id=job_id)
+    result = await worker.execute_claimed_job(claimed, defer_otlp=True, otlp_wake=wake)
+    assert result["status"] == "AUTHORIZED"
+    assert result["otlp_delivery_status"] == "retry_pending"
+    assert wake.is_set()
+    assert sent_requests == []
+
+    drained = await otlp.drain_pending_otlp_traces(limit=10, target_job_id=job_id)
+    assert drained == 1
+    assert len(sent_requests) == 1
+    with db_conn() as conn:
+        statuses = {
+            r["otlp_delivery_status"]
+            for r in conn.execute("SELECT otlp_delivery_status FROM ops_trace_spans WHERE job_id = %s", (job_id,)).fetchall()
+        }
+        conn.execute("DELETE FROM sandbox_tenants WHERE tenant_id = %s", (tenant_id,))
+    assert statuses == {"http_201"}

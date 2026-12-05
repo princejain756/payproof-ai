@@ -1,8 +1,9 @@
 """Database pool, schema initialization, and pg_trgm discovery."""
 
-import os
 from contextlib import contextmanager
+import os
 import psycopg
+from psycopg import sql
 from psycopg.rows import dict_row
 from psycopg_pool import ConnectionPool
 
@@ -101,6 +102,9 @@ def init_db() -> bool:
                 WHERE start_time_ns IS NULL OR end_time_ns IS NULL;
             """)
             conn.commit()
+            cur.execute("SELECT current_schema() AS sch")
+            schema_name = str(cur.fetchone()["sch"])
+            sch_id = sql.Identifier(schema_name)
             try:
                 api_pw = os.getenv("API_DB_PASSWORD", "payproof_api_local")
                 cur.execute("SELECT set_config('payproof.api_pw', %s, true)", (api_pw,))
@@ -108,32 +112,167 @@ def init_db() -> bool:
                     DO $$
                     DECLARE
                         pw TEXT := current_setting('payproof.api_pw', true);
-                        sch TEXT := current_schema();
                     BEGIN
                         IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'payproof_api') THEN
                             EXECUTE format('CREATE ROLE payproof_api LOGIN PASSWORD %L', pw);
                         ELSE
                             EXECUTE format('ALTER ROLE payproof_api WITH LOGIN PASSWORD %L', pw);
                         END IF;
-                        EXECUTE format('GRANT USAGE ON SCHEMA %I TO payproof_api', sch);
-                        EXECUTE format('GRANT SELECT ON ALL TABLES IN SCHEMA %I TO payproof_api', sch);
-                        EXECUTE format(
-                            'GRANT INSERT ON %I.sandbox_tenants, %I.vendors, %I.purchase_orders, %I.po_lines, %I.goods_receipts, %I.grn_lines, %I.verification_jobs, %I.ops_trace_spans TO payproof_api',
-                            sch, sch, sch, sch, sch, sch, sch, sch
-                        );
-                        EXECUTE format('REVOKE INSERT, UPDATE, DELETE ON %I.payment_authorizations FROM payproof_api', sch);
-                        EXECUTE format(
-                            'REVOKE UPDATE, DELETE ON %I.po_lines, %I.verification_jobs, %I.worker_heartbeats, %I.provider_usage_ledger, %I.sandbox_tenants, %I.vendors, %I.catalog_skus, %I.purchase_orders, %I.goods_receipts, %I.grn_lines FROM payproof_api',
-                            sch, sch, sch, sch, sch, sch, sch, sch, sch, sch
-                        );
-                        EXECUTE format(
-                            'REVOKE INSERT ON %I.catalog_skus, %I.worker_heartbeats, %I.provider_usage_ledger FROM payproof_api',
-                            sch, sch, sch
-                        );
                     EXCEPTION WHEN insufficient_privilege THEN
                         NULL;
                     END $$;
                 """)
+                conn.commit()
+            except Exception:
+                conn.rollback()
+            try:
+                cur.execute(
+                    sql.SQL("""
+                    CREATE OR REPLACE FUNCTION {sch}.enqueue_sandbox_verification(
+                        p_tenant_id TEXT,
+                        p_job_id UUID,
+                        p_payload_sha256 TEXT,
+                        p_mode TEXT,
+                        p_preset TEXT,
+                        p_simulate_upstream_timeout BOOLEAN,
+                        p_allow_cache BOOLEAN,
+                        p_raw_text TEXT,
+                        p_trace_id TEXT,
+                        p_commit_sha TEXT,
+                        p_policy_version TEXT,
+                        p_span_id UUID,
+                        p_duration_ms DOUBLE PRECISION,
+                        p_start_time_ns BIGINT,
+                        p_end_time_ns BIGINT
+                    ) RETURNS VOID
+                    LANGUAGE plpgsql
+                    SECURITY DEFINER
+                    SET search_path = pg_catalog, {sch}
+                    AS $fn$
+                    BEGIN
+                        IF p_tenant_id IS NULL OR length(p_tenant_id) NOT BETWEEN 1 AND 64 OR p_tenant_id !~ '^[A-Za-z0-9_-]+$' THEN
+                            RAISE EXCEPTION 'Invalid tenant_id' USING ERRCODE = '22023';
+                        END IF;
+                        IF p_job_id IS NULL OR p_span_id IS NULL THEN
+                            RAISE EXCEPTION 'Job and span IDs are required' USING ERRCODE = '22023';
+                        END IF;
+                        IF p_payload_sha256 IS NULL OR p_payload_sha256 !~ '^[0-9a-f]{{64}}$' THEN
+                            RAISE EXCEPTION 'Invalid payload hash' USING ERRCODE = '22023';
+                        END IF;
+                        IF p_mode NOT IN ('operated', 'reference', 'retrieval_only', 'routing_only') THEN
+                            RAISE EXCEPTION 'Invalid mode' USING ERRCODE = '22023';
+                        END IF;
+                        IF p_preset NOT IN ('legitimate', 'fraudulent', 'fraudulent_preview', 'structured_fastpath', 'degraded_timeout', 'custom') THEN
+                            RAISE EXCEPTION 'Invalid preset' USING ERRCODE = '22023';
+                        END IF;
+                        IF p_raw_text IS NULL OR length(p_raw_text) > 25000 THEN
+                            RAISE EXCEPTION 'Invalid invoice text payload' USING ERRCODE = '22023';
+                        END IF;
+
+                        INSERT INTO catalog_skus (
+                            sku_id, vendor_id, name, aliases, search_text, base_unit,
+                            pack_conversions, contract_unit_price_minor, tax_bps, tolerance_bps
+                        ) VALUES
+                            ('SKU-VALVE-204', 'VND-SHARMA', 'Industrial Brass Valve 2-inch', ARRAY['2-inch brass gate valve', 'Brass Valve 2in', 'IBV-204', 'Heavy Duty Brass Valve'], 'SKU-VALVE-204 Industrial Brass Valve 2-inch 2-inch brass gate valve Brass Valve 2in IBV-204 Heavy Duty Brass Valve', 'case', '{{"pallet": "24", "case": "1", "half_pallet": "12"}}'::jsonb, 438750, 1800, 50),
+                            ('SKU-FLANGE-118', 'VND-SHARMA', 'Forged Steel Pipe Flange DN50', ARRAY['Steel Flange 50mm', 'FSF-118', 'PN16 Pipe Flange'], 'SKU-FLANGE-118 Forged Steel Pipe Flange DN50 Steel Flange 50mm FSF-118 PN16 Pipe Flange', 'case', '{{"pallet": "20", "case": "1"}}'::jsonb, 312000, 1800, 50),
+                            ('SKU-GASKET-309', 'VND-SHARMA', 'PTFE Spiral Wound Gasket 2-inch', ARRAY['PTFE Gasket 2in', 'Spiral Gasket 309'], 'SKU-GASKET-309 PTFE Spiral Wound Gasket 2-inch PTFE Gasket 2in Spiral Gasket 309', 'box', '{{"case": "12", "box": "1"}}'::jsonb, 84500, 1800, 50),
+                            ('SKU-BEARING-412', 'VND-APEX', 'Deep Groove Ball Bearing 6208-2RS', ARRAY['Ball Bearing 6208', '6208-2RS Sealed'], 'SKU-BEARING-412 Deep Groove Ball Bearing 6208-2RS Ball Bearing 6208 6208-2RS Sealed', 'box', '{{"case": "10", "box": "1"}}'::jsonb, 142000, 1800, 50),
+                            ('SKU-HOSE-505', 'VND-APEX', 'Hydraulic Braided Hose 3/4-inch', ARRAY['Hydraulic Hose 0.75in', 'SAE 100R2 Hose'], 'SKU-HOSE-505 Hydraulic Braided Hose 3/4-inch Hydraulic Hose 0.75in SAE 100R2 Hose', 'coil', '{{"pallet": "8", "coil": "1"}}'::jsonb, 625000, 1800, 50)
+                        ON CONFLICT (sku_id) DO NOTHING;
+
+                        INSERT INTO sandbox_tenants (tenant_id)
+                        VALUES (p_tenant_id)
+                        ON CONFLICT (tenant_id) DO NOTHING;
+
+                        INSERT INTO vendors (
+                            tenant_id, vendor_id, legal_name, verified_bank_account, verified_ifsc, verified_bank_label, gstin, active
+                        ) VALUES
+                            (p_tenant_id, 'VND-SHARMA', 'Sharma Industrial Supplies Pvt. Ltd.', '409281734201', 'HDFC0001428', 'HDFC Bank ·•4201', '27AABCS1429B1Z5', TRUE),
+                            (p_tenant_id, 'VND-APEX', 'Apex Precision Bearings LLP', '771900248810', 'SBIN0004412', 'SBI ·•8810', '29AABCA8810K1Z2', TRUE)
+                        ON CONFLICT (tenant_id, vendor_id) DO NOTHING;
+
+                        INSERT INTO purchase_orders (tenant_id, po_id, vendor_id, currency, status)
+                        VALUES
+                            (p_tenant_id, 'PO-7782', 'VND-SHARMA', 'INR', 'OPEN'),
+                            (p_tenant_id, 'PO-7781', 'VND-SHARMA', 'INR', 'OPEN'),
+                            (p_tenant_id, 'PO-7790', 'VND-SHARMA', 'INR', 'OPEN'),
+                            (p_tenant_id, 'PO-7791', 'VND-SHARMA', 'INR', 'OPEN'),
+                            (p_tenant_id, 'PO-7792', 'VND-APEX', 'INR', 'OPEN')
+                        ON CONFLICT (tenant_id, po_id) DO NOTHING;
+
+                        INSERT INTO po_lines (
+                            tenant_id, po_id, line_no, sku_id, ordered_base_units, unit_price_minor, tax_bps, tolerance_bps
+                        ) VALUES
+                            (p_tenant_id, 'PO-7782', 1, 'SKU-VALVE-204', 48, 438750, 1800, 50),
+                            (p_tenant_id, 'PO-7781', 1, 'SKU-VALVE-204', 48, 438750, 1800, 50),
+                            (p_tenant_id, 'PO-7790', 1, 'SKU-VALVE-204', 48, 438750, 1800, 50),
+                            (p_tenant_id, 'PO-7791', 1, 'SKU-FLANGE-118', 40, 312000, 1800, 50),
+                            (p_tenant_id, 'PO-7792', 1, 'SKU-BEARING-412', 30, 142000, 1800, 50)
+                        ON CONFLICT (tenant_id, po_id, line_no) DO NOTHING;
+
+                        INSERT INTO goods_receipts (tenant_id, grn_id, po_id, dock_officer)
+                        VALUES
+                            (p_tenant_id, 'GRN-4095', 'PO-7782', 'R. Deshmukh (Receiving Bay 2)'),
+                            (p_tenant_id, 'GRN-4092', 'PO-7781', 'R. Deshmukh (Receiving Bay 2)'),
+                            (p_tenant_id, 'GRN-4099', 'PO-7790', 'K. Nair (Receiving Bay 1)'),
+                            (p_tenant_id, 'GRN-4100', 'PO-7791', 'A. Verma'),
+                            (p_tenant_id, 'GRN-4101', 'PO-7792', 'M. Iyer')
+                        ON CONFLICT (tenant_id, grn_id) DO NOTHING;
+
+                        INSERT INTO grn_lines (tenant_id, grn_id, po_id, line_no, sku_id, received_base_units)
+                        VALUES
+                            (p_tenant_id, 'GRN-4095', 'PO-7782', 1, 'SKU-VALVE-204', 48),
+                            (p_tenant_id, 'GRN-4092', 'PO-7781', 1, 'SKU-VALVE-204', 44),
+                            (p_tenant_id, 'GRN-4099', 'PO-7790', 1, 'SKU-VALVE-204', 48),
+                            (p_tenant_id, 'GRN-4100', 'PO-7791', 1, 'SKU-FLANGE-118', 40),
+                            (p_tenant_id, 'GRN-4101', 'PO-7792', 1, 'SKU-BEARING-412', 30)
+                        ON CONFLICT (tenant_id, grn_id, line_no) DO NOTHING;
+
+                        INSERT INTO verification_jobs (
+                            job_id, tenant_id, payload_sha256, mode, status,
+                            preset, simulate_upstream_timeout, allow_cache, raw_text,
+                            trace_id, commit_sha, policy_version, fencing_token,
+                            extraction_json, verdict_json
+                        ) VALUES (
+                            p_job_id, p_tenant_id, p_payload_sha256, p_mode, 'QUEUED',
+                            p_preset, COALESCE(p_simulate_upstream_timeout, FALSE), COALESCE(p_allow_cache, TRUE), p_raw_text,
+                            COALESCE(p_trace_id, ''), COALESCE(p_commit_sha, ''), COALESCE(p_policy_version, ''), 0,
+                            NULL, NULL
+                        );
+
+                        INSERT INTO ops_trace_spans (
+                            span_id, trace_id, job_id, tenant_id, stage_name, status,
+                            duration_ms, start_time_ns, end_time_ns, attributes, otlp_delivery_status
+                        ) VALUES (
+                            p_span_id, COALESCE(p_trace_id, ''), p_job_id, p_tenant_id, 'request_validation_and_enqueue', 'ok',
+                            round(GREATEST(0.0, COALESCE(p_duration_ms, 0.0))::numeric, 3)::double precision,
+                            p_start_time_ns, p_end_time_ns,
+                            jsonb_build_object('preset', p_preset, 'mode', p_mode, 'payload_sha256', left(p_payload_sha256, 12)),
+                            'recorded_local'
+                        );
+                    END;
+                    $fn$;
+                    """).format(sch=sch_id)
+                )
+                cur.execute(
+                    sql.SQL("""
+                    DO $$
+                    BEGIN
+                        REVOKE ALL ON ALL TABLES IN SCHEMA {sch} FROM payproof_api;
+                        REVOKE ALL ON ALL SEQUENCES IN SCHEMA {sch} FROM payproof_api;
+                        REVOKE EXECUTE ON FUNCTION {sch}.enqueue_sandbox_verification(
+                            TEXT, UUID, TEXT, TEXT, TEXT, BOOLEAN, BOOLEAN, TEXT, TEXT, TEXT, TEXT, UUID, DOUBLE PRECISION, BIGINT, BIGINT
+                        ) FROM PUBLIC;
+                        GRANT USAGE ON SCHEMA {sch} TO payproof_api;
+                        GRANT SELECT ON ALL TABLES IN SCHEMA {sch} TO payproof_api;
+                        GRANT EXECUTE ON FUNCTION {sch}.enqueue_sandbox_verification(
+                            TEXT, UUID, TEXT, TEXT, TEXT, BOOLEAN, BOOLEAN, TEXT, TEXT, TEXT, TEXT, UUID, DOUBLE PRECISION, BIGINT, BIGINT
+                        ) TO payproof_api;
+                    EXCEPTION WHEN undefined_object OR insufficient_privilege THEN
+                        NULL;
+                    END $$;
+                    """).format(sch=sch_id)
+                )
                 conn.commit()
             except Exception:
                 conn.rollback()

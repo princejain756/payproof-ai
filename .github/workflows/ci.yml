@@ -36,44 +36,56 @@ jobs:
           DATABASE_URL: postgresql://payproof:payproof_ci_password@127.0.0.1:5432/payproof
           DISABLE_REMOTE_OTLP: "true"
         run: pytest -v tests/
-      - name: Build images and verify split API + worker release stack
+      - name: Verify fresh Compose install, split API + worker privileges, and container rollback
         shell: bash
-        env:
-          DATABASE_URL: postgresql://payproof:payproof_ci_password@127.0.0.1:5432/payproof
         run: |
           set -euo pipefail
-          docker build --build-arg GIT_SHA="$GITHUB_SHA" -t payproof-api:commit .
-          docker build --build-arg GIT_SHA="$GITHUB_SHA" -f Dockerfile.worker -t payproof-worker:ci .
+          cp .env.example .env
+          {
+            echo "DISABLE_REMOTE_OTLP=true"
+            echo "PAYPROOF_GIT_SHA=$GITHUB_SHA"
+          } >> .env
           cleanup() {
-            docker stop payproof-api-smoke payproof-worker-smoke >/dev/null 2>&1 || true
+            docker compose down -v >/dev/null 2>&1 || true
+            rm -f .env
           }
           trap cleanup EXIT
 
-          docker run --rm -d --name payproof-worker-smoke --network host \
-            -e DATABASE_URL -e API_DB_PASSWORD=payproof_api_ci -e DISABLE_REMOTE_OTLP=true payproof-worker:ci
-          curl --fail --silent --show-error --retry 20 --retry-connrefused --retry-delay 1 \
-            http://127.0.0.1:8001/healthz >/dev/null
-          docker run --rm -d --name payproof-api-smoke --network host \
-            -e DATABASE_URL=postgresql://payproof_api:payproof_api_ci@127.0.0.1:5432/payproof \
-            -e SKIP_DB_INIT=true -e WORKER_MODE=split -e DISABLE_REMOTE_OTLP=true \
-            -e WORKER_HEALTH_URL=http://127.0.0.1:8001/healthz \
-            -e WORKER_INTERNAL_URL=http://127.0.0.1:8001 payproof-api:commit
+          docker compose up -d --build
+          curl --fail --silent --show-error --retry 30 --retry-connrefused --retry-delay 2 \
+            http://127.0.0.1:8086/health/ready |
+            jq -e --arg sha "$GITHUB_SHA" '.commit_sha == $sha and .worker_mode == "split" and .db == "ok" and .active_workers >= 1'
+          docker compose exec -T verify-worker python -c \
+            "import urllib.request; print(urllib.request.urlopen('http://127.0.0.1:8001/health/live').read().decode())" |
+            jq -e --arg sha "$GITHUB_SHA" '.commit_sha == $sha'
+          curl --fail --silent --show-error http://127.0.0.1:8086/api/capabilities |
+            jq -e '.db_role == "payproof_api" and .worker_health == "http_200"'
 
-          curl --fail --silent --show-error --retry 15 --retry-connrefused --retry-delay 1 \
-            http://127.0.0.1:8001/health/live | jq -e --arg sha "$GITHUB_SHA" '.commit_sha == $sha'
-          curl --fail --silent --show-error --retry 15 --retry-connrefused --retry-delay 1 \
-            http://127.0.0.1:8000/health/ready | jq -e --arg sha "$GITHUB_SHA" '.commit_sha == $sha and .worker_mode == "split" and .db == "ok" and .active_workers >= 1'
-          curl --fail --silent --show-error http://127.0.0.1:8000/api/capabilities | jq -e '.db_role == "payproof_api" and .worker_health == "http_200"'
-
-          curl --fail --silent --show-error -X POST http://127.0.0.1:8000/api/runs \
+          AUTH_RUN=$(curl --fail --silent --show-error -X POST http://127.0.0.1:8086/api/runs \
             -H 'Content-Type: application/json' -H 'X-Sandbox-Run-Id: ci-release-stack' \
-            -d '{"preset":"structured_fastpath","mode":"operated","wait_ms":15000}' |
-            jq -e --arg sha "$GITHUB_SHA" \
-              '.status == "AUTHORIZED" and .authorization.authorized_amount_minor == 24850800 and .commit_sha == $sha'
+            -d '{"preset":"structured_fastpath","mode":"operated","wait_ms":15000}')
+          echo "$AUTH_RUN" | jq -e --arg sha "$GITHUB_SHA" \
+            '.status == "AUTHORIZED" and .authorization.authorized_amount_minor == 24850800 and .commit_sha == $sha'
+          JOB_ID=$(echo "$AUTH_RUN" | jq -r '.job_id')
+          AUTH_ID=$(echo "$AUTH_RUN" | jq -r '.authorization.auth_id')
 
-          curl --fail --silent --show-error -X POST http://127.0.0.1:8000/api/runs/crash-recovery-test \
+          curl --fail --silent --show-error -X POST http://127.0.0.1:8086/api/runs/crash-recovery-test \
             -H 'X-Sandbox-Run-Id: ci-release-crash' |
             jq -e '.passed == true and .recovered_fencing_token == 2 and .stale_rejected == true and .committed_authorizations == 1'
+
+          ROLLBACK_SHA="rollback-${GITHUB_SHA:0:7}"
+          PAYPROOF_GIT_SHA="$ROLLBACK_SHA" docker compose up -d --build verify-worker api-web
+          curl --fail --silent --show-error --retry 30 --retry-connrefused --retry-delay 2 \
+            http://127.0.0.1:8086/health/ready |
+            jq -e --arg sha "$ROLLBACK_SHA" '.commit_sha == $sha and .worker_mode == "split" and .db == "ok" and .active_workers >= 1'
+          docker compose exec -T verify-worker python -c \
+            "import urllib.request; print(urllib.request.urlopen('http://127.0.0.1:8001/health/live').read().decode())" |
+            jq -e --arg sha "$ROLLBACK_SHA" '.commit_sha == $sha'
+          curl --fail --silent --show-error http://127.0.0.1:8086/api/capabilities |
+            jq -e '.db_role == "payproof_api" and .worker_health == "http_200"'
+          curl --fail --silent --show-error "http://127.0.0.1:8086/api/runs/$JOB_ID" \
+            -H 'X-Sandbox-Run-Id: ci-release-stack' |
+            jq -e --arg auth "$AUTH_ID" '.status == "AUTHORIZED" and .authorization.auth_id == $auth and .authorization.authorized_amount_minor == 24850800'
 
   frontend-build:
     runs-on: ubuntu-latest

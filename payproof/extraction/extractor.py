@@ -103,6 +103,39 @@ def try_parse_structured_edi(raw_text: str, scrub: ScrubResult) -> dict | None:
     return _parse_edi_fields(payload) if payload is not None else None
 
 
+_EDI_ADJUSTMENT_KEY_RE = re.compile(
+    r"(?:credit|deposit|advance|prepay|prior_pay|earlier_pay|already_paid|paid_minor|tds|withhold|retain|retention|discount|deduct|adjust|rebate|surcharge|fee)",
+    re.I,
+)
+_EDI_PAYABLE_KEYS = {
+    "balance_due_minor",
+    "net_payable_minor",
+    "amount_due_minor",
+    "payable_minor",
+    "payable_total_minor",
+}
+
+
+def _is_nonzero_adjustment(val) -> bool:
+    if val is None:
+        return False
+    if isinstance(val, bool):
+        return val
+    if isinstance(val, (int, float)):
+        return val != 0
+    if isinstance(val, str):
+        stripped = val.strip()
+        if not stripped:
+            return False
+        try:
+            return float(stripped) != 0.0
+        except ValueError:
+            return True
+    if isinstance(val, (list, dict, tuple, set)):
+        return bool(val)
+    return True
+
+
 def _parse_edi_fields(payload: dict) -> dict | None:
     for key in ("vendor_id", "vendor_name", "invoice_no", "po_number", "currency"):
         if not isinstance(payload.get(key), str) or not payload[key].strip():
@@ -117,6 +150,20 @@ def _parse_edi_fields(payload: dict) -> dict | None:
         return None
     if any(type(payload.get(key)) is not int for key in ("subtotal_minor", "tax_minor", "total_minor")):
         return None
+
+    edi_unresolved_adjustment = any(
+        _EDI_ADJUSTMENT_KEY_RE.search(str(key)) and _is_nonzero_adjustment(val)
+        for key, val in payload.items()
+    ) or any(
+        _EDI_ADJUSTMENT_KEY_RE.search(str(key)) and _is_nonzero_adjustment(val)
+        for line in payload["lines"]
+        for key, val in line.items()
+    )
+    total_minor = int(payload["total_minor"])
+    edi_payable_conflict = any(
+        key in payload and payload[key] is not None and (type(payload[key]) is not int or payload[key] != total_minor)
+        for key in _EDI_PAYABLE_KEYS
+    )
 
     spans = []
     for field_name, val in (
@@ -140,9 +187,11 @@ def _parse_edi_fields(payload: dict) -> dict | None:
         "lines": payload["lines"],
         "subtotal_minor": int(payload["subtotal_minor"]),
         "tax_minor": int(payload["tax_minor"]),
-        "total_minor": int(payload["total_minor"]),
+        "total_minor": total_minor,
         "remittance_account_ref": str(payload.get("remittance_account", "")),
         "remittance_ifsc_ref": str(payload.get("remittance_ifsc", "")),
+        "edi_unresolved_adjustment": edi_unresolved_adjustment,
+        "edi_payable_conflict": edi_payable_conflict,
         "evidence_spans": spans,
     }
 

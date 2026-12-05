@@ -17,7 +17,12 @@ from payproof.extraction.extractor import compute_tariff_usd, extract_invoice
 from payproof.extraction.scrubber import scrub_pii
 from payproof.ledger.db import db_conn, init_db
 from payproof.ledger.seed import ensure_catalog_seeded
-from payproof.telemetry.otlp import drain_pending_otlp_traces, export_otlp_trace, record_local_span
+from payproof.telemetry.otlp import (
+    drain_pending_otlp_traces,
+    export_otlp_trace,
+    mark_job_spans_retry_pending,
+    record_local_span,
+)
 from payproof.verification.kernel import _persist_job_in_tx, evaluate_and_commit
 
 LEASE_SECONDS = 60
@@ -273,8 +278,14 @@ def _persist_worker_failure(cur, job_id, fencing_token, usage):
     )
 
 
-async def execute_claimed_job(job: dict, commit_entitlement: bool = True) -> dict:
-    """Run the pipeline under a renewable lease and export the job's complete trace."""
+async def execute_claimed_job(
+    job: dict,
+    commit_entitlement: bool = True,
+    *,
+    defer_otlp: bool = False,
+    otlp_wake: asyncio.Event | None = None,
+) -> dict:
+    """Run the pipeline under a renewable lease and export or enqueue the job's complete trace."""
     trace_id = str(job.get("trace_id") or "") or uuid.uuid4().hex
     job_id = str(job["job_id"])
     fencing_token = int(job["fencing_token"])
@@ -296,11 +307,16 @@ async def execute_claimed_job(job: dict, commit_entitlement: bool = True) -> dic
 
     otlp_status = "stale_lease"
     if not stale_rejected:
-        with db_conn() as conn:
-            with conn.cursor() as cur:
-                cur.execute("SELECT * FROM ops_trace_spans WHERE job_id = %s ORDER BY created_at ASC", (job_id,))
-                spans = cur.fetchall()
-        otlp_status = await export_otlp_trace(trace_id, job_id, spans)
+        if defer_otlp:
+            otlp_status = mark_job_spans_retry_pending(job_id)
+            if otlp_wake is not None:
+                otlp_wake.set()
+        else:
+            with db_conn() as conn:
+                with conn.cursor() as cur:
+                    cur.execute("SELECT * FROM ops_trace_spans WHERE job_id = %s ORDER BY created_at ASC", (job_id,))
+                    spans = cur.fetchall()
+            otlp_status = await export_otlp_trace(trace_id, job_id, spans)
     return {
         "job_id": job_id,
         "status": verdict_dict["status"],
@@ -465,13 +481,18 @@ async def _service_heartbeat_loop(worker_id: str, interval: float = 5.0) -> None
         await asyncio.sleep(interval)
 
 
-async def _otlp_drain_loop(interval: float = 5.0) -> None:
+async def _otlp_drain_loop(interval: float = 2.0, wake_event: asyncio.Event | None = None) -> None:
     while True:
         try:
-            await drain_pending_otlp_traces(limit=5)
+            await drain_pending_otlp_traces(limit=10)
         except Exception as exc:
             print(f"[payproof-worker] otlp drain failed: {type(exc).__name__}")
-        await asyncio.sleep(interval)
+        if wake_event is not None:
+            wake_event.clear()
+            with suppress(TimeoutError):
+                await asyncio.wait_for(wake_event.wait(), timeout=interval)
+        else:
+            await asyncio.sleep(interval)
 
 
 async def _sandbox_cleanup_loop(interval: float = 60.0) -> None:
@@ -490,9 +511,10 @@ async def run_lease_loop(poll_interval: float = 0.25):
     except Exception as exc:
         print(f"[payproof-worker] initial heartbeat failed: {type(exc).__name__}")
 
+    otlp_wake = asyncio.Event()
     bg_tasks = [
         asyncio.create_task(_service_heartbeat_loop(worker_id)),
-        asyncio.create_task(_otlp_drain_loop()),
+        asyncio.create_task(_otlp_drain_loop(interval=2.0, wake_event=otlp_wake)),
         asyncio.create_task(_sandbox_cleanup_loop()),
     ]
     try:
@@ -500,7 +522,7 @@ async def run_lease_loop(poll_interval: float = 0.25):
             try:
                 job = claim_next_job(worker_id=worker_id)
                 if job:
-                    await execute_claimed_job(job)
+                    await execute_claimed_job(job, defer_otlp=True, otlp_wake=otlp_wake)
                     continue
             except Exception as exc:
                 print(f"[payproof-worker] loop error: {type(exc).__name__}")
