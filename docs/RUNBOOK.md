@@ -30,6 +30,7 @@ docker compose up -d --build
    - If all fail, job transitions to `HELD_UPSTREAM_DEGRADED` with `0` disbursements committed.
 3. **Database, constraint validation & test suite verification** (run strictly against a dedicated isolated `payproof_test` database rather than the live application database so synthetic test jobs/heartbeats never pollute live metrics):
    ```bash
+   docker compose run --rm -T db-migrate python -m payproof.ledger.migrate
    docker compose run --rm -T db-migrate python -m payproof.ledger.migrate --validate-constraints
    docker compose exec -T postgres psql -U payproof -d payproof -c "CREATE DATABASE payproof_test OWNER payproof;"
    docker compose exec -T -e DATABASE_URL="postgresql://payproof:payproof_local@postgres:5432/payproof_test" -e DISABLE_REMOTE_OTLP=true verify-worker pytest -v tests/
