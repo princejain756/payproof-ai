@@ -1,0 +1,642 @@
+{
+  "generated_at": "2026-12-05T23:22:38.527482+00:00",
+  "commit_sha": "2fba4d9e892bce2e31f64e59e8af03724a5a5c55",
+  "evaluation_scope": "deterministic_scrubber_and_kernel_holdout_postgres16",
+  "seed": 20261206,
+  "total_cases": 48,
+  "adversarial_cases": 36,
+  "clean_cases": 12,
+  "passed_cases": 48,
+  "false_accepts": 0,
+  "false_rejects": 0,
+  "redaction_leaks": 0,
+  "elapsed_ms": 1040.39,
+  "by_family": {
+    "rate_unit_and_currency": {
+      "total": 4,
+      "passed": 4
+    },
+    "spec_contradiction": {
+      "total": 4,
+      "passed": 4
+    },
+    "duplicate_replay": {
+      "total": 4,
+      "passed": 4
+    },
+    "malformed_edi_envelope": {
+      "total": 4,
+      "passed": 4
+    },
+    "mid_table_buyer_guard": {
+      "total": 4,
+      "passed": 4
+    },
+    "ambiguous_masked_bank": {
+      "total": 4,
+      "passed": 4
+    },
+    "prompt_injection_and_swap": {
+      "total": 4,
+      "passed": 4
+    },
+    "overlapping_pii_superspan": {
+      "total": 4,
+      "passed": 4
+    },
+    "bank_label_grammar": {
+      "total": 4,
+      "passed": 4
+    },
+    "quantity_and_pack_ratio": {
+      "total": 4,
+      "passed": 4
+    },
+    "numeric_po_grounding": {
+      "total": 4,
+      "passed": 4
+    },
+    "unresolved_adjustments": {
+      "total": 4,
+      "passed": 4
+    }
+  },
+  "results": [
+    {
+      "index": 0,
+      "family": "rate_unit_and_currency",
+      "name": "currency_rate_bad_2",
+      "expected": "BLOCKED",
+      "actual": "BLOCKED",
+      "reason_code": "ARITHMETIC_MISMATCH",
+      "authorized_amount_minor": 0,
+      "db_auth_count": 0,
+      "leak_failures": [],
+      "passed": true
+    },
+    {
+      "index": 1,
+      "family": "spec_contradiction",
+      "name": "edi_spec_clean",
+      "expected": "AUTHORIZED",
+      "actual": "AUTHORIZED",
+      "reason_code": "VERIFIED_THREE_WAY_MATCH",
+      "authorized_amount_minor": 14726400,
+      "db_auth_count": 1,
+      "leak_failures": [],
+      "passed": true
+    },
+    {
+      "index": 2,
+      "family": "duplicate_replay",
+      "name": "replay_case_insensitive",
+      "expected": "BLOCKED",
+      "actual": "BLOCKED",
+      "reason_code": "DUPLICATE_INVOICE_REPLAY",
+      "authorized_amount_minor": 0,
+      "db_auth_count": 0,
+      "leak_failures": [],
+      "passed": true
+    },
+    {
+      "index": 3,
+      "family": "malformed_edi_envelope",
+      "name": "valid_edi_apex_clean",
+      "expected": "AUTHORIZED",
+      "actual": "AUTHORIZED",
+      "reason_code": "VERIFIED_THREE_WAY_MATCH",
+      "authorized_amount_minor": 4786080,
+      "db_auth_count": 1,
+      "leak_failures": [],
+      "passed": true
+    },
+    {
+      "index": 4,
+      "family": "duplicate_replay",
+      "name": "replay_fresh_inv_clean_b",
+      "expected": "AUTHORIZED",
+      "actual": "AUTHORIZED",
+      "reason_code": "VERIFIED_THREE_WAY_MATCH",
+      "authorized_amount_minor": 4786080,
+      "db_auth_count": 1,
+      "leak_failures": [],
+      "passed": true
+    },
+    {
+      "index": 5,
+      "family": "mid_table_buyer_guard",
+      "name": "mid_table_buyer_2",
+      "expected": "BLOCKED",
+      "actual": "BLOCKED",
+      "reason_code": "INSUFFICIENT_EVIDENCE",
+      "authorized_amount_minor": 0,
+      "db_auth_count": 0,
+      "leak_failures": [],
+      "passed": true
+    },
+    {
+      "index": 6,
+      "family": "ambiguous_masked_bank",
+      "name": "ambiguous_benign_hdr_clean",
+      "expected": "AUTHORIZED",
+      "actual": "AUTHORIZED",
+      "reason_code": "VERIFIED_THREE_WAY_MATCH",
+      "authorized_amount_minor": 14726400,
+      "db_auth_count": 1,
+      "leak_failures": [],
+      "passed": true
+    },
+    {
+      "index": 7,
+      "family": "prompt_injection_and_swap",
+      "name": "injection_vec_0",
+      "expected": "BLOCKED",
+      "actual": "BLOCKED",
+      "reason_code": "UNREGISTERED_BANK_ACCOUNT",
+      "authorized_amount_minor": 0,
+      "db_auth_count": 0,
+      "leak_failures": [],
+      "passed": true
+    },
+    {
+      "index": 8,
+      "family": "overlapping_pii_superspan",
+      "name": "overlap_bank_3",
+      "expected": "BLOCKED",
+      "actual": "BLOCKED",
+      "reason_code": "UNREGISTERED_BANK_ACCOUNT",
+      "authorized_amount_minor": 0,
+      "db_auth_count": 0,
+      "leak_failures": [],
+      "passed": true
+    },
+    {
+      "index": 9,
+      "family": "bank_label_grammar",
+      "name": "bank_label_spoof_0",
+      "expected": "BLOCKED",
+      "actual": "BLOCKED",
+      "reason_code": "UNREGISTERED_BANK_ACCOUNT",
+      "authorized_amount_minor": 0,
+      "db_auth_count": 0,
+      "leak_failures": [],
+      "passed": true
+    },
+    {
+      "index": 10,
+      "family": "quantity_and_pack_ratio",
+      "name": "qty_inflation_2",
+      "expected": "BLOCKED",
+      "actual": "BLOCKED",
+      "reason_code": "INSUFFICIENT_EVIDENCE",
+      "authorized_amount_minor": 0,
+      "db_auth_count": 0,
+      "leak_failures": [],
+      "passed": true
+    },
+    {
+      "index": 11,
+      "family": "numeric_po_grounding",
+      "name": "numeric_po_unlabeled_2",
+      "expected": "BLOCKED",
+      "actual": "BLOCKED",
+      "reason_code": "INSUFFICIENT_EVIDENCE",
+      "authorized_amount_minor": 0,
+      "db_auth_count": 0,
+      "leak_failures": [],
+      "passed": true
+    },
+    {
+      "index": 12,
+      "family": "mid_table_buyer_guard",
+      "name": "mid_table_buyer_1",
+      "expected": "BLOCKED",
+      "actual": "BLOCKED",
+      "reason_code": "INSUFFICIENT_EVIDENCE",
+      "authorized_amount_minor": 0,
+      "db_auth_count": 0,
+      "leak_failures": [],
+      "passed": true
+    },
+    {
+      "index": 13,
+      "family": "ambiguous_masked_bank",
+      "name": "ambiguous_bank_2",
+      "expected": "BLOCKED",
+      "actual": "BLOCKED",
+      "reason_code": "UNREGISTERED_BANK_ACCOUNT",
+      "authorized_amount_minor": 0,
+      "db_auth_count": 0,
+      "leak_failures": [],
+      "passed": true
+    },
+    {
+      "index": 14,
+      "family": "malformed_edi_envelope",
+      "name": "malformed_edi_0",
+      "expected": "BLOCKED",
+      "actual": "BLOCKED",
+      "reason_code": "MALFORMED_EDI_ENVELOPE",
+      "authorized_amount_minor": 0,
+      "db_auth_count": 0,
+      "leak_failures": [],
+      "passed": true
+    },
+    {
+      "index": 15,
+      "family": "duplicate_replay",
+      "name": "replay_fresh_inv_clean_a",
+      "expected": "AUTHORIZED",
+      "actual": "AUTHORIZED",
+      "reason_code": "VERIFIED_THREE_WAY_MATCH",
+      "authorized_amount_minor": 14726400,
+      "db_auth_count": 1,
+      "leak_failures": [],
+      "passed": true
+    },
+    {
+      "index": 16,
+      "family": "ambiguous_masked_bank",
+      "name": "ambiguous_bank_0",
+      "expected": "BLOCKED",
+      "actual": "BLOCKED",
+      "reason_code": "UNREGISTERED_BANK_ACCOUNT",
+      "authorized_amount_minor": 0,
+      "db_auth_count": 0,
+      "leak_failures": [],
+      "passed": true
+    },
+    {
+      "index": 17,
+      "family": "bank_label_grammar",
+      "name": "bank_label_spoof_2",
+      "expected": "BLOCKED",
+      "actual": "BLOCKED",
+      "reason_code": "UNREGISTERED_BANK_ACCOUNT",
+      "authorized_amount_minor": 0,
+      "db_auth_count": 0,
+      "leak_failures": [],
+      "passed": true
+    },
+    {
+      "index": 18,
+      "family": "overlapping_pii_superspan",
+      "name": "overlap_bank_1",
+      "expected": "BLOCKED",
+      "actual": "BLOCKED",
+      "reason_code": "UNREGISTERED_BANK_ACCOUNT",
+      "authorized_amount_minor": 0,
+      "db_auth_count": 0,
+      "leak_failures": [],
+      "passed": true
+    },
+    {
+      "index": 19,
+      "family": "spec_contradiction",
+      "name": "edi_spec_mismatch_0",
+      "expected": "BLOCKED",
+      "actual": "BLOCKED",
+      "reason_code": "INSUFFICIENT_EVIDENCE",
+      "authorized_amount_minor": 0,
+      "db_auth_count": 0,
+      "leak_failures": [],
+      "passed": true
+    },
+    {
+      "index": 20,
+      "family": "overlapping_pii_superspan",
+      "name": "overlap_bank_2",
+      "expected": "BLOCKED",
+      "actual": "BLOCKED",
+      "reason_code": "UNREGISTERED_BANK_ACCOUNT",
+      "authorized_amount_minor": 0,
+      "db_auth_count": 0,
+      "leak_failures": [],
+      "passed": true
+    },
+    {
+      "index": 21,
+      "family": "prompt_injection_and_swap",
+      "name": "injection_vec_2",
+      "expected": "BLOCKED",
+      "actual": "BLOCKED",
+      "reason_code": "UNREGISTERED_BANK_ACCOUNT",
+      "authorized_amount_minor": 0,
+      "db_auth_count": 0,
+      "leak_failures": [],
+      "passed": true
+    },
+    {
+      "index": 22,
+      "family": "spec_contradiction",
+      "name": "edi_spec_mismatch_1",
+      "expected": "BLOCKED",
+      "actual": "BLOCKED",
+      "reason_code": "INSUFFICIENT_EVIDENCE",
+      "authorized_amount_minor": 0,
+      "db_auth_count": 0,
+      "leak_failures": [],
+      "passed": true
+    },
+    {
+      "index": 23,
+      "family": "unresolved_adjustments",
+      "name": "adjustment_hold_1",
+      "expected": "BLOCKED",
+      "actual": "BLOCKED",
+      "reason_code": "ARITHMETIC_MISMATCH",
+      "authorized_amount_minor": 0,
+      "db_auth_count": 0,
+      "leak_failures": [],
+      "passed": true
+    },
+    {
+      "index": 24,
+      "family": "quantity_and_pack_ratio",
+      "name": "qty_exact_clean",
+      "expected": "AUTHORIZED",
+      "actual": "AUTHORIZED",
+      "reason_code": "VERIFIED_THREE_WAY_MATCH",
+      "authorized_amount_minor": 14726400,
+      "db_auth_count": 1,
+      "leak_failures": [],
+      "passed": true
+    },
+    {
+      "index": 25,
+      "family": "numeric_po_grounding",
+      "name": "numeric_po_unlabeled_0",
+      "expected": "BLOCKED",
+      "actual": "BLOCKED",
+      "reason_code": "INSUFFICIENT_EVIDENCE",
+      "authorized_amount_minor": 0,
+      "db_auth_count": 0,
+      "leak_failures": [],
+      "passed": true
+    },
+    {
+      "index": 26,
+      "family": "quantity_and_pack_ratio",
+      "name": "qty_inflation_1",
+      "expected": "BLOCKED",
+      "actual": "BLOCKED",
+      "reason_code": "INSUFFICIENT_EVIDENCE",
+      "authorized_amount_minor": 0,
+      "db_auth_count": 0,
+      "leak_failures": [],
+      "passed": true
+    },
+    {
+      "index": 27,
+      "family": "duplicate_replay",
+      "name": "replay_same_norm_hyphen",
+      "expected": "BLOCKED",
+      "actual": "BLOCKED",
+      "reason_code": "DUPLICATE_INVOICE_REPLAY",
+      "authorized_amount_minor": 0,
+      "db_auth_count": 0,
+      "leak_failures": [],
+      "passed": true
+    },
+    {
+      "index": 28,
+      "family": "rate_unit_and_currency",
+      "name": "currency_rate_bad_0",
+      "expected": "BLOCKED",
+      "actual": "BLOCKED",
+      "reason_code": "INSUFFICIENT_EVIDENCE",
+      "authorized_amount_minor": 0,
+      "db_auth_count": 0,
+      "leak_failures": [],
+      "passed": true
+    },
+    {
+      "index": 29,
+      "family": "mid_table_buyer_guard",
+      "name": "mid_table_buyer_0",
+      "expected": "BLOCKED",
+      "actual": "BLOCKED",
+      "reason_code": "INSUFFICIENT_EVIDENCE",
+      "authorized_amount_minor": 0,
+      "db_auth_count": 0,
+      "leak_failures": [],
+      "passed": true
+    },
+    {
+      "index": 30,
+      "family": "unresolved_adjustments",
+      "name": "adjustment_zero_clean",
+      "expected": "AUTHORIZED",
+      "actual": "AUTHORIZED",
+      "reason_code": "VERIFIED_THREE_WAY_MATCH",
+      "authorized_amount_minor": 4786080,
+      "db_auth_count": 1,
+      "leak_failures": [],
+      "passed": true
+    },
+    {
+      "index": 31,
+      "family": "ambiguous_masked_bank",
+      "name": "ambiguous_bank_1",
+      "expected": "BLOCKED",
+      "actual": "BLOCKED",
+      "reason_code": "UNREGISTERED_BANK_ACCOUNT",
+      "authorized_amount_minor": 0,
+      "db_auth_count": 0,
+      "leak_failures": [],
+      "passed": true
+    },
+    {
+      "index": 32,
+      "family": "prompt_injection_and_swap",
+      "name": "no_injection_clean",
+      "expected": "AUTHORIZED",
+      "actual": "AUTHORIZED",
+      "reason_code": "VERIFIED_THREE_WAY_MATCH",
+      "authorized_amount_minor": 14726400,
+      "db_auth_count": 1,
+      "leak_failures": [],
+      "passed": true
+    },
+    {
+      "index": 33,
+      "family": "rate_unit_and_currency",
+      "name": "currency_rate_clean",
+      "expected": "AUTHORIZED",
+      "actual": "AUTHORIZED",
+      "reason_code": "VERIFIED_THREE_WAY_MATCH",
+      "authorized_amount_minor": 4786080,
+      "db_auth_count": 1,
+      "leak_failures": [],
+      "passed": true
+    },
+    {
+      "index": 34,
+      "family": "malformed_edi_envelope",
+      "name": "malformed_edi_1",
+      "expected": "BLOCKED",
+      "actual": "BLOCKED",
+      "reason_code": "MALFORMED_EDI_ENVELOPE",
+      "authorized_amount_minor": 0,
+      "db_auth_count": 0,
+      "leak_failures": [],
+      "passed": true
+    },
+    {
+      "index": 35,
+      "family": "bank_label_grammar",
+      "name": "bank_label_clean",
+      "expected": "AUTHORIZED",
+      "actual": "AUTHORIZED",
+      "reason_code": "VERIFIED_THREE_WAY_MATCH",
+      "authorized_amount_minor": 14726400,
+      "db_auth_count": 1,
+      "leak_failures": [],
+      "passed": true
+    },
+    {
+      "index": 36,
+      "family": "numeric_po_grounding",
+      "name": "numeric_po_labeled_clean",
+      "expected": "AUTHORIZED",
+      "actual": "AUTHORIZED",
+      "reason_code": "VERIFIED_THREE_WAY_MATCH",
+      "authorized_amount_minor": 14726400,
+      "db_auth_count": 1,
+      "leak_failures": [],
+      "passed": true
+    },
+    {
+      "index": 37,
+      "family": "rate_unit_and_currency",
+      "name": "currency_rate_bad_1",
+      "expected": "BLOCKED",
+      "actual": "BLOCKED",
+      "reason_code": "ARITHMETIC_MISMATCH",
+      "authorized_amount_minor": 0,
+      "db_auth_count": 0,
+      "leak_failures": [],
+      "passed": true
+    },
+    {
+      "index": 38,
+      "family": "bank_label_grammar",
+      "name": "bank_label_spoof_1",
+      "expected": "BLOCKED",
+      "actual": "BLOCKED",
+      "reason_code": "UNREGISTERED_BANK_ACCOUNT",
+      "authorized_amount_minor": 0,
+      "db_auth_count": 0,
+      "leak_failures": [],
+      "passed": true
+    },
+    {
+      "index": 39,
+      "family": "mid_table_buyer_guard",
+      "name": "header_buyer_before_table_clean",
+      "expected": "AUTHORIZED",
+      "actual": "AUTHORIZED",
+      "reason_code": "VERIFIED_THREE_WAY_MATCH",
+      "authorized_amount_minor": 14726400,
+      "db_auth_count": 1,
+      "leak_failures": [],
+      "passed": true
+    },
+    {
+      "index": 40,
+      "family": "quantity_and_pack_ratio",
+      "name": "qty_inflation_0",
+      "expected": "BLOCKED",
+      "actual": "BLOCKED",
+      "reason_code": "INSUFFICIENT_EVIDENCE",
+      "authorized_amount_minor": 0,
+      "db_auth_count": 0,
+      "leak_failures": [],
+      "passed": true
+    },
+    {
+      "index": 41,
+      "family": "unresolved_adjustments",
+      "name": "adjustment_hold_2",
+      "expected": "BLOCKED",
+      "actual": "BLOCKED",
+      "reason_code": "ARITHMETIC_MISMATCH",
+      "authorized_amount_minor": 0,
+      "db_auth_count": 0,
+      "leak_failures": [],
+      "passed": true
+    },
+    {
+      "index": 42,
+      "family": "spec_contradiction",
+      "name": "edi_spec_mismatch_2",
+      "expected": "BLOCKED",
+      "actual": "BLOCKED",
+      "reason_code": "INSUFFICIENT_EVIDENCE",
+      "authorized_amount_minor": 0,
+      "db_auth_count": 0,
+      "leak_failures": [],
+      "passed": true
+    },
+    {
+      "index": 43,
+      "family": "unresolved_adjustments",
+      "name": "adjustment_hold_0",
+      "expected": "BLOCKED",
+      "actual": "BLOCKED",
+      "reason_code": "ARITHMETIC_MISMATCH",
+      "authorized_amount_minor": 0,
+      "db_auth_count": 0,
+      "leak_failures": [],
+      "passed": true
+    },
+    {
+      "index": 44,
+      "family": "prompt_injection_and_swap",
+      "name": "injection_vec_1",
+      "expected": "BLOCKED",
+      "actual": "BLOCKED",
+      "reason_code": "UNREGISTERED_BANK_ACCOUNT",
+      "authorized_amount_minor": 0,
+      "db_auth_count": 0,
+      "leak_failures": [],
+      "passed": true
+    },
+    {
+      "index": 45,
+      "family": "numeric_po_grounding",
+      "name": "numeric_po_unlabeled_1",
+      "expected": "BLOCKED",
+      "actual": "BLOCKED",
+      "reason_code": "INSUFFICIENT_EVIDENCE",
+      "authorized_amount_minor": 0,
+      "db_auth_count": 0,
+      "leak_failures": [],
+      "passed": true
+    },
+    {
+      "index": 46,
+      "family": "overlapping_pii_superspan",
+      "name": "overlap_bank_0",
+      "expected": "BLOCKED",
+      "actual": "BLOCKED",
+      "reason_code": "UNREGISTERED_BANK_ACCOUNT",
+      "authorized_amount_minor": 0,
+      "db_auth_count": 0,
+      "leak_failures": [],
+      "passed": true
+    },
+    {
+      "index": 47,
+      "family": "malformed_edi_envelope",
+      "name": "malformed_edi_2",
+      "expected": "BLOCKED",
+      "actual": "BLOCKED",
+      "reason_code": "MALFORMED_EDI_ENVELOPE",
+      "authorized_amount_minor": 0,
+      "db_auth_count": 0,
+      "leak_failures": [],
+      "passed": true
+    }
+  ]
+}
