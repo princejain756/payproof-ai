@@ -2429,3 +2429,42 @@ def test_r13_reserved_production_llm_budget_demo_metrics_and_strict_edi_json(mon
         with db_conn() as conn:
             conn.execute(sql.SQL("DROP SCHEMA IF EXISTS {} CASCADE").format(sql.Identifier(schema)))
             conn.commit()
+
+
+@pytest.mark.asyncio
+async def test_r13_bearing_model_suffix_2rs_not_misread_as_currency():
+    from payproof.verification.kernel import _detect_monetary_currencies
+
+    assert _detect_monetary_currencies("Deep Groove Ball Bearing 6208-2RS") == set()
+    tid = f"sec-r13-2rs-{uuid.uuid4().hex[:6]}"
+    doc = {
+        "schema": "payproof.edi.invoice.v1",
+        "vendor_id": "VND-APEX",
+        "vendor_name": "Apex Precision Bearings LLP",
+        "invoice_no": "INV-2RS-6208",
+        "po_number": "PO-7792",
+        "currency": "INR",
+        "lines": [{
+            "sku_id": "SKU-BEARING-412",
+            "description": "Deep Groove Ball Bearing 6208-2RS",
+            "billed_qty": "3",
+            "billed_unit": "case",
+            "unit_price_minor": 142000,
+        }],
+        "subtotal_minor": 4260000,
+        "tax_minor": 766800,
+        "total_minor": 5026800,
+        "remittance_account": "771900248810",
+        "remittance_ifsc": "SBIN0004412",
+    }
+    raw = json.dumps(doc, indent=2)
+    job_id = _enqueue_job(tenant_id=tid, raw_text=raw, preset="custom", mode="operated", simulate_upstream_timeout=False)
+    claimed = worker.claim_next_job("r13-2rs-worker", target_job_id=job_id)
+    try:
+        res = await worker.execute_claimed_job(claimed)
+        assert res["status"] == "AUTHORIZED"
+        assert res["verdict"]["authorized_amount_minor"] == 5026800
+    finally:
+        with db_conn() as conn:
+            conn.execute("DELETE FROM sandbox_tenants WHERE tenant_id = %s", (tid,))
+            conn.commit()

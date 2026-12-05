@@ -514,26 +514,26 @@ def _extract_supplier_gstins(source_text: str, source_edi: dict | None) -> list[
 
 _MONETARY_CURRENCY_PATTERNS = {
     "INR": re.compile(
-        r"(?:(?:₹|\bRs\.?|\bINR\b)\s*[0-9][\d,]*(?:\.\d{1,2})?|"
-        r"[0-9][\d,]*(?:\.\d{1,2})?\s*(?:INR|Rs\.?)\b|"
+        r"(?:(?:₹|\bRs\.?|\bINR\b)\s*[0-9][\d,]*(?:\.\d{1,2})?(?![A-Za-z])|"
+        r"(?<![\w.-])[0-9][\d,]*(?:\.\d{1,2})?\s+(?:INR|Rs\.?)\b|"
         r'["\']?currency["\']?\s*[:\-]\s*["\']?(?:INR|Rs\.?|₹)["\']?)',
         re.I,
     ),
     "USD": re.compile(
-        r"(?:(?:\$|\bUSD\b)\s*[0-9][\d,]*(?:\.\d{1,2})?|"
-        r"[0-9][\d,]*(?:\.\d{1,2})?\s*USD\b|"
+        r"(?:(?:\$|\bUSD\b)\s*[0-9][\d,]*(?:\.\d{1,2})?(?![A-Za-z])|"
+        r"(?<![\w.-])[0-9][\d,]*(?:\.\d{1,2})?\s+USD\b|"
         r'["\']?currency["\']?\s*[:\-]\s*["\']?(?:USD|\$)["\']?)',
         re.I,
     ),
     "EUR": re.compile(
-        r"(?:(?:€|\bEUR\b)\s*[0-9][\d,]*(?:\.\d{1,2})?|"
-        r"[0-9][\d,]*(?:\.\d{1,2})?\s*EUR\b|"
+        r"(?:(?:€|\bEUR\b)\s*[0-9][\d,]*(?:\.\d{1,2})?(?![A-Za-z])|"
+        r"(?<![\w.-])[0-9][\d,]*(?:\.\d{1,2})?\s+EUR\b|"
         r'["\']?currency["\']?\s*[:\-]\s*["\']?(?:EUR|€)["\']?)',
         re.I,
     ),
     "GBP": re.compile(
-        r"(?:(?:£|\bGBP\b)\s*[0-9][\d,]*(?:\.\d{1,2})?|"
-        r"[0-9][\d,]*(?:\.\d{1,2})?\s*GBP\b|"
+        r"(?:(?:£|\bGBP\b)\s*[0-9][\d,]*(?:\.\d{1,2})?(?![A-Za-z])|"
+        r"(?<![\w.-])[0-9][\d,]*(?:\.\d{1,2})?\s+GBP\b|"
         r'["\']?currency["\']?\s*[:\-]\s*["\']?(?:GBP|£)["\']?)',
         re.I,
     ),
@@ -813,7 +813,7 @@ _RATE_PER_UNIT_AT_LABELED_RE = re.compile(
     re.I,
 )
 _RATE_PER_UNIT_SUFFIX_CUR_RE = re.compile(
-    rf"{_AMT_NUM}\s*(?:INR|Rs\.?|USD|EUR|GBP)\s*(?:/|\bper\b)\s*([a-z_]+)\b",
+    rf"(?<![\w.-]){_AMT_NUM}\s+(?:INR|Rs\.?|USD|EUR|GBP)\s*(?:/|\bper\b)\s*([a-z_]+)\b",
     re.I,
 )
 _MONETARY_FORMATTED_NUM = r"((?:\d{1,3}(?:,\d{2,3})+(?:\.\d{1,2})?|\d+\.\d{1,2}))"
@@ -839,7 +839,7 @@ _LINE_TAX_ROLE_RE = re.compile(
     re.I,
 )
 _LINE_UNLABELED_MONEY_RE = re.compile(
-    rf"(?:(?:₹|\bRs\.?|\bINR\b|\bUSD\b|\bEUR\b|\bGBP\b|\$|€|£)\s*{_AMT_NUM}|{_AMT_NUM}\s*(?:INR|Rs\.?|USD|EUR|GBP)\b)(?![\d.,])",
+    rf"(?:(?:₹|\bRs\.?|\bINR\b|\bUSD\b|\bEUR\b|\bGBP\b|\$|€|£)\s*{_AMT_NUM}(?![A-Za-z])|(?<![\w.-]){_AMT_NUM}\s+(?:INR|Rs\.?|USD|EUR|GBP)\b)(?![\d.,])",
     re.I,
 )
 
