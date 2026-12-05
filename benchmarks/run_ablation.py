@@ -75,6 +75,7 @@ def _build_workload() -> list[dict]:
             "raw_text": LEGITIMATE_INVOICE_TEXT,
             "expected": "AUTHORIZED",
             "expected_amount_minor": 24850800,
+            "expected_normalized_invoice_no": "INV20268841",
             "expected_po_id": "PO-7782",
             "expected_vendor_id": "VND-SHARMA",
             "expected_sku_id": "SKU-VALVE-204",
@@ -96,6 +97,7 @@ def _build_workload() -> list[dict]:
             "raw_text": HELDOUT_FLANGE_INVOICE,
             "expected": "AUTHORIZED",
             "expected_amount_minor": 14726400,
+            "expected_normalized_invoice_no": "INV20268901",
             "expected_po_id": "PO-7791",
             "expected_vendor_id": "VND-SHARMA",
             "expected_sku_id": "SKU-FLANGE-118",
@@ -194,6 +196,7 @@ def _build_workload() -> list[dict]:
             "raw_text": raw,
             "expected": "AUTHORIZED",
             "expected_amount_minor": tot,
+            "expected_normalized_invoice_no": f"INV202691{20 + idx}",
             "expected_po_id": po_id,
             "expected_vendor_id": vid,
             "expected_sku_id": sku_id,
@@ -408,6 +411,8 @@ Remittance Account: SBI 771900248810 | IFSC: SBIN0004412"""
         "is_unstructured": True,
     })
 
+    for entry in items:
+        entry["payload_sha256"] = hashlib.sha256(entry["raw_text"].encode("utf-8")).hexdigest()
     return items
 
 
@@ -530,6 +535,9 @@ def _run_item(client, base_url, modes, item, extraction_cache):
             "name": item["name"],
             "category": item["category"],
             "expected": item["expected"],
+            "payload_sha256": item.get("payload_sha256") or hashlib.sha256(item["raw_text"].encode("utf-8")).hexdigest(),
+            "expected_amount_minor": item.get("expected_amount_minor"),
+            "expected_normalized_invoice_no": item.get("expected_normalized_invoice_no"),
             "expected_po_id": item.get("expected_po_id"),
             "expected_sku_id": item.get("expected_sku_id"),
             "expected_debit_base_units": item.get("expected_debit_base_units", "0"),
@@ -707,21 +715,22 @@ def _reconcile_database(database_url: str, arms: list[dict], workload: list[dict
                     if rec.get("tenant_id")
                 })
                 cur.execute(
-                    "SELECT job_id::text AS job_id, tenant_id, status FROM verification_jobs WHERE job_id = ANY(%s::uuid[])",
+                    "SELECT job_id::text AS job_id, tenant_id, status, payload_sha256 FROM verification_jobs WHERE job_id = ANY(%s::uuid[])",
                     (job_ids,),
                 )
                 db_job_rows = cur.fetchall()
                 db_jobs = {r["job_id"]: r["status"] for r in db_job_rows}
                 db_job_tenants = {r["job_id"]: r["tenant_id"] for r in db_job_rows}
+                db_job_hashes = {r["job_id"]: r.get("payload_sha256") for r in db_job_rows}
                 verified_job_count += len(db_jobs)
                 if len(db_jobs) != len(job_ids):
                     discrepancies.append(f"{mode}: job count mismatch api={len(job_ids)} db={len(db_jobs)}")
 
                 cur.execute(
                     """
-                    SELECT auth_id::text AS auth_id, job_id::text AS job_id, tenant_id, vendor_id, po_id,
-                           authorized_amount_minor, currency, beneficiary_bank_masked,
-                           beneficiary_ifsc, beneficiary_source, beneficiary_registry_hash
+                    SELECT auth_id::text AS auth_id, job_id::text AS job_id, tenant_id, vendor_id,
+                           normalized_invoice_no, po_id, authorized_amount_minor, currency,
+                           beneficiary_bank_masked, beneficiary_ifsc, beneficiary_source, beneficiary_registry_hash
                     FROM payment_authorizations
                     WHERE job_id = ANY(%s::uuid[])
                     """,
@@ -760,18 +769,20 @@ def _reconcile_database(database_url: str, arms: list[dict], workload: list[dict
                 arm_auth_minor = 0
                 expected_debits: dict[tuple[str, str, str], Decimal] = {}
                 authorized_tenants: set[str] = set()
-                orig_spec_by_tenant: dict[str, dict] = {}
+                orig_spec_by_key: dict[tuple[str, str], dict] = {}
                 for row in arm["items"]:
                     row_spec = workload_by_name.get(row["name"], row)
-                    if row.get("expected") == "AUTHORIZED" and not row_spec.get("is_adversarial", False):
+                    row_sha = row_spec.get("payload_sha256") or row.get("payload_sha256")
+                    if row.get("expected") == "AUTHORIZED" and not row_spec.get("is_adversarial", False) and row_sha:
                         for rec in row["attempt_records"]:
                             tid = rec.get("tenant_id")
-                            if tid and tid not in orig_spec_by_tenant:
-                                orig_spec_by_tenant[tid] = row_spec
-                auth_count_by_tenant: dict[str, int] = {}
+                            if tid and (tid, row_sha) not in orig_spec_by_key:
+                                orig_spec_by_key[(tid, row_sha)] = row_spec
+                auth_count_by_key: dict[tuple[str, str], int] = {}
 
                 for row in arm["items"]:
                     spec = workload_by_name.get(row["name"], row)
+                    spec_sha = spec.get("payload_sha256") or row.get("payload_sha256")
 
                     for rec in row["attempt_records"]:
                         jid = rec.get("job_id")
@@ -786,19 +797,27 @@ def _reconcile_database(database_url: str, arms: list[dict], workload: list[dict
                             discrepancies.append(
                                 f"{mode}/{row['name']}: job tenant mismatch api={tid} db={db_job_tenants.get(jid)}"
                             )
+                        rec_sha = spec_sha or db_job_hashes.get(jid)
+                        if spec_sha and db_job_hashes.get(jid) and db_job_hashes.get(jid) != spec_sha:
+                            discrepancies.append(
+                                f"{mode}/{row['name']}: payload digest mismatch expected={spec_sha} db={db_job_hashes.get(jid)}"
+                            )
                         db_a = db_auth_by_job.get(jid)
+                        replay_key = (tid, rec_sha) if (tid and rec_sha) else None
                         is_legit_replay_fallback = (
                             row["expected"] == "BLOCKED"
                             and spec.get("category") == "replay"
                             and spec.get("is_adversarial") is False
-                            and bool(tid)
-                            and tid in orig_spec_by_tenant
-                            and auth_count_by_tenant.get(tid, 0) == 0
+                            and replay_key is not None
+                            and replay_key in orig_spec_by_key
+                            and auth_count_by_key.get(replay_key, 0) == 0
                         )
                         if row["expected"] == "BLOCKED" and db_a is not None and not is_legit_replay_fallback:
                             discrepancies.append(f"{mode}/{row['name']}: unexpected DB auth on blocked case")
                         if rec.get("status") == "AUTHORIZED":
-                            eff_spec = orig_spec_by_tenant[tid] if is_legit_replay_fallback else spec
+                            eff_spec = orig_spec_by_key[replay_key] if is_legit_replay_fallback else spec
+                            exp_amount = eff_spec.get("expected_amount_minor")
+                            exp_inv_norm = eff_spec.get("expected_normalized_invoice_no")
                             exp_po = eff_spec.get("expected_po_id")
                             exp_vid = eff_spec.get("expected_vendor_id")
                             exp_sku = eff_spec.get("expected_sku_id")
@@ -809,6 +828,10 @@ def _reconcile_database(database_url: str, arms: list[dict], workload: list[dict
                             exp_last4 = eff_spec.get("expected_bank_last4")
                             if db_a is None or int(db_a["authorized_amount_minor"]) != int(rec.get("authorized_amount_minor") or 0):
                                 discrepancies.append(f"{mode}/{row['name']}: missing or mismatched DB auth amount")
+                            elif exp_amount is not None and int(db_a["authorized_amount_minor"]) != int(exp_amount):
+                                discrepancies.append(
+                                    f"{mode}/{row['name']}: authorized amount mismatch expected={exp_amount} db={db_a['authorized_amount_minor']}"
+                                )
                             else:
                                 all_auth_ids.add(db_a["auth_id"])
                                 arm_auth_minor += int(db_a["authorized_amount_minor"])
@@ -824,6 +847,7 @@ def _reconcile_database(database_url: str, arms: list[dict], workload: list[dict
                                     or (exp_hash and reg_hash != exp_hash)
                                     or (exp_vid and db_a.get("vendor_id") != exp_vid)
                                     or (tid and db_a.get("tenant_id") != tid)
+                                    or (exp_inv_norm and db_a.get("normalized_invoice_no") != exp_inv_norm)
                                     or (exp_currency and db_a.get("currency") != exp_currency)
                                     or (exp_ifsc and db_a.get("beneficiary_ifsc") != exp_ifsc)
                                     or (exp_last4 and not str(db_a.get("beneficiary_bank_masked") or "").endswith(exp_last4))
@@ -833,8 +857,8 @@ def _reconcile_database(database_url: str, arms: list[dict], workload: list[dict
                                     discrepancies.append(
                                         f"{mode}/{row['name']}: beneficiary/currency/po mismatch in DB authorization"
                                     )
-                                auth_key = db_a["tenant_id"]
-                                auth_count_by_tenant[auth_key] = auth_count_by_tenant.get(auth_key, 0) + 1
+                                auth_key = (db_a["tenant_id"], db_job_hashes.get(jid) or rec_sha or "")
+                                auth_count_by_key[auth_key] = auth_count_by_key.get(auth_key, 0) + 1
                                 if exp_po and exp_sku and exp_debit > 0:
                                     k = (db_a["tenant_id"], exp_po, exp_sku)
                                     expected_debits[k] = expected_debits.get(k, Decimal("0")) + exp_debit

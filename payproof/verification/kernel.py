@@ -1139,7 +1139,7 @@ _TABULAR_SAFE_META_KEY_RE = re.compile(
     re.I,
 )
 _TABLE_EXIT_FOOTER_RE = re.compile(
-    r"^\s*(?:bank(?:\s+details|\s+name|\s+account)?|remittance(?:\s+details|\s+instructions)?|payment\s+(?:details|instructions|terms)|terms(?:\s+and\s+conditions)?|notes?|remarks?|bill\s*to|ship\s*to|sold\s*to|remit\s*to|authorized\s+signatory)\b",
+    r"^\s*(?:bank(?:\s+details|\s+name|\s+account)?|remittance(?:\s+details|\s+instructions)?|payment\s+(?:details|instructions|terms)|terms(?:\s+and\s+conditions)?|notes?|remarks?|remit\s*to|authorized\s+signatory)\b",
     re.I,
 )
 _SHORT_ALPHA_PROSE_WORDS = frozenset({
@@ -1149,6 +1149,41 @@ _SHORT_ALPHA_PROSE_WORDS = frozenset({
     "FOR", "THE", "AND", "ALL", "ADD", "BOX", "PCS", "SET", "SKU", "GRN", "INV",
     "PAN", "GST", "TDS", "VAT", "REF", "TEL", "MOB", "FAX", "YES", "TWO", "ONE",
 })
+
+
+def _has_labeled_po_ref(po_token: str, text: str) -> bool:
+    """Match an explicit Purchase Order / P.O. label without letting PO-1234 match numeric '1234'."""
+    if not po_token:
+        return False
+    esc = re.escape(po_token)
+    pat = (
+        rf"\b(?:purchase\s+order|p\.?\s*o\.?)"
+        rf"(?:\s+(?:ref(?:erence)?|no\.?|number|id)\s*(?:[:#\-]\s*|\s+)|\s*(?:[:#]\s*|\s+-\s+|\s+))"
+        rf"{esc}(?![\w/-])"
+    )
+    return bool(re.search(pat, text, re.I))
+
+
+def _po_matches_freetext(po_token: str, text: str) -> bool:
+    """Shared PO matcher for both conflict detection and positive free-text PO grounding."""
+    tok = (po_token or "").strip()
+    if not tok:
+        return False
+    if _has_labeled_po_ref(tok, text):
+        return True
+    if tok.isdigit():
+        return False
+    esc = re.escape(tok)
+    has_structured_shape = (
+        len(tok) >= 4
+        or any(c.isdigit() for c in tok)
+        or any(sep in tok for sep in "-/_")
+    )
+    if has_structured_shape:
+        return bool(re.search(rf"(?<![\w/-]){esc}(?![\w/-])", text, re.I))
+    return tok.upper() not in _SHORT_ALPHA_PROSE_WORDS and bool(
+        re.search(rf"(?<![\w/-]){esc}(?![\w/-])", text)
+    )
 
 
 def _is_table_header_row(row: str) -> bool:
@@ -1708,29 +1743,7 @@ def _evaluate_in_tx(cur, job_id, tenant_id, fencing_token, scrub, extraction, co
         enrolled_po = str(po_cand["po_id"] or "").strip()
         if not enrolled_po:
             continue
-        esc_po = re.escape(enrolled_po)
-        labeled_hit = bool(
-            re.search(
-                rf"\b(?:purchase\s+order|p\.?\s*o\.?)(?:\s+(?:ref(?:erence)?|no\.?|number|id))?\s*(?:[:#\-]|\s+)\s*{esc_po}(?![\w/-])",
-                po_scan_text,
-                re.I,
-            )
-        )
-        has_structured_shape = (
-            len(enrolled_po) >= 4
-            or any(c.isdigit() for c in enrolled_po)
-            or any(sep in enrolled_po for sep in "-/_")
-        )
-        if enrolled_po.isdigit():
-            standalone_hit = False
-        elif has_structured_shape:
-            standalone_hit = bool(re.search(rf"(?<![\w/-]){esc_po}(?![\w/-])", po_scan_text, re.I))
-        else:
-            standalone_hit = (
-                enrolled_po.upper() not in _SHORT_ALPHA_PROSE_WORDS
-                and bool(re.search(rf"(?<![\w/-]){esc_po}(?![\w/-])", po_scan_text))
-            )
-        if labeled_hit or standalone_hit:
+        if _po_matches_freetext(enrolled_po, po_scan_text):
             up = enrolled_po.upper()
             if up not in detected_pos:
                 detected_pos.append(up)
@@ -2084,9 +2097,10 @@ def _evaluate_in_tx(cur, job_id, tenant_id, fencing_token, scrub, extraction, co
 
     # E: Ground supplier, labeled invoice ID, PO, currency, lines, money, and non-quarantined citations.
     po_text = f"{source_text}\n{decoded_edi_text}" if source_edi is not None else source_text
-    po_grounded = bool(po_id) and bool(re.search(rf"(?<![\w/-]){re.escape(po_id)}(?![\w/-])", po_text, re.I))
     if source_edi is not None:
-        po_grounded = po_grounded and edi_po == po_id
+        po_grounded = bool(po_id) and edi_po == po_id
+    else:
+        po_grounded = bool(po_id) and _po_matches_freetext(po_id, po_text)
     norm_inv = normalize_invoice_no(inv_no_raw)
     labeled_invs = _extract_labeled_invoice_nos(source_text, source_edi)
     inv_grounded = bool(norm_inv) and len(labeled_invs) == 1 and norm_inv == labeled_invs[0]

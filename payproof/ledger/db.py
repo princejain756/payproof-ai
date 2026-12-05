@@ -789,6 +789,7 @@ def init_db() -> bool:
 
                     REVOKE ALL ON ALL TABLES IN SCHEMA {sch} FROM payproof_worker;
                     REVOKE ALL ON ALL SEQUENCES IN SCHEMA {sch} FROM payproof_worker;
+                    REVOKE ALL ON ALL FUNCTIONS IN SCHEMA {sch} FROM payproof_worker;
                     REVOKE CREATE ON SCHEMA {sch} FROM payproof_worker;
                     REVOKE CREATE ON SCHEMA public FROM payproof_worker;
                     GRANT USAGE ON SCHEMA {sch} TO payproof_worker;
@@ -940,6 +941,9 @@ def _assert_runtime_privileges(cur, schema_name: str) -> None:
         cur.execute("SELECT has_schema_privilege(%s, %s, 'USAGE') AS ok", (role_name, schema_name))
         if not cur.fetchone()["ok"]:
             raise RuntimeError(f"{role_name} missing USAGE on schema {schema_name}")
+        cur.execute("SELECT has_schema_privilege(%s, %s, 'USAGE WITH GRANT OPTION') AS ok", (role_name, schema_name))
+        if cur.fetchone()["ok"]:
+            raise RuntimeError(f"{role_name} unexpectedly holds USAGE WITH GRANT OPTION on schema {schema_name}")
         for protected_sch in (schema_name, "public"):
             cur.execute("SELECT has_schema_privilege(%s, %s, 'CREATE') AS ok", (role_name, protected_sch))
             if cur.fetchone()["ok"]:
@@ -947,16 +951,22 @@ def _assert_runtime_privileges(cur, schema_name: str) -> None:
 
     cur.execute(
         """
-        SELECT tablename
-        FROM pg_tables
-        WHERE schemaname = %s
-        ORDER BY tablename
+        SELECT c.relname AS tablename, c.relkind
+        FROM pg_class c
+        JOIN pg_namespace n ON n.oid = c.relnamespace
+        WHERE n.nspname = %s
+          AND c.relkind IN ('r', 'p', 'v', 'm', 'f')
+          AND NOT EXISTS (
+              SELECT 1 FROM pg_depend d
+              WHERE d.objid = c.oid AND d.deptype = 'e'
+          )
+        ORDER BY c.relname
         """,
         (schema_name,),
     )
     all_tables = [str(r["tablename"]) for r in cur.fetchall()]
     if not all_tables:
-        raise RuntimeError(f"No tables found in schema {schema_name} during privilege verification")
+        raise RuntimeError(f"No relations found in schema {schema_name} during privilege verification")
 
     expected_worker_privs: dict[str, set[str]] = {
         "catalog_skus": {"SELECT"},
@@ -981,12 +991,18 @@ def _assert_runtime_privileges(cur, schema_name: str) -> None:
             cur.execute("SELECT has_table_privilege('payproof_api', %s, %s) AS ok", (qname, priv))
             if cur.fetchone()["ok"]:
                 raise RuntimeError(f"payproof_api unexpectedly holds {priv} on {qname}")
+            cur.execute("SELECT has_table_privilege('payproof_api', %s, %s) AS ok", (qname, f"{priv} WITH GRANT OPTION"))
+            if cur.fetchone()["ok"]:
+                raise RuntimeError(f"payproof_api unexpectedly holds {priv} WITH GRANT OPTION on {qname}")
         allowed = expected_worker_privs.get(tbl, set())
         for priv in all_privs:
             cur.execute("SELECT has_table_privilege('payproof_worker', %s, %s) AS ok", (qname, priv))
             has_priv = bool(cur.fetchone()["ok"])
             if has_priv is not (priv in allowed):
                 raise RuntimeError(f"payproof_worker privilege mismatch for {priv} on {qname}: {has_priv}")
+            cur.execute("SELECT has_table_privilege('payproof_worker', %s, %s) AS ok", (qname, f"{priv} WITH GRANT OPTION"))
+            if cur.fetchone()["ok"]:
+                raise RuntimeError(f"payproof_worker unexpectedly holds {priv} WITH GRANT OPTION on {qname}")
 
     expected_worker_update_cols: dict[str, set[str] | None] = {
         "sandbox_tenants": None,
@@ -997,11 +1013,15 @@ def _assert_runtime_privileges(cur, schema_name: str) -> None:
     }
     cur.execute(
         """
-        SELECT table_name, column_name
-        FROM information_schema.columns
-        WHERE table_schema = %s
-          AND table_name = ANY(%s)
-        ORDER BY table_name, ordinal_position
+        SELECT c.relname AS table_name, a.attname AS column_name
+        FROM pg_attribute a
+        JOIN pg_class c ON c.oid = a.attrelid
+        JOIN pg_namespace n ON n.oid = c.relnamespace
+        WHERE n.nspname = %s
+          AND c.relname = ANY(%s)
+          AND a.attnum > 0
+          AND NOT a.attisdropped
+        ORDER BY c.relname, a.attnum
         """,
         (schema_name, all_tables),
     )
@@ -1023,6 +1043,12 @@ def _assert_runtime_privileges(cur, schema_name: str) -> None:
                 )
                 if cur.fetchone()["ok"]:
                     raise RuntimeError(f"payproof_api unexpectedly holds {col_priv} on {qname}.{col_name}")
+                cur.execute(
+                    "SELECT has_column_privilege('payproof_api', %s, %s, %s) AS ok",
+                    (qname, col_name, f"{col_priv} WITH GRANT OPTION"),
+                )
+                if cur.fetchone()["ok"]:
+                    raise RuntimeError(f"payproof_api unexpectedly holds {col_priv} WITH GRANT OPTION on {qname}.{col_name}")
 
                 cur.execute(
                     "SELECT has_column_privilege('payproof_worker', %s, %s, %s) AS ok",
@@ -1041,6 +1067,55 @@ def _assert_runtime_privileges(cur, schema_name: str) -> None:
                     raise RuntimeError(
                         f"payproof_worker {tbl}.{col_name} {col_priv} privilege mismatch: {has_col_priv}"
                     )
+                cur.execute(
+                    "SELECT has_column_privilege('payproof_worker', %s, %s, %s) AS ok",
+                    (qname, col_name, f"{col_priv} WITH GRANT OPTION"),
+                )
+                if cur.fetchone()["ok"]:
+                    raise RuntimeError(
+                        f"payproof_worker unexpectedly holds {col_priv} WITH GRANT OPTION on {qname}.{col_name}"
+                    )
+
+    expected_worker_sequences: dict[str, set[str]] = {
+        "provider_usage_ledger_usage_id_seq": {"USAGE", "SELECT"},
+        "provider_token_usage_events_event_id_seq": {"USAGE", "SELECT"},
+    }
+    cur.execute(
+        """
+        SELECT c.relname AS seqname
+        FROM pg_class c
+        JOIN pg_namespace n ON n.oid = c.relnamespace
+        WHERE n.nspname = %s
+          AND c.relkind = 'S'
+          AND NOT EXISTS (
+              SELECT 1 FROM pg_depend d
+              WHERE d.objid = c.oid AND d.deptype = 'e'
+          )
+        ORDER BY c.relname
+        """,
+        (schema_name,),
+    )
+    all_sequences = [str(r["seqname"]) for r in cur.fetchall()]
+    missing_seqs = set(expected_worker_sequences) - set(all_sequences)
+    if missing_seqs:
+        raise RuntimeError(f"Missing expected sequences in schema {schema_name}: {missing_seqs}")
+    for seq_name in all_sequences:
+        sqname = f"{schema_name}.{seq_name}"
+        allowed_seq_privs = expected_worker_sequences.get(seq_name, set())
+        for seq_priv in ("USAGE", "SELECT", "UPDATE"):
+            cur.execute("SELECT has_sequence_privilege('payproof_api', %s, %s) AS ok", (sqname, seq_priv))
+            if cur.fetchone()["ok"]:
+                raise RuntimeError(f"payproof_api unexpectedly holds {seq_priv} on sequence {sqname}")
+            cur.execute("SELECT has_sequence_privilege('payproof_api', %s, %s) AS ok", (sqname, f"{seq_priv} WITH GRANT OPTION"))
+            if cur.fetchone()["ok"]:
+                raise RuntimeError(f"payproof_api unexpectedly holds {seq_priv} WITH GRANT OPTION on sequence {sqname}")
+            cur.execute("SELECT has_sequence_privilege('payproof_worker', %s, %s) AS ok", (sqname, seq_priv))
+            has_seq_priv = bool(cur.fetchone()["ok"])
+            if has_seq_priv is not (seq_priv in allowed_seq_privs):
+                raise RuntimeError(f"payproof_worker sequence privilege mismatch for {seq_priv} on {sqname}: {has_seq_priv}")
+            cur.execute("SELECT has_sequence_privilege('payproof_worker', %s, %s) AS ok", (sqname, f"{seq_priv} WITH GRANT OPTION"))
+            if cur.fetchone()["ok"]:
+                raise RuntimeError(f"payproof_worker unexpectedly holds {seq_priv} WITH GRANT OPTION on sequence {sqname}")
 
     expected_api_sigs = {
         "enqueue_sandbox_verification(text, uuid, text, text, text, boolean, boolean, text, text, text, text, uuid, double precision, bigint, bigint)",
@@ -1074,6 +1149,15 @@ def _assert_runtime_privileges(cur, schema_name: str) -> None:
         expected_exec = canon_sig in expected_api_sigs
         if has_exec is not expected_exec:
             raise RuntimeError(f"payproof_api EXECUTE privilege mismatch on {sig} ({canon_sig}): {has_exec}")
+        cur.execute("SELECT has_function_privilege('payproof_api', %s, 'EXECUTE WITH GRANT OPTION') AS ok", (sig,))
+        if cur.fetchone()["ok"]:
+            raise RuntimeError(f"payproof_api unexpectedly holds EXECUTE WITH GRANT OPTION on {sig} ({canon_sig})")
+        cur.execute("SELECT has_function_privilege('payproof_worker', %s, 'EXECUTE') AS ok", (sig,))
+        if cur.fetchone()["ok"]:
+            raise RuntimeError(f"payproof_worker unexpectedly holds EXECUTE on {sig} ({canon_sig})")
+        cur.execute("SELECT has_function_privilege('payproof_worker', %s, 'EXECUTE WITH GRANT OPTION') AS ok", (sig,))
+        if cur.fetchone()["ok"]:
+            raise RuntimeError(f"payproof_worker unexpectedly holds EXECUTE WITH GRANT OPTION on {sig} ({canon_sig})")
         if expected_exec:
             seen_sigs.add(canon_sig)
     if seen_sigs != expected_api_sigs:

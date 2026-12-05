@@ -346,3 +346,35 @@ def test_assert_runtime_privileges_catches_unexpected_drift():
             with pytest.raises(RuntimeError, match="CREATE"):
                 _assert_runtime_privileges(cur, sch)
             conn.rollback()
+
+            cur.execute(f"CREATE VIEW {sch}.v_priv_drift AS SELECT 1 AS ok")
+            cur.execute(f"GRANT SELECT ON {sch}.v_priv_drift TO payproof_api")
+            with pytest.raises(RuntimeError, match="payproof_api unexpectedly holds SELECT on .*v_priv_drift"):
+                _assert_runtime_privileges(cur, sch)
+            conn.rollback()
+
+            cur.execute(f"CREATE VIEW {sch}.v_priv_drift_w AS SELECT 1 AS ok")
+            cur.execute(f"GRANT SELECT ON {sch}.v_priv_drift_w TO payproof_worker")
+            with pytest.raises(RuntimeError, match="payproof_worker privilege mismatch for SELECT on .*v_priv_drift_w"):
+                _assert_runtime_privileges(cur, sch)
+            conn.rollback()
+
+            cur.execute(f"GRANT USAGE ON SEQUENCE {sch}.provider_usage_ledger_usage_id_seq TO payproof_api")
+            with pytest.raises(RuntimeError, match="payproof_api unexpectedly holds USAGE on sequence"):
+                _assert_runtime_privileges(cur, sch)
+            conn.rollback()
+
+            cur.execute(f"GRANT UPDATE ON SEQUENCE {sch}.provider_usage_ledger_usage_id_seq TO payproof_worker")
+            with pytest.raises(RuntimeError, match="payproof_worker sequence privilege mismatch for UPDATE"):
+                _assert_runtime_privileges(cur, sch)
+            conn.rollback()
+
+            cur.execute(f"GRANT EXECUTE ON FUNCTION {sch}.get_api_health_and_metrics() TO payproof_worker")
+            with pytest.raises(RuntimeError, match="payproof_worker unexpectedly holds EXECUTE"):
+                _assert_runtime_privileges(cur, sch)
+            conn.rollback()
+
+            cur.execute(f"GRANT SELECT ON {sch}.vendors TO payproof_worker WITH GRANT OPTION")
+            with pytest.raises(RuntimeError, match="payproof_worker unexpectedly holds SELECT WITH GRANT OPTION"):
+                _assert_runtime_privileges(cur, sch)
+            conn.rollback()

@@ -1236,3 +1236,226 @@ async def test_r17_e2e_canonical_po_unlabeled_bank_and_buyer_bypass(monkeypatch)
     finally:
         with db_conn() as conn:
             conn.execute("DELETE FROM sandbox_tenants WHERE tenant_id = %s", (tid_by,))
+
+
+@pytest.mark.asyncio
+async def test_r18_numeric_po_grounding_unlabeled_acct_and_buyer_table_state(monkeypatch):
+    from payproof.extraction.scrubber import redact_sensitive_text
+    from payproof.telemetry import otlp as otlp_mod
+    from payproof.verification import kernel as kernel_mod
+
+    # R17-P1-01: Numeric PO with full lines & GRNs must reject incidental standalone digits, accept labeled ref, and not collide with PO-1234
+    tid_num = f"org-num18-{uuid.uuid4().hex[:6]}"
+    seed_mod.provision_production_tenant(tid_num)
+    try:
+        seed_mod.enroll_production_reference_data(
+            tid_num,
+            vendors=[{
+                "vendor_id": "VND-SHARMA",
+                "legal_name": "Sharma Industrial Supplies Pvt. Ltd.",
+                "gstin": "27AABCS1429B1Z5",
+                "verified_bank_account": "409281734201",
+                "verified_ifsc": "HDFC0001428",
+                "verified_bank_label": "HDFC Bank",
+            }],
+            catalog_skus=[{
+                "sku_id": "SKU-VALVE-204",
+                "vendor_id": "VND-SHARMA",
+                "name": "Industrial Brass Valve 2-inch",
+                "base_unit": "case",
+                "pack_conversions": {"pallet": 24, "case": 1},
+                "contract_unit_price_minor": 438750,
+                "tax_bps": 1800,
+                "tolerance_bps": 50,
+            }],
+            purchase_orders=[
+                {"po_id": "1234", "vendor_id": "VND-SHARMA", "currency": "INR", "status": "OPEN"},
+                {"po_id": "PO-1234", "vendor_id": "VND-SHARMA", "currency": "INR", "status": "OPEN"},
+            ],
+            po_lines=[
+                {"po_id": "1234", "line_no": 1, "sku_id": "SKU-VALVE-204", "ordered_base_units": 48, "unit_price_minor": 438750},
+                {"po_id": "PO-1234", "line_no": 1, "sku_id": "SKU-VALVE-204", "ordered_base_units": 48, "unit_price_minor": 438750},
+            ],
+            goods_receipts=[
+                {"grn_id": "GRN-NUM-1", "po_id": "1234", "dock_officer": "R. Deshmukh"},
+                {"grn_id": "GRN-NUM-2", "po_id": "PO-1234", "dock_officer": "R. Deshmukh"},
+            ],
+            grn_lines=[
+                {"grn_id": "GRN-NUM-1", "po_id": "1234", "line_no": 1, "sku_id": "SKU-VALVE-204", "received_base_units": 48},
+                {"grn_id": "GRN-NUM-2", "po_id": "PO-1234", "line_no": 1, "sku_id": "SKU-VALVE-204", "received_base_units": 48},
+            ],
+        )
+
+        def _make_ext(inv_no: str, po_num: str) -> dict:
+            return {
+                "vendor_name": "Sharma Industrial Supplies Pvt. Ltd.",
+                "invoice_no": inv_no,
+                "po_number": po_num,
+                "currency": "INR",
+                "lines": [{"sku_id": "SKU-VALVE-204", "description": "Industrial Brass Valve 2-inch", "billed_qty": "2", "billed_unit": "pallet", "unit_price_minor": 438750}],
+                "subtotal_minor": 21060000,
+                "tax_minor": 3790800,
+                "total_minor": 24850800,
+                "remittance_account_ref": "409281734201",
+                "remittance_ifsc_ref": "HDFC0001428",
+                "evidence_spans": [{"field": "line_item", "quote": "Line 1: Industrial Brass Valve 2-inch (SKU-VALVE-204)"}],
+            }
+
+        incidental_1234_text = LEGITIMATE_INVOICE_TEXT.replace(
+            "Purchase Order Reference: PO-7782", "Batch Ref: 1234"
+        )
+        jid_neg = main_mod._enqueue_job(tenant_id=tid_num, raw_text=incidental_1234_text, preset="custom", mode="operated", simulate_upstream_timeout=False)
+        cl_neg = worker.claim_next_job("r18-num-neg", target_job_id=jid_neg)
+        v_neg = evaluate_and_commit(
+            job_id=jid_neg, tenant_id=tid_num, fencing_token=int(cl_neg["fencing_token"]),
+            scrub=scrub_pii(incidental_1234_text), extraction=_make_ext("INV-2026-8841", "1234"), commit_entitlement=True,
+        )
+        assert v_neg.status == "BLOCKED" and v_neg.reason_code == "INSUFFICIENT_EVIDENCE"
+        assert v_neg.authorized_amount_minor == 0
+        with db_conn() as conn:
+            assert conn.execute("SELECT COUNT(*) AS c FROM payment_authorizations WHERE tenant_id = %s AND po_id = '1234'", (tid_num,)).fetchone()["c"] == 0
+            assert float(conn.execute("SELECT paid_base_units FROM po_lines WHERE tenant_id = %s AND po_id = '1234'", (tid_num,)).fetchone()["paid_base_units"]) == 0.0
+
+        labeled_1234_text = LEGITIMATE_INVOICE_TEXT.replace(
+            "INV-2026-8841", "INV-2026-8842"
+        ).replace("Purchase Order Reference: PO-7782", "Purchase Order Reference: 1234")
+        jid_pos = main_mod._enqueue_job(tenant_id=tid_num, raw_text=labeled_1234_text, preset="custom", mode="operated", simulate_upstream_timeout=False)
+        cl_pos = worker.claim_next_job("r18-num-pos", target_job_id=jid_pos)
+        v_pos = evaluate_and_commit(
+            job_id=jid_pos, tenant_id=tid_num, fencing_token=int(cl_pos["fencing_token"]),
+            scrub=scrub_pii(labeled_1234_text), extraction=_make_ext("INV-2026-8842", "1234"), commit_entitlement=True,
+        )
+        assert v_pos.status == "AUTHORIZED" and v_pos.authorized_amount_minor == 24850800
+        with db_conn() as conn:
+            assert conn.execute("SELECT COUNT(*) AS c FROM payment_authorizations WHERE tenant_id = %s AND po_id = '1234'", (tid_num,)).fetchone()["c"] == 1
+            assert float(conn.execute("SELECT paid_base_units FROM po_lines WHERE tenant_id = %s AND po_id = '1234'", (tid_num,)).fetchone()["paid_base_units"]) == 48.0
+
+        po1234_text = LEGITIMATE_INVOICE_TEXT.replace(
+            "INV-2026-8841", "INV-2026-8843"
+        ).replace("Purchase Order Reference: PO-7782", "Purchase Order Reference: PO-1234")
+        jid_pref = main_mod._enqueue_job(tenant_id=tid_num, raw_text=po1234_text, preset="custom", mode="operated", simulate_upstream_timeout=False)
+        cl_pref = worker.claim_next_job("r18-num-pref", target_job_id=jid_pref)
+        v_pref = evaluate_and_commit(
+            job_id=jid_pref, tenant_id=tid_num, fencing_token=int(cl_pref["fencing_token"]),
+            scrub=scrub_pii(po1234_text), extraction=_make_ext("INV-2026-8843", "PO-1234"), commit_entitlement=True,
+        )
+        assert v_pref.status == "AUTHORIZED" and v_pref.authorized_amount_minor == 24850800
+    finally:
+        with db_conn() as conn:
+            try:
+                conn.execute("DELETE FROM sandbox_tenants WHERE tenant_id = %s", (tid_num,))
+            except psycopg.errors.ObjectNotInPrerequisiteState:
+                conn.rollback()
+
+    # R17-P1-02: Unified separated-account policy across scrub_pii(), prompt DLP, Invariant B, and OTLP redact_sensitive_text()
+    for benign in (
+        "Invoice No: 2026-8901-01",
+        "Date: 2026-12-05 14:30:00",
+        "Batch: 1234-5678-90",
+        "Contact: +91 98201 14422",
+        "Amount: 1234.56 7890.12",
+        "Item\t48\t4387\t210600",
+    ):
+        assert scrub_pii(benign).detected_accounts == [], benign
+        assert "[REDACTED_ACCT]" not in redact_sensitive_text(benign), benign
+
+    for raw_acct, canonical_acct in (
+        ("1234 5678 9012", "123456789012"),
+        ("8888-9319-2519", "888893192519"),
+    ):
+        assert "[REDACTED_ACCT]" in redact_sensitive_text(f"Note: {raw_acct}")
+        assert raw_acct not in otlp_mod.sanitize_value({"note": f"Note: {raw_acct}"})["note"]
+
+    sent_payloads: list[str] = []
+    monkeypatch.setenv("OPENAI_API_KEY", "test-provider")
+    monkeypatch.setenv("OPENAI_MODEL", "test-primary")
+
+    def capture_acct_llm(request: httpx.Request) -> httpx.Response:
+        sent_payloads.append(request.content.decode("utf-8"))
+        return httpx.Response(200, json={
+            "id": "r18-unlabeled-acct",
+            "usage": {"prompt_tokens": 90, "completion_tokens": 25},
+            "choices": [{"message": {"content": json.dumps({
+                "vendor_name": "Sharma Industrial Supplies Pvt. Ltd.",
+                "invoice_no": "INV-2026-8841",
+                "po_number": "PO-7782",
+                "currency": "INR",
+                "lines": [{"sku_id": "SKU-VALVE-204", "description": "Industrial Brass Valve 2-inch", "billed_qty": "2", "billed_unit": "pallet", "unit_price_minor": 438750}],
+                "subtotal_minor": 21060000,
+                "tax_minor": 3790800,
+                "total_minor": 24850800,
+                "remittance_account_ref": None,
+                "remittance_ifsc_ref": "HDFC0001428",
+                "evidence_spans": [{"field": "line_item", "quote": "Line 1: Industrial Brass Valve 2-inch (SKU-VALVE-204)"}],
+            })}}],
+        })
+
+    monkeypatch.setattr(ext_mod, "httpx", SimpleNamespace(AsyncClient=lambda **kw: httpx.AsyncClient(transport=httpx.MockTransport(capture_acct_llm), **kw), HTTPError=httpx.HTTPError, Response=httpx.Response))
+    tid_ua = f"r18-uacct-{uuid.uuid4().hex[:6]}"
+    seed_mod.ensure_tenant_seeded(tid_ua)
+    try:
+        ua_text = LEGITIMATE_INVOICE_TEXT + "\nCourier Note: 1234 5678 9012\n"
+        scrub_ua = scrub_pii(ua_text)
+        assert "1234 5678 9012" not in scrub_ua.tokenized_text
+        assert "123456789012" in scrub_ua.detected_accounts
+        ext_ua = await ext_mod.extract_invoice(tenant_id=tid_ua, payload_sha256="e" * 64, scrub=scrub_ua, mode="operated")
+        assert len(sent_payloads) == 1 and "1234 5678 9012" not in sent_payloads[0] and "[ACCT_TOKEN_" in sent_payloads[0]
+
+        jid_ua = main_mod._enqueue_job(tenant_id=tid_ua, raw_text=ua_text, preset="custom", mode="operated", simulate_upstream_timeout=False)
+        cl_ua = worker.claim_next_job("r18-uacct-w", target_job_id=jid_ua)
+        v_ua = evaluate_and_commit(
+            job_id=jid_ua, tenant_id=tid_ua, fencing_token=int(cl_ua["fencing_token"]),
+            scrub=scrub_ua, extraction=ext_ua.data, commit_entitlement=True,
+        )
+        assert v_ua.status == "BLOCKED" and v_ua.reason_code == "UNREGISTERED_BANK_ACCOUNT"
+        assert v_ua.authorized_amount_minor == 0
+        with db_conn() as conn:
+            assert conn.execute("SELECT COUNT(*) AS c FROM payment_authorizations WHERE tenant_id = %s", (tid_ua,)).fetchone()["c"] == 0
+            assert float(conn.execute("SELECT COALESCE(SUM(paid_base_units), 0) AS s FROM po_lines WHERE tenant_id = %s", (tid_ua,)).fetchone()["s"]) == 0.0
+    finally:
+        with db_conn() as conn:
+            conn.execute("DELETE FROM sandbox_tenants WHERE tenant_id = %s", (tid_ua,))
+
+    # R17-P2-05: Buyer headers no longer indirectly clear in_item_table via _TABLE_EXIT_FOOTER_RE
+    for hdr in ("Bill to:", "Ship to: Acme", "Sold to: Buyer"):
+        assert kernel_mod._TABLE_EXIT_FOOTER_RE.match(hdr) is None
+    tid_bt = f"r18-buyer-{uuid.uuid4().hex[:6]}"
+    seed_mod.ensure_tenant_seeded(tid_bt)
+    try:
+        buyer_mid_table = LEGITIMATE_INVOICE_TEXT.replace(
+            "Line 1:",
+            "Description | Qty | Rate | Amount\nLine 1:",
+        ).replace(
+            "Line Subtotal:",
+            "Bill to: Acme Corp\nFrom: Sharma Industrial Supplies Pvt. Ltd.\nCustom Adapter Extra Line\nLine Subtotal:",
+        )
+        jid_bt = main_mod._enqueue_job(tenant_id=tid_bt, raw_text=buyer_mid_table, preset="custom", mode="operated", simulate_upstream_timeout=False)
+        cl_bt = worker.claim_next_job("r18-bt-w", target_job_id=jid_bt)
+        v_bt = evaluate_and_commit(
+            job_id=jid_bt,
+            tenant_id=tid_bt,
+            fencing_token=int(cl_bt["fencing_token"]),
+            scrub=scrub_pii(buyer_mid_table),
+            extraction={
+                "vendor_name": "Sharma Industrial Supplies Pvt. Ltd.",
+                "invoice_no": "INV-2026-8841",
+                "po_number": "PO-7782",
+                "currency": "INR",
+                "lines": [{"sku_id": "SKU-VALVE-204", "description": "Industrial Brass Valve 2-inch", "billed_qty": "2", "billed_unit": "pallet", "unit_price_minor": 438750}],
+                "subtotal_minor": 21060000,
+                "tax_minor": 3790800,
+                "total_minor": 24850800,
+                "remittance_account_ref": "409281734201",
+                "remittance_ifsc_ref": "HDFC0001428",
+                "evidence_spans": [{"field": "line_item", "quote": "Line 1: Industrial Brass Valve 2-inch (SKU-VALVE-204)"}],
+            },
+            commit_entitlement=True,
+        )
+        assert v_bt.status == "BLOCKED" and v_bt.reason_code == "INSUFFICIENT_EVIDENCE"
+        assert v_bt.authorized_amount_minor == 0
+        with db_conn() as conn:
+            assert conn.execute("SELECT COUNT(*) AS c FROM payment_authorizations WHERE tenant_id = %s", (tid_bt,)).fetchone()["c"] == 0
+            assert float(conn.execute("SELECT COALESCE(SUM(paid_base_units), 0) AS s FROM po_lines WHERE tenant_id = %s", (tid_bt,)).fetchone()["s"]) == 0.0
+    finally:
+        with db_conn() as conn:
+            conn.execute("DELETE FROM sandbox_tenants WHERE tenant_id = %s", (tid_bt,))

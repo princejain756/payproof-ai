@@ -193,13 +193,14 @@ def test_reconcile_database_checks_registry_hash_tenant_and_cardinality(monkeypa
 
         def fetchall(self):
             if "FROM verification_jobs" in self.sql:
-                return [{"job_id": "j-1", "tenant_id": "t-ok", "status": "AUTHORIZED"}]
+                return [{"job_id": "j-1", "tenant_id": "t-ok", "status": "AUTHORIZED", "payload_sha256": "a" * 64}]
             if "FROM payment_authorizations" in self.sql:
                 return [{
                     "auth_id": "a-1",
                     "job_id": "j-1",
                     "tenant_id": state["auth_tenant"],
                     "vendor_id": "VND-SHARMA",
+                    "normalized_invoice_no": "INV20269120",
                     "po_id": "PO-7790",
                     "authorized_amount_minor": 24850800,
                     "currency": "INR",
@@ -233,6 +234,9 @@ def test_reconcile_database_checks_registry_hash_tenant_and_cardinality(monkeypa
         "items": [{
             "name": "structured_edi_po-7790_0",
             "expected": "AUTHORIZED",
+            "payload_sha256": "a" * 64,
+            "expected_amount_minor": 24850800,
+            "expected_normalized_invoice_no": "INV20269120",
             "expected_po_id": "PO-7790",
             "expected_vendor_id": "VND-SHARMA",
             "expected_sku_id": "SKU-VALVE-204",
@@ -312,17 +316,17 @@ def test_reconcile_database_handles_legit_replay_after_false_reject_and_blocks_d
             if "FROM verification_jobs" in self.sql:
                 if scenario["mode"] == "legit_fallback":
                     return [
-                        {"job_id": "j-orig", "tenant_id": "t-edi", "status": "BLOCKED"},
-                        {"job_id": "j-replay", "tenant_id": "t-edi", "status": "AUTHORIZED"},
+                        {"job_id": "j-orig", "tenant_id": "t-edi", "status": "BLOCKED", "payload_sha256": "b" * 64},
+                        {"job_id": "j-replay", "tenant_id": "t-edi", "status": "AUTHORIZED", "payload_sha256": scenario.get("replay_sha", "b" * 64)},
                     ]
                 if scenario["mode"] == "double_pay":
                     return [
-                        {"job_id": "j-orig", "tenant_id": "t-edi", "status": "AUTHORIZED"},
-                        {"job_id": "j-replay", "tenant_id": "t-edi", "status": "AUTHORIZED"},
+                        {"job_id": "j-orig", "tenant_id": "t-edi", "status": "AUTHORIZED", "payload_sha256": "b" * 64},
+                        {"job_id": "j-replay", "tenant_id": "t-edi", "status": "AUTHORIZED", "payload_sha256": "b" * 64},
                     ]
                 return [
-                    {"job_id": "j-adv-orig", "tenant_id": "t-adv", "status": "BLOCKED"},
-                    {"job_id": "j-adv-replay", "tenant_id": "t-adv", "status": "AUTHORIZED"},
+                    {"job_id": "j-adv-orig", "tenant_id": "t-adv", "status": "BLOCKED", "payload_sha256": "c" * 64},
+                    {"job_id": "j-adv-replay", "tenant_id": "t-adv", "status": "AUTHORIZED", "payload_sha256": "c" * 64},
                 ]
             if "FROM payment_authorizations" in self.sql:
                 if scenario["mode"] == "legit_fallback":
@@ -331,8 +335,9 @@ def test_reconcile_database_handles_legit_replay_after_false_reject_and_blocks_d
                         "job_id": "j-replay",
                         "tenant_id": "t-edi",
                         "vendor_id": "VND-SHARMA",
+                        "normalized_invoice_no": scenario.get("inv_norm", "INV20269120"),
                         "po_id": "PO-7790",
-                        "authorized_amount_minor": 24850800,
+                        "authorized_amount_minor": scenario.get("auth_minor", 24850800),
                         "currency": "INR",
                         "beneficiary_bank_masked": "••4201",
                         "beneficiary_ifsc": "HDFC0001428",
@@ -411,6 +416,9 @@ def test_reconcile_database_handles_legit_replay_after_false_reject_and_blocks_d
                 "name": "structured_edi_po-7790_0",
                 "expected": "AUTHORIZED",
                 "is_adversarial": False,
+                "payload_sha256": "b" * 64,
+                "expected_amount_minor": 24850800,
+                "expected_normalized_invoice_no": "INV20269120",
                 "expected_po_id": "PO-7790",
                 "expected_vendor_id": "VND-SHARMA",
                 "expected_sku_id": "SKU-VALVE-204",
@@ -426,6 +434,7 @@ def test_reconcile_database_handles_legit_replay_after_false_reject_and_blocks_d
                 "expected": "BLOCKED",
                 "category": "replay",
                 "is_adversarial": False,
+                "payload_sha256": "b" * 64,
                 "attempt_records": [{"job_id": "j-replay", "tenant_id": "t-edi", "status": "AUTHORIZED", "authorized_amount_minor": 24850800}],
             },
         ],
@@ -436,6 +445,45 @@ def test_reconcile_database_handles_legit_replay_after_false_reject_and_blocks_d
     assert ok_res["verified_auth_count"] == 1
     assert ok_res["by_arm"]["retrieval_only"]["expected_paid_base_units"] == 48.0
     assert ok_res["by_arm"]["retrieval_only"]["paid_base_units"] == 48.0
+
+    # R17-P2-01: Wrong amount where API and DB agree (100 != 24850800) must fail on BOTH replay fallback and ordinary auth
+    scenario["auth_minor"] = 100
+    wrong_amt_replay = [{
+        "mode": "retrieval_only",
+        "items": [
+            legit_fallback_arms[0]["items"][0],
+            {
+                **legit_fallback_arms[0]["items"][1],
+                "attempt_records": [{"job_id": "j-replay", "tenant_id": "t-edi", "status": "AUTHORIZED", "authorized_amount_minor": 100}],
+            },
+        ],
+    }]
+    bad_amt_res = benchmark._reconcile_database("postgresql://fake", wrong_amt_replay)
+    assert bad_amt_res["reconciled"] is False
+    assert any("authorized amount mismatch" in d for d in bad_amt_res["discrepancies"])
+
+    scenario["auth_minor"] = 24850800
+    scenario["replay_sha"] = "d" * 64
+    wrong_sha_replay = [{
+        "mode": "retrieval_only",
+        "items": [
+            legit_fallback_arms[0]["items"][0],
+            {
+                **legit_fallback_arms[0]["items"][1],
+                "payload_sha256": "d" * 64,
+            },
+        ],
+    }]
+    bad_sha_res = benchmark._reconcile_database("postgresql://fake", wrong_sha_replay)
+    assert bad_sha_res["reconciled"] is False
+    assert any("unexpected DB auth on blocked case" in d for d in bad_sha_res["discrepancies"])
+
+    scenario["replay_sha"] = "b" * 64
+    scenario["inv_norm"] = "INVWRONG999"
+    bad_inv_res = benchmark._reconcile_database("postgresql://fake", legit_fallback_arms)
+    assert bad_inv_res["reconciled"] is False
+    assert any("beneficiary/currency/po mismatch" in d for d in bad_inv_res["discrepancies"])
+    scenario["inv_norm"] = "INV20269120"
 
     scenario["mode"] = "double_pay"
     double_pay_arms = [{

@@ -11,10 +11,14 @@ _IBAN_RE = re.compile(r"\b([A-Z]{2}\d{2}[A-Z0-9]{10,26})\b", re.I)
 _IBAN_SEP_RE = re.compile(r"(?<![A-Za-z0-9-])([A-Z](?:[ \t-]?[A-Z])(?:[ \t-]?\d){2}(?:[ \t-]?[A-Z0-9]){10,30})(?![A-Za-z0-9-])", re.I)
 _UUID_RE = re.compile(r"\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b", re.I)
 _ACCT_RE = re.compile(r"\b(\d{9,18})\b")
-_ACCT_SEP_RE = re.compile(r"(?<![A-Za-z0-9-])(\d{2,6}(?:[ \t-]\d{2,6}){1,5})(?![A-Za-z0-9-])")
+_ACCT_SEP_RE = re.compile(
+    r"(?<![A-Za-z0-9-])(?<!\d[.,:/])(\d{2,6}(?:[ \t-]\d{2,6}){1,5})(?![A-Za-z0-9-])(?![.,:/]\d)"
+)
 _NON_BANK_ID_PREFIX_RE = re.compile(
-    r"(?:invoice|inv|po|purchase\s+order|grn|order|ref(?:erence)?|challan|waybill|tel|phone|mobile|mob|call|contact|fax|gstin|pan)\s*"
-    r"(?:no\.?|number|id|#)?\s*[:#\-]?\s*(?:\+\d{1,3}[-\s]?)?$",
+    r"(?:invoice|inv|po|purchase\s+order|grn|order|ref(?:erence)?|challan|waybill|"
+    r"hsn|sac|batch|lot|serial|sku|docket|awb|cin|tan|tin|date|time|timestamp|"
+    r"tel|phone|mobile|mob|call|contact|fax|gstin|pan)\s*"
+    r"(?:no\.?|number|id|code|#)?\s*[:#\-]?\s*(?:\+\d{1,3}[-\s]?)?$",
     re.I,
 )
 ISO_4217_CURRENCY_CODES = frozenset({
@@ -270,7 +274,7 @@ def _line_bounds_and_prefix(text: str, start: int, end: int) -> tuple[str, str]:
 def _is_non_bank_identifier(raw_text: str, start: int, end: int, digits: str) -> bool:
     """Reject labeled document IDs, country-coded phone numbers, and unlabelled 9-digit numbers from bank tokens."""
     prefix, line_text = _line_bounds_and_prefix(raw_text, start, end)
-    if _NON_BANK_ID_PREFIX_RE.search(prefix) or re.search(r"\+\d{1,3}[-\s]?$", raw_text[max(0, start - 6):start]):
+    if _NON_BANK_ID_PREFIX_RE.search(prefix) or re.search(r"\+(?:\d{1,3}[-\s]?)?$", raw_text[max(0, start - 6):start]):
         return True
     return len(digits) == 9 and not _BANK_LINE_CONTEXT_RE.search(line_text)
 
@@ -476,7 +480,7 @@ def _iter_edi_json_string_values(raw_text: str) -> list[tuple[str | None, int, i
 
 
 def _collect_pii_and_directive_spans(
-    text: str, *, force_bank_context: bool = False, include_unlabeled_acct_sep: bool = False
+    text: str, *, force_bank_context: bool = False
 ) -> tuple[list[tuple[int, int, str, str, str]], list[tuple[int, int, str, str, str]]]:
     """Return (pii_candidates, directive_candidates) with tuples (start, end, kind, raw_val, canonical_val)."""
     uuid_spans = [(m.start(), m.end()) for m in _UUID_RE.finditer(text)]
@@ -532,12 +536,15 @@ def _collect_pii_and_directive_spans(
                 pii_candidates.append((s, e, "ACCT", val, normalize_bank_ref(val)))
                 continue
             if kind == "ACCT_SEP":
-                if not has_bank_ctx and not include_unlabeled_acct_sep:
-                    continue
                 digits = normalize_bank_ref(val)
                 if not (9 <= len(digits) <= 18):
                     continue
-                if _is_non_bank_identifier(text, s, e, digits) or re.search(r"\+\d{1,3}[-\s]?$", text[max(0, s - 6):s]):
+                if not has_bank_ctx:
+                    if "\t" in val:
+                        continue
+                    if re.match(r"^(?:19|20)\d{2}-\d{2}-\d{2}\b", val):
+                        continue
+                if not force_bank_context and _is_non_bank_identifier(text, s, e, digits):
                     continue
                 pii_candidates.append((s, e, "ACCT", val, digits))
                 continue
@@ -578,7 +585,7 @@ def redact_sensitive_text(text: str) -> str:
     """Redact bank accounts, IFSC, IBAN, GSTIN, emails, and phones in telemetry text using canonical scrubber rules."""
     if not text:
         return text
-    pii_candidates, _ = _collect_pii_and_directive_spans(text, include_unlabeled_acct_sep=True)
+    pii_candidates, _ = _collect_pii_and_directive_spans(text)
     kind_priority = {"GSTIN": 0, "IFSC": 1, "IBAN": 2, "ACCT": 3, "EMAIL": 4, "PHONE": 5}
     pii_candidates.sort(key=lambda item: (item[0], -(item[1] - item[0]), kind_priority.get(item[2], 9)))
     out: list[str] = []
