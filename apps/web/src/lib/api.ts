@@ -171,9 +171,11 @@ export interface AblationArmMetrics {
   false_authorizations: number;
   false_rejects?: number;
   decision_accuracy_pct?: number;
+  first_attempt_accuracy_pct?: number;
   eventual_accuracy_pct?: number;
   correct_decisions?: number;
   degraded_holds?: number;
+  final_degraded_holds?: number;
   distinct_adversarial_vectors?: number;
   items?: { correct: boolean; actual: string }[];
   adversarial_count?: number;

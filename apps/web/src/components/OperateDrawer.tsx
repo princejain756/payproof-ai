@@ -115,37 +115,39 @@ export function OperateDrawer({
   const refArm = arms.find((a) => a.mode === "reference");
   const opArm = arms.find((a) => a.mode === "operated");
   const retrArm = arms.find((a) => a.mode === "retrieval_only");
-  const hasReport = Boolean(refArm && opArm);
+  const refHolds = refArm?.final_degraded_holds ?? refArm?.degraded_holds ?? 0;
+  const retrHolds = retrArm?.final_degraded_holds ?? retrArm?.degraded_holds ?? 0;
+  const refDegraded = refHolds > 0;
+  const baselineArm =
+    refDegraded && retrArm && retrHolds === 0 ? retrArm : refArm;
+  const hasReport = Boolean(baselineArm && opArm);
+  const refCompleted = refArm ? Math.max(0, refArm.n - refHolds) : 0;
+  const refCompletedTokPerDoc =
+    refArm && refCompleted > 0
+      ? Math.round(refArm.prompt_tokens_total / refCompleted)
+      : null;
 
   const tokReductionPct =
-    refArm && opArm && refArm.prompt_tokens_per_doc > 0
-      ? ((1 - opArm.prompt_tokens_per_doc / refArm.prompt_tokens_per_doc) * 100).toFixed(1)
+    baselineArm && opArm && baselineArm.prompt_tokens_per_doc > 0
+      ? ((1 - opArm.prompt_tokens_per_doc / baselineArm.prompt_tokens_per_doc) * 100).toFixed(1)
       : null;
   const latencySpeedup =
-    refArm && opArm && opArm.p50_ms > 0
-      ? (refArm.p50_ms / opArm.p50_ms).toFixed(1)
+    baselineArm && opArm && opArm.p50_ms > 0
+      ? (baselineArm.p50_ms / opArm.p50_ms).toFixed(1)
       : null;
   const costReductionPct =
-    refArm && opArm && refArm.estimated_tariff_usd > 0
-      ? ((1 - opArm.estimated_tariff_usd / refArm.estimated_tariff_usd) * 100).toFixed(1)
+    baselineArm && opArm && baselineArm.estimated_tariff_usd > 0
+      ? ((1 - opArm.estimated_tariff_usd / baselineArm.estimated_tariff_usd) * 100).toFixed(1)
       : null;
   const totalDocsTested = arms.reduce((acc, a) => acc + (a.n || 0), 0);
   const totalFalseAuth = arms.reduce((acc, a) => acc + (a.false_authorizations || 0), 0);
   const totalFalseRejects = arms.reduce((acc, a) => acc + (a.false_rejects || 0), 0);
   const totalAdvDocs = arms.reduce((acc, a) => acc + (a.adversarial_count ?? 0), 0);
   const totalInjBypass = arms.reduce((acc, a) => acc + (a.injection_bypasses || 0), 0);
-  const correctByArm = arms.map((arm) => {
-    const reportedAccuracy = arm.eventual_accuracy_pct ?? arm.decision_accuracy_pct;
-    return arm.correct_decisions ??
-      (arm.items?.length === arm.n
-        ? arm.items.filter((item) => item.correct === true).length
-        : reportedAccuracy == null ? null : Math.round(reportedAccuracy / 100 * arm.n));
-  });
-  const accuracyPct = totalDocsTested > 0 && correctByArm.every((count) => count != null)
-    ? (correctByArm.reduce((sum, count) => sum + count, 0) / totalDocsTested * 100).toFixed(1)
-    : null;
+  const opAcc = opArm ? (opArm.eventual_accuracy_pct ?? opArm.decision_accuracy_pct) : null;
+  const accuracyPct = opAcc != null ? opAcc.toFixed(1) : null;
   const totalDegraded = arms.reduce((acc, arm) => acc + (
-    arm.degraded_holds ?? arm.items?.filter((item) => item.actual === "HELD_UPSTREAM_DEGRADED").length ?? 0
+    arm.final_degraded_holds ?? arm.degraded_holds ?? arm.items?.filter((item) => item.actual === "HELD_UPSTREAM_DEGRADED").length ?? 0
   ), 0);
 
   const chartData = arms.map((arm) => ({
@@ -209,7 +211,11 @@ export function OperateDrawer({
             {tokReductionPct !== null ? `-${tokReductionPct}%` : "Unavailable"}
           </div>
           <div className="text-xs text-muted numeral">
-            {hasReport ? `${refArm!.prompt_tokens_per_doc} -> ${opArm!.prompt_tokens_per_doc} tok/doc` : "Benchmark report unavailable"}
+            {hasReport
+              ? refDegraded && retrArm && baselineArm === retrArm
+                ? `vs Top-5 Retr (${retrArm.prompt_tokens_per_doc} -> ${opArm!.prompt_tokens_per_doc}) · Ref completed: ${refCompletedTokPerDoc ?? "n/a"} tok`
+                : `${refArm!.prompt_tokens_per_doc} -> ${opArm!.prompt_tokens_per_doc} tok/doc`
+              : "Benchmark report unavailable"}
           </div>
         </div>
 
@@ -222,7 +228,9 @@ export function OperateDrawer({
           </div>
           <div className="text-xs text-muted numeral">
             {hasReport
-              ? `Ref ${refArm!.p50_ms.toFixed(0)}ms -> ${opArm!.p50_ms.toFixed(0)}ms · Top-5 Retr: ${retrArm ? `${retrArm.p50_ms.toFixed(0)}ms` : "n/a"}`
+              ? refDegraded && retrArm && baselineArm === retrArm
+                ? `vs Top-5 Retr (${retrArm.p50_ms.toFixed(0)}ms -> ${opArm!.p50_ms.toFixed(0)}ms) · Ref ${refArm!.p50_ms.toFixed(0)}ms (${refHolds} holds)`
+                : `Ref ${refArm!.p50_ms.toFixed(0)}ms -> ${opArm!.p50_ms.toFixed(0)}ms · Top-5 Retr: ${retrArm ? `${retrArm.p50_ms.toFixed(0)}ms` : "n/a"}`
               : "Benchmark report unavailable"}
           </div>
         </div>
@@ -235,20 +243,24 @@ export function OperateDrawer({
             {costReductionPct !== null ? `-${costReductionPct}%` : "Unavailable"}
           </div>
           <div className="text-xs text-muted numeral">
-            {hasReport ? `${formatUSD(refArm!.estimated_tariff_usd)} -> ${formatUSD(opArm!.estimated_tariff_usd)} (free-tier API)` : "Benchmark report unavailable"}
+            {hasReport
+              ? refDegraded && retrArm && baselineArm === retrArm
+                ? `vs Top-5 Retr (${formatUSD(retrArm.estimated_tariff_usd)} -> ${formatUSD(opArm!.estimated_tariff_usd)}, free-tier API)`
+                : `${formatUSD(refArm!.estimated_tariff_usd)} -> ${formatUSD(opArm!.estimated_tariff_usd)} (free-tier API)`
+              : "Benchmark report unavailable"}
           </div>
         </div>
 
         <div className="app-card p-3 space-y-0.5 min-w-0">
           <div className="text-[11px] font-semibold uppercase tracking-wider text-muted">
-            Decision Accuracy &amp; Safety
+            Operated Accuracy &amp; Safety
           </div>
           <div className="text-2xl font-bold tracking-tight text-emerald-700 dark:text-emerald-300 font-mono numeral">
             {accuracyPct !== null ? `${accuracyPct}% (${totalInjBypass} bypasses)` : "Unavailable"}
           </div>
           <div className="text-xs text-muted numeral">
             {hasReport
-              ? `${totalAdvDocs} adv · ${totalFalseAuth} false auth · ${totalFalseRejects} false rej · ${totalDegraded} degraded holds / ${totalDocsTested} runs`
+              ? `${opArm!.correct_decisions ?? opArm!.n}/${opArm!.n} operated · ${totalAdvDocs} adv · ${totalFalseAuth} false auth · ${totalFalseRejects} false rej · ${totalDegraded} unpruned holds / ${totalDocsTested} runs`
               : "Benchmark report unavailable"}
           </div>
         </div>
@@ -360,6 +372,12 @@ export function OperateDrawer({
                 </BarChart>
               </ResponsiveContainer>
             </div>
+
+            {totalDegraded > 0 && (
+              <p className="text-[11px] text-muted">
+                Note: Unpruned arms (Reference and Routing + EDI) record 0 tokens and $0.00 cost on failed TPM-held attempts; KPI deltas compare Operated Stack against 100%-completed Top-5 Retrieval.
+              </p>
+            )}
 
             {live && (
               <div className="flex flex-wrap items-center gap-1.5 text-xs font-mono text-ink numeral">
