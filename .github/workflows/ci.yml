@@ -46,15 +46,30 @@ jobs:
             echo "PAYPROOF_GIT_SHA=$GITHUB_SHA"
           } >> .env
           cleanup() {
-            docker compose down -v >/dev/null 2>&1 || true
+            docker compose down -v --timeout 3 >/dev/null 2>&1 || true
             rm -f .env
           }
           trap cleanup EXIT
 
+          wait_ready() {
+            local expected_sha="$1"
+            local body=""
+            for _ in $(seq 1 30); do
+              body=$(curl -sf --max-time 5 http://127.0.0.1:8086/health/ready 2>/dev/null || true)
+              if [ -n "$body" ] && echo "$body" | jq -e --arg sha "$expected_sha" \
+                '.commit_sha == $sha and .worker_mode == "split" and .db == "ok" and .active_workers >= 1' >/dev/null 2>&1; then
+                echo "$body"
+                return 0
+              fi
+              sleep 1
+            done
+            echo "Timed out waiting for /health/ready sha=$expected_sha last_body=$body"
+            docker compose logs --tail=60
+            return 1
+          }
+
           docker compose up -d --build
-          curl --fail --silent --show-error --retry 30 --retry-connrefused --retry-delay 2 \
-            http://127.0.0.1:8086/health/ready |
-            jq -e --arg sha "$GITHUB_SHA" '.commit_sha == $sha and .worker_mode == "split" and .db == "ok" and .active_workers >= 1'
+          wait_ready "$GITHUB_SHA"
           docker compose exec -T verify-worker python -c \
             "import urllib.request; print(urllib.request.urlopen('http://127.0.0.1:8001/health/live').read().decode())" |
             jq -e --arg sha "$GITHUB_SHA" '.commit_sha == $sha'
@@ -74,10 +89,9 @@ jobs:
             jq -e '.passed == true and .recovered_fencing_token == 2 and .stale_rejected == true and .committed_authorizations == 1'
 
           ROLLBACK_SHA="rollback-${GITHUB_SHA:0:7}"
-          PAYPROOF_GIT_SHA="$ROLLBACK_SHA" docker compose up -d --build verify-worker api-web
-          curl --fail --silent --show-error --retry 30 --retry-connrefused --retry-delay 2 \
-            http://127.0.0.1:8086/health/ready |
-            jq -e --arg sha "$ROLLBACK_SHA" '.commit_sha == $sha and .worker_mode == "split" and .db == "ok" and .active_workers >= 1'
+          sed -i "s/^PAYPROOF_GIT_SHA=.*/PAYPROOF_GIT_SHA=$ROLLBACK_SHA/" .env
+          PAYPROOF_GIT_SHA="$ROLLBACK_SHA" docker compose up -d --build --force-recreate verify-worker api-web
+          wait_ready "$ROLLBACK_SHA"
           docker compose exec -T verify-worker python -c \
             "import urllib.request; print(urllib.request.urlopen('http://127.0.0.1:8001/health/live').read().decode())" |
             jq -e --arg sha "$ROLLBACK_SHA" '.commit_sha == $sha'

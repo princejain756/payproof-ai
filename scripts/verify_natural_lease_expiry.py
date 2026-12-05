@@ -1,6 +1,7 @@
 """Standalone natural wall-clock PostgreSQL lease-expiry proof (zero SQL backdating)."""
 
 import asyncio
+import hashlib
 import json
 import subprocess
 import sys
@@ -10,13 +11,13 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from main import _enqueue_job
 from payproof import GIT_SHA, POLICY_VERSION
 from payproof.extraction.extractor import try_parse_structured_edi
 from payproof.extraction.scrubber import scrub_pii
 from payproof.fixtures_data import STRUCTURED_EDI_JSON
 from payproof.ledger.db import db_conn, init_db
-from payproof.ledger.seed import ensure_catalog_seeded
+from payproof.ledger.seed import ensure_catalog_seeded, ensure_tenant_seeded
+from payproof.telemetry.otlp import record_local_span
 import payproof.worker as worker
 
 
@@ -26,13 +27,37 @@ def main() -> None:
 
     tid = f"natural-lease-{uuid.uuid4().hex[:8]}"
     t0 = time.perf_counter()
-    job_id = _enqueue_job(
-        tenant_id=tid,
-        raw_text=STRUCTURED_EDI_JSON,
-        preset=worker.CRASH_PROBE_PRESET,
-        mode="operated",
-        simulate_upstream_timeout=False,
-    )
+    started_ns = time.time_ns()
+    ensure_tenant_seeded(tid)
+    job_id = str(uuid.uuid4())
+    trace_id = uuid.uuid4().hex
+    payload_sha = hashlib.sha256(STRUCTURED_EDI_JSON.encode("utf-8")).hexdigest()
+    with db_conn() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                INSERT INTO verification_jobs (
+                    job_id, tenant_id, payload_sha256, mode, status,
+                    preset, simulate_upstream_timeout, allow_cache, raw_text, trace_id, commit_sha, policy_version
+                ) VALUES (%s, %s, %s, 'operated', 'QUEUED', %s, FALSE, TRUE, %s, %s, %s, %s)
+                """,
+                (
+                    job_id, tid, payload_sha, worker.CRASH_PROBE_PRESET,
+                    STRUCTURED_EDI_JSON, trace_id, GIT_SHA, POLICY_VERSION,
+                ),
+            )
+            record_local_span(
+                trace_id=trace_id,
+                job_id=job_id,
+                tenant_id=tid,
+                stage_name="request_validation_and_enqueue",
+                status="ok",
+                duration_ms=round((time.perf_counter() - t0) * 1000.0, 3),
+                start_time_ns=started_ns,
+                attributes={"preset": worker.CRASH_PROBE_PRESET, "mode": "operated", "payload_sha256": payload_sha[:12]},
+                cur=cur,
+            )
+            conn.commit()
 
     child_code = """
 import asyncio, sys
