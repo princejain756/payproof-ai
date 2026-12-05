@@ -1,5 +1,6 @@
 """Sanitized OpenTelemetry trace dual-writer (Postgres ops_trace_spans + Infriqa OTLP JSON)."""
 
+import asyncio
 import os
 import re
 import time
@@ -118,12 +119,18 @@ async def export_otlp_trace(trace_id: str, job_id: str, spans: list[dict]) -> st
             }
         ]
     }
-    try:
-        async with httpx.AsyncClient(timeout=3.0) as client:
-            r = await client.post(endpoint, json=payload)
-            status_str = f"http_{r.status_code}"
-    except Exception as exc:
-        status_str = f"err_{type(exc).__name__}"
+    status_str = "err_Unknown"
+    async with httpx.AsyncClient(timeout=3.0) as client:
+        for attempt, delay in enumerate((0.25, 0.75, None)):
+            try:
+                r = await client.post(endpoint, json=payload)
+                status_str = f"http_{r.status_code}"
+                if r.status_code not in (429, 500, 502, 503, 504):
+                    break
+            except httpx.HTTPError as exc:
+                status_str = f"err_{type(exc).__name__}"
+            if delay is not None:
+                await asyncio.sleep(delay)
 
     with db_conn() as conn:
         with conn.cursor() as cur:

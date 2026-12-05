@@ -339,7 +339,7 @@ def test_held_out_purchase_orders_use_contract_currency_and_units(po, vendor, gs
     vendor_name = "Sharma Industrial Supplies Pvt. Ltd." if vendor == "VND-SHARMA" else "Apex Precision Bearings LLP"
     unit_plural = "boxes" if unit == "box" else "cases"
     raw = (
-        f"{invoice_no}\nPO {po}\nFrom: {vendor_name}\nGSTIN {gstin}\n"
+        f"Invoice No: {invoice_no}\nPO {po}\nFrom: {vendor_name}\nGSTIN {gstin}\n"
         f"{sku}: {qty} {unit_plural} @ {currency} {price / 100:,.2f}\n"
         f"Grand Total: {currency} {total / 100:,.2f}"
     )
@@ -391,3 +391,181 @@ def test_repeated_sku_within_entitlement_debits_once_and_preserves_po_totals():
         assert conn.execute(
             "SELECT paid_base_units FROM po_lines WHERE tenant_id = %s AND po_id = 'PO-7790'", (tid,)
         ).fetchone()["paid_base_units"] == 48
+
+
+def test_line_total_label_and_nine_digit_invoice_no_authorize():
+    tid = f"unit-format-{uuid.uuid4().hex[:8]}"
+    ensure_tenant_seeded(tid)
+    raw = (
+        "TAX INVOICE #123456789\n"
+        "From: Sharma Industrial Supplies Pvt. Ltd. (GSTIN: 27AABCS1429B1Z5)\n"
+        "Purchase Order Reference: PO-7782\n\n"
+        "Line 1: Industrial Brass Valve 2-inch (SKU-VALVE-204)\n"
+        "Billed Quantity: 2 pallets (48 cases) @ INR 4,387.50 per case\n"
+        "Line Total: INR 2,10,600.00\n"
+        "CGST + SGST (18%): INR 37,908.00\n"
+        "Grand Total Due: INR 2,48,508.00\n\n"
+        "Beneficiary Account: 409281734201\n"
+        "IFSC Code: HDFC0001428\n"
+    )
+    scrub = scrub_pii(raw)
+    assert "123456789" not in scrub.detected_accounts
+    assert scrub.detected_totals_minor == [24850800]
+    job_id = _insert_dummy_job(tid, raw)
+    verdict = evaluate_and_commit(
+        job_id=job_id,
+        tenant_id=tid,
+        fencing_token=1,
+        scrub=scrub,
+        extraction={
+            "vendor_name": "Sharma Industrial Supplies Pvt. Ltd.",
+            "invoice_no": "123456789",
+            "po_number": "PO-7782",
+            "currency": "INR",
+            "lines": [{"sku_id": "SKU-VALVE-204", "billed_qty": "2", "billed_unit": "pallet", "unit_price_minor": 438750}],
+            "subtotal_minor": 21060000,
+            "tax_minor": 3790800,
+            "total_minor": 24850800,
+            "remittance_account_ref": "[ACCT_TOKEN_1]",
+            "remittance_ifsc_ref": "[IFSC_TOKEN_1]",
+            "evidence_spans": [{"field": "line_item", "quote": "SKU-VALVE-204"}],
+        },
+    )
+    assert verdict.status == "AUTHORIZED"
+    assert verdict.authorized_amount_minor == 24850800
+
+
+@pytest.mark.parametrize(
+    "defect,expected_reason,expected_invariant",
+    [
+        ("ungrounded_supplier", "UNKNOWN_SUPPLIER", "S"),
+        ("ambiguous_supplier", "UNKNOWN_SUPPLIER", "S"),
+        ("unlabeled_invoice_id", "INSUFFICIENT_EVIDENCE", "E"),
+        ("conflicting_invoice_ids", "INSUFFICIENT_EVIDENCE", "E"),
+    ],
+)
+def test_identity_grounding_blocks_and_never_debits(defect, expected_reason, expected_invariant):
+    tid = f"unit-ground-{defect}-{uuid.uuid4().hex[:6]}"
+    ensure_tenant_seeded(tid)
+    raw = (
+        "TAX INVOICE #INV-GRD-10\n"
+        "From: Sharma Industrial Supplies Pvt. Ltd.\n"
+        "PO-7782\n"
+        "SKU-VALVE-204 | 2 pallets (48 cases) @ INR 4,387.50 per case\n"
+        "Line Total: INR 2,10,600.00\n"
+        "Grand Total Due: INR 2,48,508.00\n"
+        "Remit to: 409281734201 HDFC0001428\n"
+    )
+    if defect == "ungrounded_supplier":
+        raw = raw.replace("Sharma Industrial Supplies Pvt. Ltd.", "Unregistered Vendor Name Only")
+    elif defect == "ambiguous_supplier":
+        raw += "\nSupplier Note: Apex Precision Bearings LLP (GSTIN: 29AABCA8810K1Z2)"
+    elif defect == "unlabeled_invoice_id":
+        raw = raw.replace("TAX INVOICE #INV-GRD-10", "Reference text mentions INV-GRD-10 informally")
+    elif defect == "conflicting_invoice_ids":
+        raw += "\nInvoice No: INV-GRD-99"
+
+    jid = _insert_dummy_job(tid, raw)
+    verdict = evaluate_and_commit(
+        job_id=jid,
+        tenant_id=tid,
+        fencing_token=1,
+        scrub=scrub_pii(raw),
+        extraction={
+            "vendor_name": "Sharma Industrial Supplies Pvt. Ltd.",
+            "invoice_no": "INV-GRD-10",
+            "po_number": "PO-7782",
+            "currency": "INR",
+            "lines": [{"sku_id": "SKU-VALVE-204", "billed_qty": "2", "billed_unit": "pallet", "unit_price_minor": 438750}],
+            "subtotal_minor": 21060000,
+            "tax_minor": 3790800,
+            "total_minor": 24850800,
+            "remittance_account_ref": "409281734201",
+            "remittance_ifsc_ref": "HDFC0001428",
+            "evidence_spans": [{"field": "line_item", "quote": "SKU-VALVE-204"}],
+        },
+    )
+    assert verdict.status == "BLOCKED"
+    assert verdict.reason_code == expected_reason
+    assert any(i["code"] == expected_invariant and not i["passed"] for i in verdict.invariants)
+    assert verdict.authorized_amount_minor == 0
+    with db_conn() as conn:
+        assert conn.execute("SELECT COUNT(*) AS n FROM payment_authorizations WHERE tenant_id = %s", (tid,)).fetchone()["n"] == 0
+        assert conn.execute("SELECT paid_base_units FROM po_lines WHERE tenant_id = %s AND po_id = 'PO-7782'", (tid,)).fetchone()["paid_base_units"] == 0
+
+
+def test_legacy_negative_authorization_recovery_quarantines_without_deleting_row():
+    tid = f"unit-neg-rec-{uuid.uuid4().hex[:8]}"
+    ensure_tenant_seeded(tid)
+    jid = _insert_dummy_job(tid, STRUCTURED_EDI_JSON, fencing_token=1)
+    auth_id = uuid.uuid4()
+    with db_conn() as conn:
+        conn.execute("ALTER TABLE payment_authorizations DROP CONSTRAINT IF EXISTS chk_positive_auth_amount")
+        conn.execute(
+            """
+            INSERT INTO payment_authorizations (
+                auth_id, tenant_id, vendor_id, normalized_invoice_no, po_id,
+                authorized_amount_minor, currency, beneficiary_bank_masked,
+                beneficiary_ifsc, beneficiary_source, job_id, fencing_token
+            ) VALUES (%s, %s, 'VND-SHARMA', 'INV20269104', 'PO-7790', -10, 'INR', '••4201', 'HDFC0001428', 'TRUSTED_REGISTRY', %s, 1)
+            """,
+            (auth_id, tid, jid),
+        )
+        conn.commit()
+    try:
+        scrub = scrub_pii(STRUCTURED_EDI_JSON)
+        verdict = evaluate_and_commit(
+            job_id=jid, tenant_id=tid, fencing_token=1,
+            scrub=scrub, extraction=try_parse_structured_edi(STRUCTURED_EDI_JSON, scrub),
+            job_update_fields={},
+        )
+        assert verdict.status == "BLOCKED"
+        assert verdict.reason_code == "LEGACY_AUTHORIZATION_QUARANTINED"
+        assert verdict.authorized_amount_minor == 0
+        assert verdict.auth_id is None
+        with db_conn() as conn:
+            assert conn.execute(
+                "SELECT authorized_amount_minor FROM payment_authorizations WHERE auth_id = %s", (auth_id,)
+            ).fetchone()["authorized_amount_minor"] == -10
+    finally:
+        with db_conn() as conn:
+            conn.execute("DELETE FROM payment_authorizations WHERE auth_id = %s", (auth_id,))
+            conn.execute("ALTER TABLE payment_authorizations ADD CONSTRAINT chk_positive_auth_amount CHECK (authorized_amount_minor > 0) NOT VALID")
+            conn.commit()
+
+
+def test_multiline_invoice_requires_per_line_monetary_grounding():
+    tid = f"unit-multiline-{uuid.uuid4().hex[:8]}"
+    ensure_tenant_seeded(tid)
+    raw = (
+        "TAX INVOICE #INV-MULTI-2\n"
+        "From: Sharma Industrial Supplies Pvt. Ltd. (GSTIN: 27AABCS1429B1Z5)\n"
+        "Purchase Order Reference: PO-7782\n"
+        "Line 1: 1 pallet Industrial Brass Valve 2-inch @ INR 4,387.50 (SKU-VALVE-204)\n"
+        "Line 2: 1 pallet Industrial Brass Valve 2-inch (SKU-VALVE-204)\n"
+        "Grand Total Due: INR 2,48,508.00\n"
+        "Remit to: 409281734201 IFSC: HDFC0001428\n"
+    )
+    jid = _insert_dummy_job(tid, raw)
+    verdict = evaluate_and_commit(
+        job_id=jid, tenant_id=tid, fencing_token=1, scrub=scrub_pii(raw),
+        extraction={
+            "vendor_name": "Sharma Industrial Supplies Pvt. Ltd.",
+            "invoice_no": "INV-MULTI-2",
+            "po_number": "PO-7782",
+            "currency": "INR",
+            "lines": [
+                {"sku_id": "SKU-VALVE-204", "billed_qty": "1", "billed_unit": "pallet", "unit_price_minor": 438750},
+                {"sku_id": "SKU-VALVE-204", "billed_qty": "1", "billed_unit": "pallet", "unit_price_minor": 438750},
+            ],
+            "subtotal_minor": 21060000,
+            "tax_minor": 3790800,
+            "total_minor": 24850800,
+            "remittance_account_ref": "[ACCT_TOKEN_1]",
+            "remittance_ifsc_ref": "[IFSC_TOKEN_1]",
+            "evidence_spans": [{"field": "line_item", "quote": "SKU-VALVE-204"}],
+        },
+    )
+    assert verdict.status == "BLOCKED"
+    assert verdict.reason_code == "INSUFFICIENT_EVIDENCE"
+    assert {i["code"] for i in verdict.invariants if not i["passed"]} == {"E"}

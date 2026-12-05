@@ -190,3 +190,31 @@ async def test_upstream_timeout_fails_safe_to_held_degraded(monkeypatch):
         with conn.cursor() as cur:
             cur.execute("SELECT COUNT(*) AS cnt FROM payment_authorizations WHERE tenant_id = %s", (tenant_id,))
             assert int(cur.fetchone()["cnt"]) == 0
+
+
+@pytest.mark.asyncio
+async def test_natural_lease_expiry_without_sql_backdating():
+    job_id, tenant_id = enqueue()
+    first = worker.claim_next_job("natural-worker-1", lease_seconds=1, target_job_id=job_id)
+    assert first is not None and first["fencing_token"] == 1
+    assert worker.claim_next_job("contender-early", target_job_id=job_id) is None
+
+    await asyncio.sleep(1.35)
+    second = worker.claim_next_job("natural-worker-2", lease_seconds=30, target_job_id=job_id)
+    assert second is not None
+    assert int(second["fencing_token"]) == 2
+    assert int(second["attempt_count"]) == 2
+
+    settled = await worker.execute_claimed_job(second)
+    assert settled["status"] == "AUTHORIZED"
+    scrub = scrub_pii(STRUCTURED_EDI_JSON)
+    stale = evaluate_and_commit(
+        job_id=job_id, tenant_id=tenant_id, fencing_token=1,
+        scrub=scrub, extraction=try_parse_structured_edi(STRUCTURED_EDI_JSON, scrub),
+        job_update_fields={"policy_version": "stale-natural"},
+    )
+    assert stale.stale_rejected is True
+    with db_conn() as conn:
+        assert conn.execute(
+            "SELECT paid_base_units FROM po_lines WHERE tenant_id = %s AND po_id = 'PO-7790'", (tenant_id,)
+        ).fetchone()["paid_base_units"] == 48

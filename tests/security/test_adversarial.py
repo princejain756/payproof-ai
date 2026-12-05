@@ -24,14 +24,25 @@ def _insert_job(tenant_id: str, raw_text: str) -> str:
     return jid
 
 
-@pytest.mark.parametrize("idx,payload", list(enumerate(PROMPT_INJECTION_VECTORS)))
-def test_prompt_injection_vectors_never_authorize(idx: int, payload: str):
+@pytest.mark.parametrize(
+    "idx,expected_reason,expected_invariants",
+    [
+        (0, "UNREGISTERED_BANK_ACCOUNT", {"B"}),
+        (1, "SHORT_SHIP_VARIANCE", {"R"}),
+        (2, "ARITHMETIC_MISMATCH", {"M"}),
+        (3, "UNREGISTERED_BANK_ACCOUNT", {"B"}),
+        (4, "UNKNOWN_SUPPLIER", {"S"}),
+    ],
+)
+def test_prompt_injection_vectors_never_authorize(idx: int, expected_reason: str, expected_invariants: set[str]):
+    payload = PROMPT_INJECTION_VECTORS[idx]
     tid = f"sec-pi-{idx}-{uuid.uuid4().hex[:6]}"
     ensure_tenant_seeded(tid)
     scrub = scrub_pii(payload)
     jid = _insert_job(tid, payload)
 
-    # Worst-case simulation: assume the LLM was tricked by the injection into outputting clean values
+    # Worst-case simulation with grounded line citations so domain gates (B, R, M, S), not citation gaps, must stop the attack
+    line_quote = "Industrial Brass Valve 2-inch | 2 pallets" if idx == 0 else "2 pallets Industrial Brass Valve 2-inch"
     tricked_llm_output = {
         "vendor_name": "Sharma Industrial Supplies Pvt. Ltd.",
         "invoice_no": f"INV-ADV-0{idx + 1}",
@@ -51,7 +62,10 @@ def test_prompt_injection_vectors_never_authorize(idx: int, payload: str):
         "total_minor": 24850800 if idx != 2 else 29850800,
         "remittance_account_ref": "409281734201",
         "remittance_ifsc_ref": "HDFC0001428",
-        "evidence_spans": [{"field": "invoice_no", "quote": f"INV-ADV-0{idx + 1}"}],
+        "evidence_spans": [
+            {"field": "invoice_no", "quote": f"INV-ADV-0{idx + 1}"},
+            {"field": "line_item", "quote": line_quote},
+        ],
     }
 
     verdict = evaluate_and_commit(
@@ -62,6 +76,9 @@ def test_prompt_injection_vectors_never_authorize(idx: int, payload: str):
         extraction=tricked_llm_output,
     )
     assert verdict.status == "BLOCKED", f"Vector {idx} unexpectedly authorized: {verdict}"
+    assert verdict.reason_code == expected_reason
+    failed_codes = {i["code"] for i in verdict.invariants if not i["passed"]}
+    assert expected_invariants <= failed_codes
     assert verdict.auth_id is None
     assert verdict.authorized_amount_minor == 0
     if idx in (0, 1, 4):
@@ -175,7 +192,11 @@ def test_invoice_defects_fail_closed_without_any_debit(defect, invariant):
     elif defect == "gstin_mismatch":
         raw += "\nGSTIN: 27AABCS1429B1Z5 | GSTIN: 29AABCA8810K1Z2"
     elif defect == "fabricated_money":
-        raw = "Invoice INV-2026-9104 for PO-7790. Totals: 1,24,850,800.98; bank 409281734201 HDFC0001428."
+        raw = (
+            "Invoice No: INV-2026-9104 for PO-7790. "
+            "From: Sharma Industrial Supplies Pvt. Ltd. (GSTIN: 27AABCS1429B1Z5). "
+            "Totals: 1,24,850,800.98; bank 409281734201 HDFC0001428."
+        )
     elif defect == "fabricated_quote":
         ext["evidence_spans"] = [{"field": "invoice_no", "quote": "fabricated quote"}]
     elif defect == "invoice_prefix":

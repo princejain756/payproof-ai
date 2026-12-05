@@ -356,36 +356,45 @@ async def extract_invoice(
             output.provider_request_id = response.headers.get("x-request-id")
         return response
 
-    try:
-        async with httpx.AsyncClient(timeout=20.0) as client:
-            for idx, candidate_model in enumerate(fallback_models):
-                request_payload = {**payload, "model": candidate_model}
+    async with httpx.AsyncClient(timeout=20.0) as client:
+        for idx, candidate_model in enumerate(fallback_models):
+            request_payload = {**payload, "model": candidate_model}
+            try:
                 response = await post_chat(client, request_payload)
                 if response is not None and response.status_code == 400:
                     request_payload.pop("response_format")
                     response = await post_chat(client, request_payload)
-                if response is None:
-                    break
-
-                if response.status_code in (404, 429, 503, 413):
-                    output.upstream_error = f"UPSTREAM_HTTP_{response.status_code}"
-                    if response.status_code != 404 and idx + 1 < len(fallback_models):
-                        try:
-                            wait = min(max(float(response.headers.get("retry-after", "1")), 0.6), 3.0)
-                        except ValueError:
-                            wait = 1.0
-                        await asyncio.sleep(wait)
+            except httpx.HTTPError as exc:
+                output.upstream_error = f"UPSTREAM_{type(exc).__name__.upper()}"
+                if idx + 1 < len(fallback_models):
+                    await asyncio.sleep(0.5)
                     continue
-                if not response.is_success:
-                    output.upstream_error = f"UPSTREAM_HTTP_{response.status_code}"
-                    break
+                break
 
+            if response is None:
+                break
+
+            if response.status_code in (404, 429, 503, 413):
+                output.upstream_error = f"UPSTREAM_HTTP_{response.status_code}"
+                if response.status_code != 404 and idx + 1 < len(fallback_models):
+                    try:
+                        wait = min(max(float(response.headers.get("retry-after", "1")), 0.6), 3.0)
+                    except ValueError:
+                        wait = 1.0
+                    await asyncio.sleep(wait)
+                continue
+            if not response.is_success:
+                output.upstream_error = f"UPSTREAM_HTTP_{response.status_code}"
+                break
+
+            parsed = _parse_provider_invoice(response)
+            if parsed is not None:
                 output.upstream_error = None
-                output.data = _parse_provider_invoice(response)
-                if output.data is not None:
-                    break
-    except httpx.HTTPError as exc:
-        output.upstream_error = f"UPSTREAM_{type(exc).__name__.upper()}"
+                output.data = parsed
+                break
+            output.upstream_error = "UPSTREAM_INVALID_PAYLOAD"
+            if idx + 1 < len(fallback_models):
+                await asyncio.sleep(0.25)
 
     output.estimated_tariff_usd = compute_tariff_usd(output.prompt_tokens, output.completion_tokens)
     return output

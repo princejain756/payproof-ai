@@ -220,8 +220,14 @@ export interface CapabilitiesResponse {
 }
 
 export function freshSandboxId(prefix = "judge"): string {
-  const rand = Math.random().toString(36).slice(2, 8);
-  return `${prefix}-${Date.now().toString(36)}-${rand}`;
+  const randomUuid = globalThis.crypto?.randomUUID?.();
+  if (randomUuid) {
+    return `${prefix}-${randomUuid.replace(/-/g, "").slice(0, 12)}`;
+  }
+  const bytes = new Uint8Array(6);
+  globalThis.crypto?.getRandomValues?.(bytes);
+  const suffix = Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+  return `${prefix}-${Date.now().toString(36)}-${suffix}`;
 }
 
 export async function postRun(params: {
@@ -250,10 +256,13 @@ export async function postRun(params: {
   }
   let bundle: VerificationRunBundle = await res.json();
   const terminal = new Set(["AUTHORIZED", "BLOCKED", "HELD_UPSTREAM_DEGRADED"]);
-  const deadline = Date.now() + 45000;
+  const deadline = Date.now() + 90000;
   while (!terminal.has(bundle.status) && Date.now() < deadline) {
     await new Promise((r) => setTimeout(r, 750));
     bundle = await getRunById(bundle.job_id, params.sandboxId);
+  }
+  if (!terminal.has(bundle.status)) {
+    throw new Error("Verification still processing after 90s; click Refresh to inspect status");
   }
   return bundle;
 }

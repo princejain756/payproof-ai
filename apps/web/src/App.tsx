@@ -82,12 +82,24 @@ export default function App() {
   const lastActionRef = useRef<(() => void) | null>(null);
   const requestSeqRef = useRef(0);
   const didAutoRunRef = useRef(false);
+  const runRef = useRef<VerificationRunBundle | null>(null);
+  runRef.current = run;
 
   const refreshSystemTelemetry = useCallback(async () => {
     try {
-      const [m, c] = await Promise.all([fetchOperateMetrics(), fetchCapabilities()]);
+      const currentRun = runRef.current;
+      const [m, c, refreshedRun] = await Promise.all([
+        fetchOperateMetrics(),
+        fetchCapabilities(),
+        currentRun?.job_id && currentRun?.tenant_id
+          ? getRunById(currentRun.job_id, currentRun.tenant_id).catch(() => null)
+          : Promise.resolve(null),
+      ]);
       setMetrics(m);
       setCapabilities(c);
+      if (refreshedRun) {
+        setRun((prev) => (prev?.job_id === refreshedRun.job_id ? refreshedRun : prev));
+      }
       setLastRefreshedAt(new Date().toISOString().slice(11, 19) + "Z");
       setErrorMsg(null);
     } catch {
@@ -110,6 +122,8 @@ export default function App() {
       setErrorMsg(null);
       setLoadingPreset(scenario);
       setActivePreset(scenario);
+      setRun(null);
+      setFocusedQuote(null);
       if (triadTag !== undefined) {
         setActiveTriad(triadTag);
       } else if (scenario === "legitimate" || scenario === "fraudulent") {
@@ -554,7 +568,9 @@ export default function App() {
                   <h1 className="text-[20px] sm:text-[24px] font-bold tracking-[-0.025em] text-white leading-tight">
                     {verdict
                       ? formatReasonCode(verdict.reason_code)
-                      : "Running Deterministic Firewall..."}
+                      : errorMsg
+                        ? "Verification Request Incomplete"
+                        : "Running Deterministic Firewall..."}
                   </h1>
 
                   <p
@@ -567,7 +583,9 @@ export default function App() {
                           /Payout cleared to /i,
                           "Payment authorized to verified "
                         )
-                      : "Checking supplier registry, purchase order terms, warehouse dock count, paise math, and beneficiary lock."}
+                      : errorMsg
+                        ? "No payout was committed. Retry the scenario or click Refresh to check run status."
+                        : "Checking supplier registry, purchase order terms, warehouse dock count, paise math, and beneficiary lock."}
                   </p>
                 </div>
 
@@ -697,7 +715,7 @@ export default function App() {
                   Live End-to-End Firewall Verification Suite
                 </h2>
                 <p className="text-xs sm:text-[13px] text-muted">
-                  Executes 4 isolated production runs (Legitimate Match, Fraud + Bank Swap, Prompt Injection, and EDI 0-Token Fast-Path) against Postgres and Groq.
+                  Executes 4 isolated production runs (Clean Three-Way Match, Short-Ship + Bank Swap + Prompt Injection, Structured EDI 0-Token Fast-Path, and Duplicate Replay Idempotency Lock) against Postgres and Groq.
                 </p>
               </div>
               <button

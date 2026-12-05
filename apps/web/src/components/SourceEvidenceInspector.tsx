@@ -272,7 +272,10 @@ export function SourceEvidenceInspector({
         ) : (
           <div className="space-y-2.5">
             <div className="rounded-md border border-line bg-surface px-3 py-2 text-[11px] font-sans text-muted">
-              <strong className="text-ink">{run.pii_tokens_masked} sensitive fields masked</strong> before leaving the boundary to Groq. Deterministic account verification executes locally against Postgres.
+              <strong className="text-ink">{run.pii_tokens_masked} sensitive fields masked</strong>{" "}
+              {run.parsed_format === "unstructured_text"
+                ? "before leaving the boundary to Groq. Deterministic account verification executes locally against Postgres."
+                : "locally (0 tokens sent to an external LLM on this route). Deterministic verification executes against Postgres."}
             </div>
             <div>{run.tokenized_text}</div>
           </div>

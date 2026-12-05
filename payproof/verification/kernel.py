@@ -10,7 +10,7 @@ from fractions import Fraction
 from psycopg.types.json import Jsonb
 
 from payproof.extraction.extractor import try_parse_structured_edi
-from payproof.extraction.scrubber import ScrubResult
+from payproof.extraction.scrubber import ScrubResult, _GSTIN_RE
 from payproof.ledger.db import db_conn
 from payproof.telemetry.otlp import record_local_span
 
@@ -98,7 +98,7 @@ def evaluate_and_commit(
                 auth = cur.fetchone()
                 if auth:
                     verdict = _recover_authorization(auth, job_row["verdict_json"])
-                    if job_row["status"] == "AUTHORIZED" and job_row["verdict_json"]:
+                    if verdict.status == "AUTHORIZED" and job_row["status"] == "AUTHORIZED" and job_row["verdict_json"]:
                         job_update_fields = {} if job_update_fields is not None else None
                 elif job_row["status"] in ("BLOCKED", "HELD_UPSTREAM_DEGRADED"):
                     verdict = KernelVerdict(**job_row["verdict_json"])
@@ -153,6 +153,19 @@ def _persist_job_in_tx(cur, job_id, fencing_token, final_status, verdict_dict, j
 
 
 def _recover_authorization(auth: dict, stored_verdict: dict | None) -> KernelVerdict:
+    amount = auth.get("authorized_amount_minor")
+    if not isinstance(amount, int) or amount <= 0 or auth.get("beneficiary_source") != "TRUSTED_REGISTRY":
+        return KernelVerdict(
+            status="BLOCKED",
+            reason_code="LEGACY_AUTHORIZATION_QUARANTINED",
+            summary="Existing authorization failed positive-amount or trusted-registry validation and is quarantined for manual reconciliation.",
+            vendor_id=auth.get("vendor_id"),
+            po_id=auth.get("po_id"),
+            invoice_no=auth.get("normalized_invoice_no"),
+            authorized_amount_minor=0,
+            currency=auth.get("currency") or "INR",
+            auth_id=None,
+        )
     if stored_verdict and stored_verdict.get("status") == "AUTHORIZED":
         return KernelVerdict(**stored_verdict)
     return KernelVerdict(
@@ -162,7 +175,7 @@ def _recover_authorization(auth: dict, stored_verdict: dict | None) -> KernelVer
         vendor_id=auth["vendor_id"],
         po_id=auth["po_id"],
         invoice_no=auth["normalized_invoice_no"],
-        authorized_amount_minor=auth["authorized_amount_minor"],
+        authorized_amount_minor=amount,
         currency=auth["currency"],
         beneficiary_bank_masked=auth["beneficiary_bank_masked"],
         beneficiary_ifsc=auth["beneficiary_ifsc"],
@@ -203,12 +216,88 @@ def _unit_name(value: str) -> str:
 def _money_grounded(raw_text: str, total: Decimal, lines_ext: list, *, structured: bool) -> bool:
     numbers = Counter(Decimal(match.group().replace(",", "")) for match in _SOURCE_NUMBER_RE.finditer(raw_text))
     scale = 1 if structured else 100
-    if total <= 0 or numbers[total / scale] == 0:
+    if total <= 0 or numbers[total / scale] == 0 or not lines_ext:
         return False
     # One occurrence of the grand total cannot also serve as evidence for a line amount.
     numbers[total / scale] -= 1
-    return any(numbers[amount / scale] > 0 for *_, price, subtotal, gross in lines_ext
-               for amount in (price, subtotal, gross))
+    for *_, price, subtotal, gross in lines_ext:
+        for amount in (subtotal, price, gross):
+            key = amount / scale
+            if numbers[key] > 0:
+                numbers[key] -= 1
+                break
+        else:
+            return False
+    return True
+
+
+_LABELED_INVOICE_PATTERNS = (
+    re.compile(r"(?:TAX\s+)?INVOICE\s*(?:NO\.?|NUMBER|ID|#)\s*[:#\-]?\s*([A-Z0-9][A-Z0-9/_-]{2,31})\b", re.I),
+    re.compile(r"\bINV\s*(?:NO\.?|#)\s*[:#\-]?\s*([A-Z0-9][A-Z0-9/_-]{2,31})\b", re.I),
+    re.compile(r"(?:^|\n)\s*INVOICE\s*:\s*([A-Z0-9][A-Z0-9/_-]{2,31})\b", re.I),
+)
+
+
+def _extract_labeled_invoice_nos(source_text: str, source_edi: dict | None) -> list[str]:
+    if source_edi is not None:
+        norm = normalize_invoice_no(str(source_edi.get("invoice_no") or ""))
+        return [norm] if norm else []
+    found: list[str] = []
+    for pat in _LABELED_INVOICE_PATTERNS:
+        for m in pat.finditer(source_text):
+            norm = normalize_invoice_no(m.group(1))
+            if norm and norm not in found:
+                found.append(norm)
+    return found
+
+
+def _supplier_grounded(
+    cur,
+    tenant_id: str,
+    source_text: str,
+    vendor: dict | None,
+    source_edi: dict | None,
+    source_gstins: list[str],
+) -> tuple[bool, bool, str]:
+    if vendor is None:
+        return False, False, "Supplier identifier, legal name, or GSTIN does not match the trusted registry"
+
+    target_vid = vendor["vendor_id"]
+    target_name = _supplier_name(vendor["legal_name"])
+    target_gstin = (vendor.get("gstin") or "").strip().upper()
+
+    if source_edi is not None:
+        edi_name = _supplier_name(str(source_edi.get("vendor_name") or ""))
+        edi_vid = str(source_edi.get("vendor_id") or "").strip().upper()
+        ok = (edi_name == target_name) and (not edi_vid or edi_vid == target_vid)
+        return ok, False, (
+            f"Matched {vendor['legal_name']} ({target_vid}). Structured EDI feed verified"
+            if ok
+            else "Structured EDI supplier identity does not match registry"
+        )
+
+    cur.execute("SELECT vendor_id, legal_name, gstin FROM vendors WHERE tenant_id = %s AND active = TRUE", (tenant_id,))
+    active_vendors = cur.fetchall()
+    norm_source = f" {_supplier_name(source_text)} "
+    conflicting = [
+        other for other in active_vendors
+        if other["vendor_id"] != target_vid and (
+            (other.get("gstin") and other["gstin"].strip().upper() in source_gstins)
+            or (other.get("legal_name") and f" {_supplier_name(other['legal_name'])} " in norm_source)
+        )
+    ]
+    if conflicting:
+        return False, False, "Ambiguous document contains conflicting active supplier identities"
+
+    gstin_matched = bool(source_gstins) and bool(target_gstin) and all(g == target_gstin for g in source_gstins)
+    name_matched = bool(target_name) and f" {target_name} " in norm_source
+    if source_gstins and not gstin_matched:
+        return False, False, "Supplier GSTIN conflicts with trusted registry"
+    if not name_matched and not gstin_matched:
+        return False, False, "Supplier legal name or GSTIN is not grounded in source document"
+
+    gstin_detail = f"GSTIN {vendor['gstin']} verified" if gstin_matched else "GSTIN absent; matched legal name"
+    return True, gstin_matched, f"Matched {vendor['legal_name']} ({target_vid}). {gstin_detail}"
 
 
 def _currency_grounded(raw_text: str, po_currency: str) -> bool:
@@ -353,9 +442,15 @@ def _evaluate_in_tx(cur, job_id, tenant_id, fencing_token, scrub, extraction, co
                 "severity": "quarantine",
             })
 
+    source_text = scrub.raw_text
+    for directive in sorted(scrub.quarantined_directives, key=lambda d: d.start, reverse=True):
+        source_text = source_text[:directive.start] + " " * (directive.end - directive.start) + source_text[directive.end:]
+    source_edi = try_parse_structured_edi(source_text, scrub)
+    source_gstins = list(dict.fromkeys(m.group(1).upper() for m in _GSTIN_RE.finditer(source_text)))
+
     invariants: list[InvariantResult] = []
 
-    # S: An explicit supplier ID must resolve on its own.
+    # S: Supplier must match both the extracted identity and grounded non-quarantined source evidence.
     vendor = None
     if vendor_id_hint:
         cur.execute(
@@ -380,17 +475,16 @@ def _evaluate_in_tx(cur, job_id, tenant_id, fencing_token, scrub, extraction, co
             if len(matches) == 1:
                 vendor = matches[0]
 
-    s_ok = bool(vendor and vendor_name_ext and vendor_name_ext == _supplier_name(vendor["legal_name"]))
-    if s_ok and scrub.detected_gstins:
-        s_ok = all(gstin == vendor["gstin"] for gstin in scrub.detected_gstins)
-    s_detail = "Supplier identifier, legal name, or GSTIN does not match the trusted registry"
-    if s_ok:
-        gstin_detail = (
-            f"GSTIN {vendor['gstin']} verified"
-            if scrub.detected_gstins
-            else "GSTIN absent; matched legal name"
-        )
-        s_detail = f"Matched {vendor['legal_name']} ({vendor['vendor_id']}). {gstin_detail}"
+    extracted_match = bool(vendor and vendor_name_ext and vendor_name_ext == _supplier_name(vendor["legal_name"]))
+    supplier_grounded, gstin_matched, grounded_detail = _supplier_grounded(
+        cur, tenant_id, source_text, vendor, source_edi, source_gstins
+    )
+    s_ok = extracted_match and supplier_grounded
+    s_detail = (
+        grounded_detail
+        if s_ok
+        else (grounded_detail if extracted_match else "Supplier identifier, legal name, or GSTIN does not match the trusted registry")
+    )
     invariants.append(InvariantResult(
         code="S",
         label="Trusted Supplier",
@@ -415,7 +509,7 @@ def _evaluate_in_tx(cur, job_id, tenant_id, fencing_token, scrub, extraction, co
     )
     po = cur.fetchone()
     p_ok = (po is not None) and (len(conflicting_pos) == 0)
-    if p_ok and not scrub.detected_gstins:
+    if p_ok and source_edi is None and not gstin_matched:
         invariants[-1].detail += " & PO"
     p_detail = (
         f"Conflicting PO references detected in source document ({', '.join(scrub.detected_po_refs)})"
@@ -650,17 +744,11 @@ def _evaluate_in_tx(cur, job_id, tenant_id, fencing_token, scrub, extraction, co
             detail=f"Matches {vendor['verified_bank_label']} ({trusted_ifsc})",
         ))
 
-    # E: Keep quarantined text out of payment evidence.
-    source_text = scrub.raw_text
-    for directive in reversed(scrub.quarantined_directives):
-        source_text = source_text[:directive.start] + " " * (directive.end - directive.start) + source_text[directive.end:]
-    source_edi = try_parse_structured_edi(source_text, scrub)
+    # E: Ground supplier, labeled invoice ID, PO, currency, lines, money, and non-quarantined citations.
     po_grounded = bool(po_id) and bool(re.search(rf"(?<![\w-]){re.escape(po_id)}(?![\w-])", source_text, re.I))
     norm_inv = normalize_invoice_no(inv_no_raw)
-    invoice_pattern = r"[\s./_#-]*".join(norm_inv)
-    inv_grounded = bool(norm_inv) and bool(
-        re.search(rf"(?<![A-Z0-9_/-]){invoice_pattern}(?![A-Z0-9]|[-_/][A-Z0-9])", source_text, re.I)
-    )
+    labeled_invs = _extract_labeled_invoice_nos(source_text, source_edi)
+    inv_grounded = bool(norm_inv) and len(labeled_invs) == 1 and norm_inv == labeled_invs[0]
     money_grounded = _money_grounded(source_text, computed_grand_total, source_lines, structured=source_edi is not None)
     if source_edi is not None:
         money_grounded = money_grounded and source_edi["total_minor"] == computed_grand_total
@@ -677,15 +765,23 @@ def _evaluate_in_tx(cur, job_id, tenant_id, fencing_token, scrub, extraction, co
             for line in source_lines
         )
     ]
-    e_ok = bool(inv_grounded and po_grounded and money_grounded and lines_grounded and currency_grounded and citation_quotes)
+    e_ok = bool(
+        supplier_grounded
+        and inv_grounded
+        and po_grounded
+        and money_grounded
+        and lines_grounded
+        and currency_grounded
+        and citation_quotes
+    )
     invariants.append(InvariantResult(
         code="E",
         label="Grounded Source Evidence",
         passed=e_ok,
         detail=(
-            "Invoice, PO, currency, line items, amounts and line citation grounded in the source"
+            "Supplier, labeled invoice ID, PO, currency, line items, amounts and line citation grounded in source"
             if e_ok
-            else "Missing grounded invoice identifier, PO, currency, line item, amount or line citation"
+            else "Missing or ambiguous grounded supplier, labeled invoice ID, PO, currency, line item, amount or citation"
         ),
     ))
 

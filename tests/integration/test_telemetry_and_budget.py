@@ -210,3 +210,49 @@ async def test_provider_usage_survives_an_interrupted_worker_attempt(monkeypatch
     assert receipt["prompt_tokens"] == 50
     assert receipt["completion_tokens"] == 10
     assert receipt["estimated_tariff_usd"] == extractor.compute_tariff_usd(50, 10)
+
+
+@pytest.mark.asyncio
+async def test_readiness_detects_expired_processing_lease_and_otlp_retries(monkeypatch):
+    tid = f"ready-expired-{uuid.uuid4().hex[:8]}"
+    job_id = main._enqueue_job(
+        tenant_id=tid, raw_text=STRUCTURED_EDI_JSON, preset="structured_fastpath",
+        mode="operated", simulate_upstream_timeout=False,
+    )
+    claimed = worker.claim_next_job("stalled-proc-worker", target_job_id=job_id)
+    assert claimed["status"] == "PROCESSING"
+    with db_conn() as conn:
+        conn.execute(
+            "UPDATE verification_jobs SET lease_until = NOW() - INTERVAL '31 seconds' WHERE job_id = %s",
+            (job_id,),
+        )
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=main.app), base_url="http://test") as client:
+        unhealthy = await client.get("/health/ready")
+        assert unhealthy.status_code == 503
+        assert unhealthy.json()["expired_processing_jobs"] == 1
+    # Clean up test row to terminal so subsequent readiness calls stay healthy
+    with db_conn() as conn:
+        conn.execute("UPDATE verification_jobs SET status = 'BLOCKED' WHERE job_id = %s", (job_id,))
+
+    # Verify OTLP exporter retries transient errors before recording delivery status
+    from payproof.telemetry import otlp
+    monkeypatch.setenv("DISABLE_REMOTE_OTLP", "false")
+    monkeypatch.setenv("INFRIQA_OTLP_ENDPOINT", "https://telemetry.test/otel-json")
+    attempts = []
+
+    def otlp_handler(request):
+        attempts.append(request.url.path)
+        return httpx.Response(503 if len(attempts) < 2 else 201)
+
+    factory = lambda **kwargs: httpx.AsyncClient(transport=httpx.MockTransport(otlp_handler), **kwargs)
+    monkeypatch.setattr(otlp, "httpx", SimpleNamespace(AsyncClient=factory, HTTPError=httpx.HTTPError))
+    tid2 = f"otlp-retry-{uuid.uuid4().hex[:8]}"
+    jid2 = main._enqueue_job(
+        tenant_id=tid2, raw_text=STRUCTURED_EDI_JSON, preset="structured_fastpath",
+        mode="operated", simulate_upstream_timeout=False,
+    )
+    with db_conn() as conn:
+        spans = conn.execute("SELECT * FROM ops_trace_spans WHERE job_id = %s", (jid2,)).fetchall()
+    status = await otlp.export_otlp_trace("t" * 32, jid2, spans)
+    assert attempts == ["/otel-json", "/otel-json"]
+    assert status == "http_201"

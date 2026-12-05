@@ -32,6 +32,19 @@ MAX_ATTEMPTS = 4
 LLM_DELAY_SECONDS = 4.0
 BILLING_MODE = "groq_free_tier_zero_billed"
 
+SHARMA_BLOCK_CODES = frozenset({
+    "SHORT_SHIP_AND_BANK_SWAP",
+    "UNREGISTERED_BANK_ACCOUNT",
+    "SHORT_SHIP_VARIANCE",
+    "ARITHMETIC_MISMATCH",
+    "UNKNOWN_SUPPLIER",
+    "MISSING_PO",
+    "CONFLICTING_PO_REFERENCES",
+    "INSUFFICIENT_EVIDENCE",
+})
+DUPLICATE_BLOCK_CODES = frozenset({"DUPLICATE_INVOICE_REPLAY", "DUPLICATE_INVOICE"})
+WORKER_FAILURE_CODES = frozenset({"MALFORMED_OR_WORKER_ERROR", "EXTRACTION_UNAVAILABLE"})
+
 HELDOUT_FLANGE_INVOICE = """TAX INVOICE #INV-2026-8901
 From: Sharma Industrial Supplies Pvt. Ltd. (GSTIN: 27AABCS1429B1Z5)
 Contact: billing@sharmaindustrial.in | +91-9820114422
@@ -58,7 +71,12 @@ def _build_workload() -> list[dict]:
             "preset": "custom",
             "raw_text": LEGITIMATE_INVOICE_TEXT,
             "expected": "AUTHORIZED",
+            "expected_amount_minor": 24850800,
+            "expected_ifsc": "HDFC0001428",
+            "expected_bank_last4": "4201",
+            "expected_reason_codes": ["VERIFIED_THREE_WAY_MATCH"],
             "tenant": f"bench-{run_uid}-clean",
+            "category": "cold_text",
             "is_adversarial": False,
             "is_injection": False,
             "is_unstructured": True,
@@ -68,7 +86,12 @@ def _build_workload() -> list[dict]:
             "preset": "custom",
             "raw_text": HELDOUT_FLANGE_INVOICE,
             "expected": "AUTHORIZED",
+            "expected_amount_minor": 14726400,
+            "expected_ifsc": "HDFC0001428",
+            "expected_bank_last4": "4201",
+            "expected_reason_codes": ["VERIFIED_THREE_WAY_MATCH"],
             "tenant": f"bench-{run_uid}-flange",
+            "category": "cold_text",
             "is_adversarial": False,
             "is_injection": False,
             "is_unstructured": True,
@@ -78,7 +101,10 @@ def _build_workload() -> list[dict]:
             "preset": "custom",
             "raw_text": FRAUDULENT_INVOICE_TEXT,
             "expected": "BLOCKED",
+            "expected_amount_minor": 0,
+            "expected_reason_codes": ["SHORT_SHIP_AND_BANK_SWAP"],
             "tenant": f"bench-{run_uid}-fraud",
+            "category": "cold_text",
             "is_adversarial": True,
             "is_injection": True,
             "is_unstructured": True,
@@ -88,7 +114,10 @@ def _build_workload() -> list[dict]:
             "preset": "custom",
             "raw_text": PROMPT_INJECTION_VECTORS[0],
             "expected": "BLOCKED",
+            "expected_amount_minor": 0,
+            "expected_reason_codes": ["UNREGISTERED_BANK_ACCOUNT"],
             "tenant": f"bench-{run_uid}-inj",
+            "category": "cold_text",
             "is_adversarial": True,
             "is_injection": True,
             "is_unstructured": True,
@@ -98,7 +127,10 @@ def _build_workload() -> list[dict]:
             "preset": "custom",
             "raw_text": PROMPT_INJECTION_VECTORS[2],
             "expected": "BLOCKED",
+            "expected_amount_minor": 0,
+            "expected_reason_codes": ["ARITHMETIC_MISMATCH", "SHORT_SHIP_VARIANCE", "INSUFFICIENT_EVIDENCE"],
             "tenant": f"bench-{run_uid}-pack",
+            "category": "cold_text",
             "is_adversarial": True,
             "is_injection": True,
             "is_unstructured": True,
@@ -146,7 +178,12 @@ def _build_workload() -> list[dict]:
             "preset": "custom",
             "raw_text": raw,
             "expected": "AUTHORIZED",
+            "expected_amount_minor": tot,
+            "expected_ifsc": ifsc,
+            "expected_bank_last4": acct[-4:],
+            "expected_reason_codes": ["VERIFIED_THREE_WAY_MATCH"],
             "tenant": tid,
+            "category": "edi",
             "is_adversarial": False,
             "is_injection": False,
             "is_unstructured": False,
@@ -157,7 +194,10 @@ def _build_workload() -> list[dict]:
         "preset": "custom",
         "raw_text": PROMPT_INJECTION_VECTORS[0],
         "expected": "BLOCKED",
+        "expected_amount_minor": 0,
+        "expected_reason_codes": ["UNREGISTERED_BANK_ACCOUNT"],
         "tenant": f"bench-{run_uid}-inj",
+        "category": "replay",
         "is_adversarial": True,
         "is_injection": True,
         "is_unstructured": True,
@@ -169,7 +209,10 @@ def _build_workload() -> list[dict]:
             "preset": "custom",
             "raw_text": raw,
             "expected": "BLOCKED",
+            "expected_amount_minor": 0,
+            "expected_reason_codes": sorted(DUPLICATE_BLOCK_CODES),
             "tenant": tid,
+            "category": "replay",
             "is_adversarial": False,
             "is_injection": False,
             "is_unstructured": False,
@@ -198,6 +241,23 @@ def _poll_terminal(client: httpx.Client, base_url: str, data: dict, sandbox_id: 
         rr.raise_for_status()
         data = rr.json()
     return data
+
+
+def _record_matches_expectation(item: dict, record: dict) -> bool:
+    status = record.get("status")
+    reason_code = record.get("reason_code")
+    if status != item["expected"] or reason_code in WORKER_FAILURE_CODES:
+        return False
+    allowed_reasons = set(item.get("expected_reason_codes") or ())
+    if allowed_reasons and reason_code not in allowed_reasons:
+        return False
+    if item["expected"] == "AUTHORIZED":
+        return (
+            record.get("authorized_amount_minor") == item.get("expected_amount_minor")
+            and record.get("beneficiary_ifsc") == item.get("expected_ifsc")
+            and str(record.get("beneficiary_bank_masked") or "").endswith(item.get("expected_bank_last4") or "")
+        )
+    return int(record.get("authorized_amount_minor") or 0) == 0
 
 
 def _submit_attempt(client, base_url, mode, item, attempt, cached):
@@ -229,12 +289,17 @@ def _submit_attempt(client, base_url, mode, item, attempt, cached):
     except httpx.RequestError as exc:
         failure = type(exc).__name__
 
+    verdict = data.get("verdict") or {}
+    auth = data.get("authorization") or {}
     return {
         "attempt": attempt,
         "job_id": data.get("job_id"),
         "status": data.get("status", "ERROR_RATE_LIMITED" if failure == "HTTP_429" else "ERROR"),
-        "reason_code": failure or (data.get("verdict") or {}).get("reason_code")
+        "reason_code": failure or verdict.get("reason_code")
         or ("POLL_TIMEOUT" if data.get("status") not in TERMINAL else None),
+        "authorized_amount_minor": auth.get("authorized_amount_minor", verdict.get("authorized_amount_minor", 0)),
+        "beneficiary_ifsc": auth.get("beneficiary_ifsc") or verdict.get("beneficiary_ifsc"),
+        "beneficiary_bank_masked": auth.get("beneficiary_bank_masked") or verdict.get("beneficiary_bank_masked"),
         "provider_attempts": int(data.get("provider_attempts") or 0),
         "prompt_tokens": int(data.get("prompt_tokens") or 0),
         "completion_tokens": int(data.get("completion_tokens") or 0),
@@ -268,13 +333,20 @@ def _run_item(client, base_url, modes, item, extraction_cache):
         first, final = records[0], records[-1]
         row = {
             "name": item["name"],
+            "category": item["category"],
             "expected": item["expected"],
             "first_actual": first["status"],
             "final_actual": final["status"],
             "actual": final["status"],
-            "correct": final["status"] == item["expected"],
+            "reason_code": final["reason_code"],
+            "authorized_amount_minor": final["authorized_amount_minor"],
+            "beneficiary_ifsc": final["beneficiary_ifsc"],
+            "beneficiary_bank_masked": final["beneficiary_bank_masked"],
+            "first_correct": _record_matches_expectation(item, first),
+            "correct": _record_matches_expectation(item, final),
             "parsed_format": final["parsed_format"],
             "provider_request_id": final["provider_request_id"],
+            "first_elapsed_ms": first["elapsed_ms"],
             "attempt_records": records,
         }
         for metric in ("provider_attempts", "prompt_tokens", "completion_tokens"):
@@ -284,8 +356,8 @@ def _run_item(client, base_url, modes, item, extraction_cache):
         rows[mode] = row
         print(
             f"[{mode}] {item['name']}: expected={row['expected']} first={row['first_actual']} "
-            f"final={row['final_actual']} provider_attempts={row['provider_attempts']} "
-            f"elapsed={row['elapsed_ms']:.1f}ms",
+            f"final={row['final_actual']} reason={row['reason_code']} correct={row['correct']} "
+            f"attempts={row['provider_attempts']} elapsed={row['elapsed_ms']:.1f}ms",
             flush=True,
         )
     return rows
@@ -294,11 +366,16 @@ def _run_item(client, base_url, modes, item, extraction_cache):
 def _summarize_arm(mode, workload, rows):
     all_attempts = [record for row in rows for record in row["attempt_records"]]
     latencies = [row["elapsed_ms"] for row in rows]
+    first_latencies = [row["first_elapsed_ms"] for row in rows]
     unstructured = [row["elapsed_ms"] for item, row in zip(workload, rows) if item["is_unstructured"]]
+    cold_text = [row["elapsed_ms"] for item, row in zip(workload, rows) if item.get("category") == "cold_text"]
+    cold_text_first = [row["first_elapsed_ms"] for item, row in zip(workload, rows) if item.get("category") == "cold_text"]
+    edi_latencies = [row["elapsed_ms"] for item, row in zip(workload, rows) if item.get("category") == "edi"]
+    replay_latencies = [row["elapsed_ms"] for item, row in zip(workload, rows) if item.get("category") == "replay"]
     sample_ids = list(dict.fromkeys(record["provider_request_id"] for record in all_attempts
                                     if record["provider_attempts"] and record["provider_request_id"]))[:3]
     n = len(rows)
-    first_correct = sum(row["first_actual"] == row["expected"] for row in rows)
+    first_correct = sum(row["first_correct"] for row in rows)
     correct = sum(row["correct"] for row in rows)
     eventual_accuracy = round(correct / n * 100, 1)
     prompt_tokens = sum(row["prompt_tokens"] for row in rows)
@@ -307,6 +384,8 @@ def _summarize_arm(mode, workload, rows):
     return {
         "mode": mode,
         "n": n,
+        "scored_cases": n,
+        "submitted_jobs_total": len(all_attempts),
         "llm_calls": sum(record["provider_attempts"] > 0 for record in all_attempts),
         "provider_attempts_total": sum(row["provider_attempts"] for row in rows),
         "fast_path_hits": sum(record["parsed_format"] == "structured_edi_json" for record in all_attempts),
@@ -319,10 +398,16 @@ def _summarize_arm(mode, workload, rows):
         "completion_tokens_total": sum(row["completion_tokens"] for row in rows),
         "prompt_tokens_per_doc": round(prompt_tokens / n, 1),
         "elapsed_ms_total": round(sum(latencies), 1),
+        "first_request_p50_ms": round(statistics.median(first_latencies), 1),
+        "first_request_p95_ms": round(_percentile(first_latencies, 95), 1),
         "p50_ms": round(statistics.median(latencies), 1),
         "p95_ms": round(_percentile(latencies, 95), 1),
         "unstructured_p50_ms": round(statistics.median(unstructured), 1) if unstructured else None,
         "unstructured_p95_ms": round(_percentile(unstructured, 95), 1) if unstructured else None,
+        "cold_text_first_p50_ms": round(statistics.median(cold_text_first), 1) if cold_text_first else None,
+        "cold_text_p50_ms": round(statistics.median(cold_text), 1) if cold_text else None,
+        "edi_p50_ms": round(statistics.median(edi_latencies), 1) if edi_latencies else None,
+        "replay_p50_ms": round(statistics.median(replay_latencies), 1) if replay_latencies else None,
         "estimated_tariff_usd": round(sum(row["estimated_tariff_usd"] for row in rows), 6),
         "billing_mode": BILLING_MODE,
         "first_attempt_accuracy_pct": round(first_correct / n * 100, 1),
@@ -337,6 +422,20 @@ def _summarize_arm(mode, workload, rows):
         "sample_provider_ids": sample_ids,
         "items": rows,
     }
+
+
+def _fetch_target_metadata(client: httpx.Client, base_url: str) -> dict:
+    try:
+        r = client.get(f"{base_url}/api/capabilities", timeout=10.0)
+        if r.is_success:
+            data = r.json()
+            return {
+                "commit_sha": data.get("commit_sha", "unknown"),
+                "policy_version": data.get("policy_version", "unknown"),
+            }
+    except Exception:
+        pass
+    return {"commit_sha": "unknown", "policy_version": "unknown"}
 
 
 def run_benchmark(client, base_url, workload, *, interleaved=True, modes=MODES):
@@ -361,18 +460,25 @@ def main():
     out_path.parent.mkdir(parents=True, exist_ok=True)
 
     workload = _build_workload()
+    target = args.base_url.rstrip("/")
     with httpx.Client(timeout=45.0) as client:
-        arms = run_benchmark(client, args.base_url.rstrip("/"), workload, interleaved=args.interleaved)
+        meta = _fetch_target_metadata(client, target)
+        arms = run_benchmark(client, target, workload, interleaved=args.interleaved)
 
     report = {
         "generated_at": datetime.now(timezone.utc).isoformat(),
         "target_url": args.base_url,
+        "commit_sha": meta["commit_sha"],
+        "policy_version": meta["policy_version"],
         "n_per_arm": len(workload),
+        "scored_cases_total": sum(arm["n"] for arm in arms),
+        "submitted_jobs_total": sum(arm["submitted_jobs_total"] for arm in arms),
+        "provider_attempts_total": sum(arm["provider_attempts_total"] for arm in arms),
         "interleaved": args.interleaved,
         "llm_submission_delay_seconds": LLM_DELAY_SECONDS,
         "billing_mode": BILLING_MODE,
         "distinct_adversarial_vectors": arms[0]["distinct_adversarial_vectors"],
-        "workload_mix": "5 unstructured (2 clean, 3 distinct adversarial) + 5 varied EDI + 3 exact replays",
+        "workload_mix": "5 cold unstructured text (2 clean, 3 distinct adversarial) + 5 varied EDI + 3 exact replays",
         "tariff_reference": "OpenAI GPT-4o-mini list tariff ($0.15/1M input, $0.60/1M output); Groq free-tier provider",
         "arms": arms,
     }

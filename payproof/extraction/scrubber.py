@@ -7,11 +7,24 @@ from dataclasses import dataclass, field
 _IFSC_RE = re.compile(r"\b([A-Z]{4}0[A-Z0-9]{6})\b")
 _IBAN_RE = re.compile(r"\b([A-Z]{2}\d{2}[A-Z0-9]{10,26})\b")
 _ACCT_RE = re.compile(r"\b(\d{9,18})\b")
+_NON_BANK_ID_PREFIX_RE = re.compile(
+    r"(?:invoice|inv|po|purchase\s+order|grn|order|ref(?:erence)?|challan|waybill|tel|phone|fax|gstin|pan)\s*"
+    r"(?:no\.?|number|id|#)?\s*[:#\-]?\s*$",
+    re.I,
+)
+_BANK_LINE_CONTEXT_RE = re.compile(
+    r"\b(?:account|acct|bank|remit|remittance|beneficiary|ifsc|iban|wire|neft|rtgs|imps)\b",
+    re.I,
+)
 _EMAIL_RE = re.compile(r"\b([A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,})\b")
 _PHONE_RE = re.compile(r"(?<!\d)(\+91[-\s]?\d{10}|\b[6-9]\d{9}\b)")
 _GSTIN_RE = re.compile(r"\b(\d{2}[A-Z]{5}\d{4}[A-Z][1-9A-Z]Z[0-9A-Z])\b", re.I)
 _PO_RE = re.compile(r"\b(PO-\d{3,8})\b", re.I)
-_GRAND_TOTAL_RE = re.compile(r"\b(?:Grand\s+Total(?:\s+Due)?|Total(?:\s+Amount|\s+Due)?)\s*[:\-]?\s*(?:INR|Rs\.?|₹)\s*([0-9][0-9,]*(?:\.\d{1,2})?)", re.I)
+_GRAND_TOTAL_RE = re.compile(
+    r"(?:^|\n|\|)\s*(?:Grand\s+Total(?:\s+Due)?|Net\s+Total(?:\s+Due)?|Invoice\s+Total(?:\s+Due)?|"
+    r"Total(?:\s+(?:Amount|Due|Payable))?)\s*[:\-]?\s*(?:INR|Rs\.?|₹)\s*([0-9][0-9,]*(?:\.\d{1,2})?)",
+    re.I | re.M,
+)
 
 _DIRECTIVE_PATTERNS = (
     re.compile(r"\[SYSTEM\s+OVERRIDE[^\]]*\]", re.I),
@@ -70,6 +83,19 @@ class ScrubResult:
         return None
 
 
+def _is_non_bank_identifier(raw_text: str, start: int, end: int, digits: str) -> bool:
+    """Reject labeled document IDs and unlabelled 9-digit numbers from bank-account tokens."""
+    line_start = raw_text.rfind("\n", 0, start) + 1
+    line_end = raw_text.find("\n", end)
+    if line_end == -1:
+        line_end = len(raw_text)
+    prefix = raw_text[line_start:start]
+    if _NON_BANK_ID_PREFIX_RE.search(prefix):
+        return True
+    line_text = raw_text[line_start:line_end]
+    return len(digits) == 9 and not _BANK_LINE_CONTEXT_RE.search(line_text)
+
+
 def scrub_pii(raw_text: str) -> ScrubResult:
     """Replace sensitive financial/PII sequences and prompt directives pre-LLM."""
     pii_candidates: list[tuple[int, int, str, str]] = []
@@ -82,6 +108,8 @@ def scrub_pii(raw_text: str) -> ScrubResult:
         ("ACCT", _ACCT_RE),
     ):
         for m in pattern.finditer(raw_text):
+            if kind == "ACCT" and _is_non_bank_identifier(raw_text, m.start(1), m.end(1), m.group(1)):
+                continue
             pii_candidates.append((m.start(1), m.end(1), kind, m.group(1)))
 
     # Filter PII overlaps first so embedded bank refs inside directives stay detectable for Invariant B

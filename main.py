@@ -282,14 +282,28 @@ def health_ready():
     try:
         with db_conn() as conn:
             with conn.cursor() as cur:
-                cur.execute("""
-                    SELECT COUNT(*) AS stalled_jobs FROM verification_jobs
-                    WHERE status = 'QUEUED' AND created_at < NOW() - INTERVAL '30 seconds'
-                """)
-                stalled_jobs = cur.fetchone()["stalled_jobs"]
+                cur.execute(
+                    """
+                    SELECT
+                        COUNT(*) FILTER (
+                            WHERE status = 'QUEUED' AND preset <> %s
+                              AND created_at < NOW() - INTERVAL '30 seconds'
+                        ) AS stalled_jobs,
+                        COUNT(*) FILTER (
+                            WHERE status = 'PROCESSING' AND preset <> %s
+                              AND lease_until < NOW() - INTERVAL '30 seconds'
+                        ) AS expired_processing_jobs
+                    FROM verification_jobs
+                    """,
+                    (CRASH_PROBE_PRESET, CRASH_PROBE_PRESET),
+                )
+                row = cur.fetchone()
+                stalled_jobs = row["stalled_jobs"]
+                expired_processing_jobs = row["expired_processing_jobs"]
     except Exception as exc:
         return JSONResponse(status_code=503, content={"db": f"error: {type(exc).__name__}"})
 
+    unhealthy = bool(stalled_jobs or expired_processing_jobs)
     payload = {
         "db": "ok",
         "pg_trgm": has_pg_trgm(),
@@ -297,8 +311,9 @@ def health_ready():
         "llm_configured": bool(os.getenv("OPENAI_API_KEY")),
         "commit_sha": GIT_SHA,
         "stalled_queued_jobs": stalled_jobs,
+        "expired_processing_jobs": expired_processing_jobs,
     }
-    return JSONResponse(status_code=503, content=payload) if stalled_jobs else payload
+    return JSONResponse(status_code=503, content=payload) if unhealthy else payload
 
 
 @app.get("/api/capabilities")

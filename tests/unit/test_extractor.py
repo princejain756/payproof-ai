@@ -80,3 +80,44 @@ async def test_invalid_json_and_same_model_retry_count_every_provider_request(mo
     assert "INR 125.50 -> 12550" in system_prompt
     assert "INR 1,480.90 -> 148090" in system_prompt
     assert not any(leak in system_prompt for leak in ("438750", "24850800", "21060000"))
+
+
+@pytest.mark.asyncio
+async def test_read_timeout_fails_over_and_all_invalid_sets_upstream_error(monkeypatch):
+    monkeypatch.setenv("OPENAI_API_KEY", "test-provider")
+    monkeypatch.setenv("OPENAI_MODEL", "model-timeout")
+    monkeypatch.setenv("OPENAI_FALLBACK_MODEL_1", "model-recover")
+    monkeypatch.setattr(extractor, "retrieve_top_k_skus", lambda *args, **kwargs: ([], "test"))
+    valid = json.loads(STRUCTURED_EDI_JSON)
+    models_seen = []
+
+    def provider_timeout_then_ok(request):
+        model = json.loads(request.content)["model"]
+        models_seen.append(model)
+        if model == "model-timeout":
+            raise httpx.ReadTimeout("slow primary", request=request)
+        return httpx.Response(200, json={
+            "id": "recover-1",
+            "usage": {"prompt_tokens": 12, "completion_tokens": 4},
+            "choices": [{"message": {"content": json.dumps(valid)}}],
+        })
+
+    factory1 = lambda **kwargs: httpx.AsyncClient(transport=httpx.MockTransport(provider_timeout_then_ok), **kwargs)
+    monkeypatch.setattr(extractor, "httpx", SimpleNamespace(AsyncClient=factory1, HTTPError=httpx.HTTPError, Response=httpx.Response))
+    out1 = await extractor.extract_invoice("t1", "h1", scrub_pii("invoice"), mode="retrieval_only")
+    assert models_seen == ["model-timeout", "model-recover"]
+    assert out1.upstream_error is None
+    assert out1.data == valid
+
+    def provider_all_invalid(request):
+        return httpx.Response(200, json={
+            "id": "bad-json",
+            "usage": {"prompt_tokens": 8, "completion_tokens": 2},
+            "choices": [{"message": {"content": "not json at all"}}],
+        })
+
+    factory2 = lambda **kwargs: httpx.AsyncClient(transport=httpx.MockTransport(provider_all_invalid), **kwargs)
+    monkeypatch.setattr(extractor, "httpx", SimpleNamespace(AsyncClient=factory2, HTTPError=httpx.HTTPError, Response=httpx.Response))
+    out2 = await extractor.extract_invoice("t2", "h2", scrub_pii("invoice"), mode="retrieval_only")
+    assert out2.data is None
+    assert out2.upstream_error == "UPSTREAM_INVALID_PAYLOAD"

@@ -36,10 +36,26 @@ def test_retry_cost_and_accuracy_use_all_attempts_in_interleaved_order(monkeypat
         degraded = item["is_adversarial"] and (
             mode == "reference" or (mode == "operated" and attempt == 1)
         )
+        status = benchmark.DEGRADED if degraded else item["expected"]
+        if degraded:
+            reason = "UPSTREAM_HTTP_429"
+        elif item["expected"] == "AUTHORIZED":
+            reason = "VERIFIED_THREE_WAY_MATCH"
+        else:
+            reason = "SHORT_SHIP_AND_BANK_SWAP"
         return httpx.Response(200, json={
             "job_id": f"{mode}-{item['name']}-{attempt}",
-            "status": benchmark.DEGRADED if degraded else item["expected"],
-            "verdict": {"reason_code": "UPSTREAM_HTTP_429" if degraded else "TEST_VERDICT"},
+            "status": status,
+            "verdict": {"reason_code": reason, "authorized_amount_minor": 24850800 if status == "AUTHORIZED" else 0},
+            "authorization": (
+                {
+                    "authorized_amount_minor": 24850800,
+                    "beneficiary_ifsc": "HDFC0001428",
+                    "beneficiary_bank_masked": "••4201",
+                }
+                if status == "AUTHORIZED"
+                else None
+            ),
             "provider_attempts": 2 if degraded else 1,
             "prompt_tokens": 10,
             "completion_tokens": 2,
@@ -53,11 +69,14 @@ def test_retry_cost_and_accuracy_use_all_attempts_in_interleaved_order(monkeypat
     assert requests[:8] == [(item["name"], mode) for item in workload for mode in benchmark.MODES]
     assert sleeps == [4.0] * len(requests)
     assert reference["first_attempt_accuracy_pct"] == reference["eventual_accuracy_pct"] == 50.0
+    assert reference["submitted_jobs_total"] == 5
     assert reference["false_authorizations"] == reference["false_rejects"] == 0
     assert reference["final_degraded_holds"] == 1
     assert reference["degraded_attempts"] == 4
     assert operated["first_attempt_accuracy_pct"] == 50.0
     assert operated["eventual_accuracy_pct"] == 100.0
+    assert operated["submitted_jobs_total"] == 3
+    assert operated["cold_text_first_p50_ms"] == 100.0
     assert operated["degraded_holds"] == 1 and operated["final_degraded_holds"] == 0
     assert operated["billing_mode"] == "groq_free_tier_zero_billed"
     retried = operated["items"][1]
@@ -65,3 +84,16 @@ def test_retry_cost_and_accuracy_use_all_attempts_in_interleaved_order(monkeypat
     assert (retried["provider_attempts"], retried["prompt_tokens"], retried["completion_tokens"]) == (3, 20, 4)
     assert retried["estimated_tariff_usd"] == 0.002
     assert retried["elapsed_ms"] == 200.0
+
+    # Strict outcome grading rejects worker errors, wrong amounts, or wrong bank IFSCs
+    assert not benchmark._record_matches_expectation(
+        workload[1], {"status": "BLOCKED", "reason_code": "MALFORMED_OR_WORKER_ERROR", "authorized_amount_minor": 0}
+    )
+    assert not benchmark._record_matches_expectation(
+        workload[0],
+        {"status": "AUTHORIZED", "reason_code": "VERIFIED_THREE_WAY_MATCH", "authorized_amount_minor": 100, "beneficiary_ifsc": "HDFC0001428", "beneficiary_bank_masked": "••4201"},
+    )
+    assert not benchmark._record_matches_expectation(
+        workload[0],
+        {"status": "AUTHORIZED", "reason_code": "VERIFIED_THREE_WAY_MATCH", "authorized_amount_minor": 24850800, "beneficiary_ifsc": "ICIC0009182", "beneficiary_bank_masked": "••4201"},
+    )

@@ -503,7 +503,7 @@ export function OperateDrawer({
                   </div>
                 </div>
                 <div className="rounded-lg bg-subtle/60 px-2.5 py-1.5 min-w-0">
-                  <div className="text-[11px] font-medium text-muted">Groq Free-Tier Spend</div>
+                  <div className="text-[11px] font-medium text-muted">Recorded Billed Spend</div>
                   <div className="font-mono font-semibold text-ink numeral">
                     {formatUSD(run.billed_usd)}
                   </div>
