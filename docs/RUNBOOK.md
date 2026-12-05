@@ -7,10 +7,10 @@
 - `GET /health/ready`: Checks PostgreSQL connectivity, `pg_trgm`, `worker_mode`, fresh worker heartbeat count (`active_workers`), LLM key configuration, `stalled_queued_jobs`, and `expired_processing_jobs` (returns HTTP `503` when no active split worker heartbeat is recent, queued jobs sit unclaimed, or processing leases expire past `30s`)
 - `GET /api/capabilities`: Live probe of database role (`db_role="payproof_api"` on `api-web`), `verify-worker` (`http://verify-worker:8001/healthz`), Groq `/models`, and Infriqa OTLP `/otel-json` ingestion (`http_201`)
 - `POST /api/runs`: Enqueues a verification job scoped to `X-Sandbox-Run-Id` and waits for terminal state (`AUTHORIZED`, `BLOCKED`, or `HELD_UPSTREAM_DEGRADED`)
-- `GET /api/runs/{job_id}`, `/receipt`, `/events`: Sandbox bearer-isolated run inspection (requires matching `X-Sandbox-Run-Id` or `?tenant_id=` and non-expired 24h sandbox)
+- `GET /api/runs/{job_id}`, `/receipt`, `/events`: Demo sandbox bearer-isolated run inspection (`X-Sandbox-Run-Id` or `?tenant_id=`, 24h demo retention; production deployments use authenticated tenant identities)
 - `POST /api/selftest`: Runs 4 isolated end-to-end checks concurrently against live Postgres, worker, and LLM
 - `POST /api/runs/crash-recovery-test`: Proxied from `api-web` (`payproof_api`) to `verify-worker:8001/internal/crash-recovery-test` (semaphore-guarded `2` concurrent slots); spawns a disposable worker subprocess acquiring `fencing_token=1`, delivers `SIGKILL` pre-settlement, backdates `lease_until`, reclaims lease at `fencing_token=2`, executes atomic settlement, and rejects a stale token-1 `evaluate_and_commit` attempt with zero extra rows committed
-- `GET /api/operate/metrics`: Returns live database job dispositions alongside per-row auditable `benchmarks/reports/latest_report.json`
+- `GET /api/operate/metrics`: Returns live database job dispositions alongside per-row auditable `benchmarks/reports/latest_report.json` (`benchmarks/run_ablation.py`)
 
 ## Local & Docker Startup
 
