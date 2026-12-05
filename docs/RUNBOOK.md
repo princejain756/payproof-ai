@@ -5,12 +5,12 @@
 - `GET /`: React 19 operator console (served from `static/`, verified in CI against `apps/web/src/`)
 - `GET /health/live`: Process liveness probe (`commit_sha`)
 - `GET /health/ready`: Checks PostgreSQL connectivity, `pg_trgm`, `worker_mode`, fresh worker heartbeat count (`active_workers`), LLM key configuration, `stalled_queued_jobs`, and `expired_processing_jobs` (returns HTTP `503` when no active split worker heartbeat is recent, queued jobs sit unclaimed, or processing leases expire past `30s`)
-- `GET /api/capabilities`: Live probe of database role (`db_role="payproof_api"` on `api-web`), `verify-worker` (`http://verify-worker:8001/healthz`), Groq `/models`, and Infriqa OTLP `/otel-json` ingestion (`http_201`)
-- `POST /api/runs`: Enqueues a verification job scoped to `X-Sandbox-Run-Id` and waits for terminal state (`AUTHORIZED`, `BLOCKED`, or `HELD_UPSTREAM_DEGRADED`)
-- `GET /api/runs/{job_id}`, `/receipt`, `/events`: Demo sandbox bearer-isolated run inspection (`X-Sandbox-Run-Id` or `?tenant_id=`, 24h demo retention; production deployments use authenticated tenant identities)
-- `POST /api/selftest`: Runs 4 isolated end-to-end checks concurrently against live Postgres, worker, and LLM
-- `POST /api/runs/crash-recovery-test`: Proxied from `api-web` (`payproof_api`) to `verify-worker:8001/internal/crash-recovery-test` (semaphore-guarded `2` concurrent slots); spawns a disposable worker subprocess acquiring `fencing_token=1`, delivers `SIGKILL` pre-settlement, backdates `lease_until`, reclaims lease at `fencing_token=2`, executes atomic settlement, and rejects a stale token-1 `evaluate_and_commit` attempt with zero extra rows committed
-- `GET /api/operate/metrics`: Returns live database job dispositions alongside per-row auditable `benchmarks/reports/latest_report.json` (`benchmarks/run_ablation.py`)
+- `GET /api/capabilities`: Live probe of database role (`db_role="payproof_api"` on `api-web`), `verify-worker` (`http://verify-worker:8001/healthz`), configured OpenAI-compatible `/models` (`llm_probe`), and Infriqa OTLP `/otel-json` ingestion (`http_201`)
+- `POST /api/runs`: Enqueues a verification job scoped to authenticated `org-*` bearer tenant or `X-Sandbox-Run-Id` demo tenant and waits for terminal state (`AUTHORIZED`, `BLOCKED`, or `HELD_UPSTREAM_DEGRADED`)
+- `GET /api/runs/{job_id}`, `/receipt`, `/events`: Enforces consistent bearer auth for `org-*` tenants (HTTP `403` on unauthenticated `org-*` headers/query params even in `demo_sandbox` mode) and sandbox isolation (`X-Sandbox-Run-Id` or `?tenant_id=`, 24h demo retention)
+- `POST /api/selftest`: Runs 4 isolated end-to-end checks concurrently inside a reserved `diag-*` namespace (`triggered_by_tenant` recorded)
+- `POST /api/runs/crash-recovery-test`: Proxied from `api-web` (`payproof_api`) to `verify-worker:8001/internal/crash-recovery-test` with `X-Worker-Internal-Token` `hmac.compare_digest` verification (semaphore-guarded `2` concurrent slots) in a reserved `diag-crash-*` namespace; spawns a disposable worker subprocess acquiring `fencing_token=1`, delivers `SIGKILL` pre-settlement, backdates `lease_until`, reclaims lease at `fencing_token=2`, executes atomic settlement, and rejects a stale token-1 `evaluate_and_commit` attempt with zero extra rows committed
+- `GET /api/operate/metrics`: Returns live database job dispositions alongside per-row + DB-reconciled `benchmarks/reports/latest_report.json` (`benchmarks/run_ablation.py --reconcile-db`)
 
 ## Local & Docker Startup
 
@@ -35,7 +35,7 @@ docker compose up -d --build
    docker compose exec -T postgres psql -U payproof -d payproof -c "DROP DATABASE IF EXISTS payproof_test;"
    ```
 4. **Release rollback & privilege boundary check**:
-    - Because `api-web` connects as `payproof_api` (zero direct table privileges; 3 `SECURITY DEFINER` RPCs only) while `verify-worker` connects as `payproof` (owner), rolling back a bad release safely replaces both containers pinned to the previous tested Git SHA:
+    - Because `api-web` connects as `payproof_api` (zero direct table privileges; 3 `SECURITY DEFINER` RPCs only) while `verify-worker` connects as `payproof` (owner), adjacent-commit rollback verifies persisted PostgreSQL ledger/authorization survival across schema-compatible releases (production rollbacks must still target a security-compatible release so API/admission protections are preserved):
     ```bash
     SHA=<previous-verified-sha>
     git worktree add --detach /tmp/payproof-rollback "$SHA"
