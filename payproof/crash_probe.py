@@ -129,18 +129,18 @@ asyncio.run(worker.execute_claimed_job(job))
             proof is not None
             and res["status"] == proof["status"] == "AUTHORIZED"
             and stale.stale_rejected
-            and proof["auth_count"] == 1
-            and proof["paid_base_units"] == 48
+            and int(proof["auth_count"]) == 1
+            and float(proof["paid_base_units"]) == 48.0
         ),
         "probe_mode": "accelerated_fencing_probe",
         "configured_production_lease_seconds": LEASE_SECONDS,
         "job_id": job_id,
         "initial_claim_signal": line,
         "killed_pid": proc.pid,
-        "recovered_fencing_token": res["fencing_token"],
+        "recovered_fencing_token": int(res["fencing_token"]),
         "stale_rejected": stale.stale_rejected,
         "stale_writer_rows_updated": 0 if stale.stale_rejected else None,
-        "committed_authorizations": proof["auth_count"] if proof else 0,
-        "paid_base_units": proof["paid_base_units"] if proof else 0,
+        "committed_authorizations": int(proof["auth_count"]) if proof else 0,
+        "paid_base_units": float(proof["paid_base_units"]) if proof else 0.0,
         "recovery_duration_ms": round((time.perf_counter() - t0) * 1000.0, 2),
     }

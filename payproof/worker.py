@@ -34,28 +34,28 @@ _crash_probe_sem = threading.BoundedSemaphore(2)
 
 
 class HealthHandler(BaseHTTPRequestHandler):
+    def _send_json(self, status_code: int, payload: dict) -> None:
+        payload_bytes = json.dumps(payload, default=str).encode("utf-8")
+        self.send_response(status_code)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(payload_bytes)))
+        self.end_headers()
+        self.wfile.write(payload_bytes)
+
     def do_GET(self):
         if self.path in ("/healthz", "/health/live", "/"):
-            self.send_response(200)
-            self.send_header("Content-Type", "application/json")
-            self.end_headers()
-            self.wfile.write(json.dumps({
+            self._send_json(200, {
                 "status": "ok", "service": "payproof-verify-worker", "commit_sha": GIT_SHA,
-            }).encode())
+            })
         else:
-            self.send_response(404)
-            self.end_headers()
+            self._send_json(404, {"detail": "Not found"})
 
     def do_POST(self):
         if self.path != "/internal/crash-recovery-test":
-            self.send_response(404)
-            self.end_headers()
+            self._send_json(404, {"detail": "Not found"})
             return
         if not _crash_probe_sem.acquire(blocking=False):
-            self.send_response(429)
-            self.send_header("Content-Type", "application/json")
-            self.end_headers()
-            self.wfile.write(json.dumps({"detail": "Crash recovery probe busy; retry momentarily."}).encode())
+            self._send_json(429, {"detail": "Crash recovery probe busy; retry momentarily."})
             return
         try:
             length = int(self.headers.get("Content-Length") or "0")
@@ -65,15 +65,9 @@ class HealthHandler(BaseHTTPRequestHandler):
             from payproof.crash_probe import run_crash_recovery_probe
 
             result = asyncio.run(run_crash_recovery_probe(prefix))
-            self.send_response(200)
-            self.send_header("Content-Type", "application/json")
-            self.end_headers()
-            self.wfile.write(json.dumps(result).encode())
+            self._send_json(200, result)
         except Exception as exc:
-            self.send_response(500)
-            self.send_header("Content-Type", "application/json")
-            self.end_headers()
-            self.wfile.write(json.dumps({"detail": f"Crash recovery probe failed: {type(exc).__name__}"}).encode())
+            self._send_json(500, {"detail": f"Crash recovery probe failed: {type(exc).__name__}"})
         finally:
             _crash_probe_sem.release()
 

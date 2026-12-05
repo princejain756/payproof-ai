@@ -42,6 +42,7 @@ async def test_worker_crash_recovery_and_stale_fencing_rejection(monkeypatch):
         )
     assert resp.status_code == 200
     data = resp.json()
+    assert isinstance(json.dumps(data), str)
     assert data["passed"] is True
     assert data["recovered_fencing_token"] == 2
     assert data["stale_rejected"] is True
