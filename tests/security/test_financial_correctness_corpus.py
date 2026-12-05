@@ -1024,11 +1024,51 @@ def test_typed_monetary_field_grounding_blocks_role_swaps_and_tax_mismatch(
 
 
 def test_null_lease_rejected_at_commit_boundary():
+    from contextlib import contextmanager
+    import psycopg
+    from psycopg import sql
+    from psycopg.rows import dict_row
+    from payproof.ledger import db as db_mod, seed as seed_mod
+    from payproof.verification import kernel as kernel_mod
+
+    # 1. Database constraint rejects inserting a new PROCESSING job with a NULL lease.
     tid = f"corpus-null-lease-{uuid.uuid4().hex[:6]}"
     ensure_tenant_seeded(tid)
     jid = str(uuid.uuid4())
     try:
+        with pytest.raises(psycopg.errors.CheckViolation):
+            with db_conn() as conn:
+                conn.execute(
+                    """
+                    INSERT INTO verification_jobs (job_id, tenant_id, payload_sha256, mode, status, fencing_token, lease_until, raw_text)
+                    VALUES (%s, %s, %s, 'operated', 'PROCESSING', 1, NULL, %s)
+                    """,
+                    (jid, tid, uuid.uuid4().hex, STRUCTURED_EDI_JSON),
+                )
+                conn.commit()
+    finally:
         with db_conn() as conn:
+            conn.execute("DELETE FROM sandbox_tenants WHERE tenant_id = %s", (tid,))
+            conn.commit()
+
+    # 2. Legacy/pre-constraint null-lease PROCESSING rows are rejected by kernel AND reclaimed cleanly.
+    schema = f"null_lease_{uuid.uuid4().hex[:8]}"
+    with db_conn() as conn:
+        conn.execute(sql.SQL("CREATE SCHEMA {}").format(sql.Identifier(schema)))
+        conn.commit()
+
+    @contextmanager
+    def isolated_conn():
+        with psycopg.connect(db_mod.get_dsn(), row_factory=dict_row, options=f"-c search_path={schema},public") as c:
+            yield c
+
+    orig_conns = (db_mod.db_conn, seed_mod.db_conn, kernel_mod.db_conn, worker.db_conn)
+    try:
+        db_mod.db_conn = seed_mod.db_conn = kernel_mod.db_conn = worker.db_conn = isolated_conn
+        db_mod.init_db()
+        seed_mod.ensure_tenant_seeded(tid)
+        with isolated_conn() as conn:
+            conn.execute("ALTER TABLE verification_jobs DROP CONSTRAINT chk_processing_requires_lease")
             conn.execute(
                 """
                 INSERT INTO verification_jobs (job_id, tenant_id, payload_sha256, mode, status, fencing_token, lease_until, raw_text)
@@ -1037,6 +1077,7 @@ def test_null_lease_rejected_at_commit_boundary():
                 (jid, tid, uuid.uuid4().hex, STRUCTURED_EDI_JSON),
             )
             conn.commit()
+
         scrub = scrub_pii(STRUCTURED_EDI_JSON)
         verdict = evaluate_and_commit(
             job_id=jid,
@@ -1048,9 +1089,15 @@ def test_null_lease_rejected_at_commit_boundary():
         assert verdict.stale_rejected is True
         assert verdict.reason_code == "STALE_FENCING_TOKEN"
         _assert_zero_disbursement(tid, "PO-7790")
+
+        reclaimed = worker.claim_next_job("reclaim-null-lease", target_job_id=jid)
+        assert reclaimed is not None
+        assert int(reclaimed["fencing_token"]) == 2
+        assert reclaimed["lease_until"] is not None
     finally:
+        db_mod.db_conn, seed_mod.db_conn, kernel_mod.db_conn, worker.db_conn = orig_conns
         with db_conn() as conn:
-            conn.execute("DELETE FROM sandbox_tenants WHERE tenant_id = %s", (tid,))
+            conn.execute(sql.SQL("DROP SCHEMA IF EXISTS {} CASCADE").format(sql.Identifier(schema)))
             conn.commit()
 
 
@@ -1164,6 +1211,46 @@ def test_production_bearer_auth_and_immutable_ledger_retention(monkeypatch):
             assert r_unreg.status_code == 403
 
         seed_mod.provision_production_tenant("org-acme-prod")
+        with pytest.raises(ValueError):
+            seed_mod.ensure_tenant_seeded("org-acme-prod")
+
+        with isolated_conn() as conn:
+            assert int(conn.execute("SELECT COUNT(*) AS c FROM vendors WHERE tenant_id = 'org-acme-prod'").fetchone()["c"]) == 0
+            assert int(conn.execute("SELECT COUNT(*) AS c FROM purchase_orders WHERE tenant_id = 'org-acme-prod'").fetchone()["c"]) == 0
+
+        # Submitting an invoice BEFORE explicit authoritative enrollment fails closed and manufactures NO fixture rows.
+        with TestClient(main_mod.app) as client:
+            r_unseeded = client.post(
+                "/api/runs",
+                headers={"Authorization": "Bearer prod-key-secret-1"},
+                json={"preset": "structured_fastpath", "mode": "operated", "wait_ms": 5000},
+            )
+            assert r_unseeded.status_code == 200
+            body_unseeded = r_unseeded.json()
+            assert body_unseeded["status"] == "BLOCKED"
+            assert body_unseeded["verdict"]["reason_code"] == "UNKNOWN_SUPPLIER"
+            assert body_unseeded["authorization"] is None
+
+        with isolated_conn() as conn:
+            assert int(conn.execute("SELECT COUNT(*) AS c FROM vendors WHERE tenant_id = 'org-acme-prod'").fetchone()["c"]) == 0
+            assert int(conn.execute("SELECT COUNT(*) AS c FROM purchase_orders WHERE tenant_id = 'org-acme-prod'").fetchone()["c"]) == 0
+
+        seed_mod.enroll_production_reference_data(
+            "org-acme-prod",
+            vendors=[{
+                "vendor_id": "VND-SHARMA",
+                "legal_name": "Sharma Industrial Supplies Pvt. Ltd.",
+                "verified_bank_account": "409281734201",
+                "verified_ifsc": "HDFC0001428",
+                "verified_bank_label": "HDFC Bank ·•4201",
+                "gstin": "27AABCS1429B1Z5",
+                "active": True,
+            }],
+            purchase_orders=[{"po_id": "PO-7790", "vendor_id": "VND-SHARMA", "currency": "INR", "status": "OPEN"}],
+            po_lines=[{"po_id": "PO-7790", "line_no": 1, "sku_id": "SKU-VALVE-204", "ordered_base_units": 48, "unit_price_minor": 438750}],
+            goods_receipts=[{"grn_id": "GRN-4099", "po_id": "PO-7790", "dock_officer": "K. Nair"}],
+            grn_lines=[{"grn_id": "GRN-4099", "po_id": "PO-7790", "line_no": 1, "sku_id": "SKU-VALVE-204", "received_base_units": 48}],
+        )
 
         with TestClient(main_mod.app) as client:
             r_spoof = client.post(
@@ -1199,6 +1286,56 @@ def test_production_bearer_auth_and_immutable_ledger_retention(monkeypatch):
             assert r_get.status_code == 200
             assert r_get.json()["authorization"]["authorized_amount_minor"] == 24850800
 
+            # Strict bearer /api/selftest executes in reserved diag-* namespace and does not create org-* demo tenants.
+            from payproof.extraction import extractor as ext_mod
+            from payproof.fixtures_data import FRAUDULENT_PREVIEW_EXTRACTION, LEGITIMATE_INVOICE_TEXT
+
+            orig_extract = ext_mod.extract_invoice
+
+            async def fake_extract(tenant_id, payload_sha256, scrub, **kwargs):
+                if scrub.raw_text.lstrip().startswith("{"):
+                    return await orig_extract(tenant_id, payload_sha256, scrub, **kwargs)
+                if scrub.raw_text == LEGITIMATE_INVOICE_TEXT:
+                    return ext_mod.ExtractionOutput(
+                        parsed_format="unstructured_text",
+                        data={
+                            "vendor_name": "Sharma Industrial Supplies Pvt. Ltd.",
+                            "invoice_no": "INV-2026-8841",
+                            "po_number": "PO-7782",
+                            "currency": "INR",
+                            "lines": [{"sku_id": "SKU-VALVE-204", "billed_qty": "2", "billed_unit": "pallet", "unit_price_minor": 438750}],
+                            "subtotal_minor": 21060000,
+                            "tax_minor": 3790800,
+                            "total_minor": 24850800,
+                            "remittance_account_ref": "[ACCT_TOKEN_1]",
+                            "remittance_ifsc_ref": "[IFSC_TOKEN_1]",
+                            "evidence_spans": [{"field": "line_item", "quote": "Industrial Brass Valve 2-inch (SKU-VALVE-204)"}],
+                        },
+                        candidate_sku_count=5,
+                        retrieval_engine="pg_trgm_top5",
+                        provider_request_id="mock-selftest-clean",
+                        prompt_tokens=100,
+                    )
+                return ext_mod.ExtractionOutput(
+                    parsed_format="unstructured_text",
+                    data=FRAUDULENT_PREVIEW_EXTRACTION,
+                    candidate_sku_count=5,
+                    retrieval_engine="pg_trgm_top5",
+                    provider_request_id="mock-selftest-fraud",
+                    prompt_tokens=100,
+                )
+
+            monkeypatch.setattr(worker, "extract_invoice", fake_extract)
+            r_selftest = client.post(
+                "/api/selftest",
+                headers={"Authorization": "Bearer prod-key-secret-1"},
+            )
+            assert r_selftest.status_code == 200
+            st_body = r_selftest.json()
+            assert st_body["overall_passed"] is True
+            assert st_body["triggered_by_tenant"] == "org-acme-prod"
+            assert st_body["diagnostic_namespace"].startswith("diag-")
+
             # Mixed demo_sandbox mode MUST still block unauthenticated reads on org-* via header OR query param.
             monkeypatch.setenv("PAYPROOF_AUTH_MODE", "demo_sandbox")
             for ep in ("", "/receipt", "/events"):
@@ -1219,6 +1356,13 @@ def test_production_bearer_auth_and_immutable_ledger_retention(monkeypatch):
             assert conn.execute(
                 "SELECT 1 FROM sandbox_tenants WHERE tenant_id = 'org-unregistered'"
             ).fetchone() is None
+            assert conn.execute(
+                "SELECT 1 FROM sandbox_tenants WHERE tenant_id LIKE 'org-%' AND is_demo = TRUE"
+            ).fetchone() is None
+
+            with pytest.raises(psycopg.errors.ObjectNotInPrerequisiteState):
+                conn.execute("UPDATE sandbox_tenants SET is_demo = TRUE WHERE tenant_id = 'org-acme-prod'")
+            conn.rollback()
 
             with pytest.raises(psycopg.errors.ObjectNotInPrerequisiteState):
                 conn.execute("UPDATE payment_authorizations SET authorized_amount_minor = 1 WHERE tenant_id = 'org-acme-prod'")
@@ -1428,4 +1572,294 @@ def test_standalone_nonzero_monetary_adjustments_blocked(suffix, expected_status
     finally:
         with db_conn() as conn:
             conn.execute("DELETE FROM sandbox_tenants WHERE tenant_id = %s", (tid,))
+            conn.commit()
+
+
+@pytest.mark.parametrize(
+    "header_block",
+    [
+        "From: Evil Unregistered Corp (GSTIN: 27AABCS1429B1Z5)\n",
+        "From: Evil Corp o/b/o Sharma Industrial Supplies Pvt. Ltd. (GSTIN: 27AABCS1429B1Z5)\n",
+        "From: Unregistered Industrial Traders\nBill To:\nAttn: Receiving Desk\nPlot 12, Industrial Estate\nMumbai 400001\n\nSharma Industrial Supplies Pvt. Ltd.\n",
+    ],
+)
+def test_explicit_supplier_header_contradiction_and_long_buyer_block(header_block):
+    tid = f"corpus-hdr-veto-{uuid.uuid4().hex[:6]}"
+    raw = LEGITIMATE_INVOICE_TEXT.replace(
+        "From: Sharma Industrial Supplies Pvt. Ltd. (GSTIN: 27AABCS1429B1Z5)\n",
+        header_block,
+    )
+    job_id = _enqueue_job(tenant_id=tid, raw_text=raw, preset="custom", mode="operated", simulate_upstream_timeout=False)
+    claimed = worker.claim_next_job("hdr-veto-worker", target_job_id=job_id)
+    try:
+        scrub = scrub_pii(raw)
+        verdict = evaluate_and_commit(
+            job_id=job_id,
+            tenant_id=tid,
+            fencing_token=claimed["fencing_token"],
+            scrub=scrub,
+            extraction={
+                "vendor_name": "Sharma Industrial Supplies Pvt. Ltd.",
+                "invoice_no": "INV-2026-8841",
+                "po_number": "PO-7782",
+                "currency": "INR",
+                "lines": [{"sku_id": "SKU-VALVE-204", "billed_qty": "2", "billed_unit": "pallet", "unit_price_minor": 438750}],
+                "subtotal_minor": 21060000,
+                "tax_minor": 3790800,
+                "total_minor": 24850800,
+                "remittance_account_ref": "[ACCT_TOKEN_1]",
+                "remittance_ifsc_ref": "[IFSC_TOKEN_1]",
+                "evidence_spans": [{"field": "line_item", "quote": "Industrial Brass Valve 2-inch (SKU-VALVE-204)"}],
+            },
+        )
+        assert verdict.status == "BLOCKED"
+        assert verdict.reason_code == "UNKNOWN_SUPPLIER"
+        _assert_zero_disbursement(tid, "PO-7782")
+    finally:
+        with db_conn() as conn:
+            conn.execute("DELETE FROM sandbox_tenants WHERE tenant_id = %s", (tid,))
+            conn.commit()
+
+
+@pytest.mark.parametrize(
+    "suffix,expected_status,expected_reason",
+    [
+        ("Advance: (INR 50,000.00)\n", "BLOCKED", "ARITHMETIC_MISMATCH"),
+        ("TDS (2%): (4,212.00)\n", "BLOCKED", "ARITHMETIC_MISMATCH"),
+        ("Less: (10,000.00)\n", "BLOCKED", "ARITHMETIC_MISMATCH"),
+        ("Balance Adjustment: (5,000.00)\n", "BLOCKED", "ARITHMETIC_MISMATCH"),
+        ("Freight: INR 2,500.00\n", "BLOCKED", "ARITHMETIC_MISMATCH"),
+        ("Discount: (0.00)\n", "AUTHORIZED", "VERIFIED_THREE_WAY_MATCH"),
+    ],
+)
+def test_parenthesized_accounting_and_extended_adjustments(suffix, expected_status, expected_reason):
+    tid = f"corpus-paren-adj-{uuid.uuid4().hex[:6]}"
+    raw = LEGITIMATE_INVOICE_TEXT + suffix
+    job_id = _enqueue_job(tenant_id=tid, raw_text=raw, preset="custom", mode="operated", simulate_upstream_timeout=False)
+    claimed = worker.claim_next_job("paren-adj-worker", target_job_id=job_id)
+    try:
+        scrub = scrub_pii(raw)
+        verdict = evaluate_and_commit(
+            job_id=job_id,
+            tenant_id=tid,
+            fencing_token=claimed["fencing_token"],
+            scrub=scrub,
+            extraction={
+                "vendor_name": "Sharma Industrial Supplies Pvt. Ltd.",
+                "invoice_no": "INV-2026-8841",
+                "po_number": "PO-7782",
+                "currency": "INR",
+                "lines": [{"sku_id": "SKU-VALVE-204", "billed_qty": "2", "billed_unit": "pallet", "unit_price_minor": 438750}],
+                "subtotal_minor": 21060000,
+                "tax_minor": 3790800,
+                "total_minor": 24850800,
+                "remittance_account_ref": "[ACCT_TOKEN_1]",
+                "remittance_ifsc_ref": "[IFSC_TOKEN_1]",
+                "evidence_spans": [{"field": "line_item", "quote": "Industrial Brass Valve 2-inch (SKU-VALVE-204)"}],
+            },
+        )
+        assert verdict.status == expected_status
+        assert verdict.reason_code == expected_reason
+        if expected_status == "AUTHORIZED":
+            assert verdict.authorized_amount_minor == 24850800
+        else:
+            _assert_zero_disbursement(tid, "PO-7782")
+    finally:
+        with db_conn() as conn:
+            conn.execute("DELETE FROM sandbox_tenants WHERE tenant_id = %s", (tid,))
+            conn.commit()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "desc",
+    [
+        "Industrial Brass Valve 2-inch (less 10% discount)",
+        "Industrial Brass Valve 2-inch | Advance: (50,000.00)",
+    ],
+)
+async def test_edi_description_embedded_adjustments_blocked(monkeypatch, desc):
+    monkeypatch.setenv("DISABLE_REMOTE_OTLP", "true")
+    tid = f"corpus-edi-adj-{uuid.uuid4().hex[:6]}"
+    payload = json.loads(STRUCTURED_EDI_JSON)
+    payload["lines"][0]["description"] = desc
+    raw = json.dumps(payload, indent=2)
+    job_id = _enqueue_job(tenant_id=tid, raw_text=raw, preset="custom", mode="operated", simulate_upstream_timeout=False)
+    claimed = worker.claim_next_job("edi-adj-worker", target_job_id=job_id)
+    try:
+        res = await worker.execute_claimed_job(claimed)
+        assert res["status"] == "BLOCKED"
+        assert res["verdict"]["reason_code"] == "ARITHMETIC_MISMATCH"
+        assert res["verdict"]["authorized_amount_minor"] == 0
+        _assert_zero_disbursement(tid, "PO-7790")
+    finally:
+        with db_conn() as conn:
+            conn.execute("DELETE FROM sandbox_tenants WHERE tenant_id = %s", (tid,))
+            conn.commit()
+
+
+@pytest.mark.parametrize("new_rate", ["INR 4,387.50 per crate", "INR 4,387.50 / drum", "4,387.50 INR per dozen"])
+def test_unknown_rate_denomination_rejected_fail_closed(new_rate):
+    tid = f"corpus-unk-denom-{uuid.uuid4().hex[:6]}"
+    raw = LEGITIMATE_INVOICE_TEXT.replace("INR 4,387.50 per case", new_rate)
+    job_id = _enqueue_job(tenant_id=tid, raw_text=raw, preset="custom", mode="operated", simulate_upstream_timeout=False)
+    claimed = worker.claim_next_job("unk-denom-worker", target_job_id=job_id)
+    try:
+        scrub = scrub_pii(raw)
+        verdict = evaluate_and_commit(
+            job_id=job_id,
+            tenant_id=tid,
+            fencing_token=claimed["fencing_token"],
+            scrub=scrub,
+            extraction={
+                "vendor_name": "Sharma Industrial Supplies Pvt. Ltd.",
+                "invoice_no": "INV-2026-8841",
+                "po_number": "PO-7782",
+                "currency": "INR",
+                "lines": [{"sku_id": "SKU-VALVE-204", "billed_qty": "2", "billed_unit": "pallet", "unit_price_minor": 438750}],
+                "subtotal_minor": 21060000,
+                "tax_minor": 3790800,
+                "total_minor": 24850800,
+                "remittance_account_ref": "[ACCT_TOKEN_1]",
+                "remittance_ifsc_ref": "[IFSC_TOKEN_1]",
+                "evidence_spans": [{"field": "line_item", "quote": "Industrial Brass Valve 2-inch (SKU-VALVE-204)"}],
+            },
+        )
+        assert verdict.status == "BLOCKED"
+        assert verdict.reason_code == "INSUFFICIENT_EVIDENCE"
+        _assert_zero_disbursement(tid, "PO-7782")
+    finally:
+        with db_conn() as conn:
+            conn.execute("DELETE FROM sandbox_tenants WHERE tenant_id = %s", (tid,))
+            conn.commit()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["operated", "reference"])
+async def test_malformed_edi_syntax_and_schema_fail_closed_across_all_modes(monkeypatch, mode):
+    monkeypatch.setenv("DISABLE_REMOTE_OTLP", "true")
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    tid = f"corpus-bad-edi-{mode}-{uuid.uuid4().hex[:5]}"
+    broken_syntax = '{"schema": "payproof.edi.invoice.v1", "po_number": "PO-7790", "total_minor": '
+    trailing_spoof = STRUCTURED_EDI_JSON + "\nTrailing: spoof"
+    missing_field_obj = json.loads(STRUCTURED_EDI_JSON)
+    missing_field_obj.pop("po_number")
+    missing_field = json.dumps(missing_field_obj)
+    try:
+        for payload in (broken_syntax, trailing_spoof, missing_field):
+            jid = _enqueue_job(tenant_id=tid, raw_text=payload, preset="custom", mode=mode, simulate_upstream_timeout=False)
+            claimed = worker.claim_next_job("bad-edi-worker", target_job_id=jid)
+            res = await worker.execute_claimed_job(claimed)
+            assert res["status"] == "BLOCKED"
+            assert res["verdict"]["reason_code"] == "MALFORMED_EDI_ENVELOPE"
+            assert res["verdict"]["authorized_amount_minor"] == 0
+        _assert_zero_disbursement(tid, "PO-7790")
+    finally:
+        with db_conn() as conn:
+            conn.execute("DELETE FROM sandbox_tenants WHERE tenant_id = %s", (tid,))
+            conn.commit()
+
+
+def test_stale_lease_rejected_by_nonfinancial_worker_transitions():
+    tid = f"corpus-stale-nf-{uuid.uuid4().hex[:6]}"
+    job_id = _enqueue_job(tenant_id=tid, raw_text=STRUCTURED_EDI_JSON, preset="custom", mode="operated", simulate_upstream_timeout=False)
+    claimed = worker.claim_next_job("stale-nf-worker", target_job_id=job_id)
+    try:
+        with db_conn() as conn:
+            conn.execute(
+                "UPDATE verification_jobs SET lease_until = clock_timestamp() - INTERVAL '1 second' WHERE job_id = %s",
+                (job_id,),
+            )
+            conn.commit()
+        ok = worker._persist_worker_result(
+            job_id,
+            claimed["fencing_token"],
+            {"status": "BLOCKED", "reason_code": "STALE", "summary": "stale"},
+            {"commit_sha": "sha"},
+        )
+        assert ok is False
+        assert worker._worker_failure(claimed) is None
+    finally:
+        with db_conn() as conn:
+            conn.execute("DELETE FROM sandbox_tenants WHERE tenant_id = %s", (tid,))
+            conn.commit()
+
+
+def test_internal_worker_crash_probe_token_and_global_demo_cap(monkeypatch):
+    import threading
+    from contextlib import contextmanager
+    from http.server import ThreadingHTTPServer
+    import psycopg
+    from psycopg import sql
+    from psycopg.rows import dict_row
+    from payproof.ledger import db as db_mod, seed as seed_mod
+
+    monkeypatch.setenv("WORKER_INTERNAL_TOKEN", "secret-internal-tok")
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), worker.HealthHandler)
+    port = srv.server_address[1]
+    th = threading.Thread(target=srv.serve_forever, daemon=True)
+    th.start()
+    try:
+        r_no_tok = httpx.post(f"http://127.0.0.1:{port}/internal/crash-recovery-test", json={})
+        assert r_no_tok.status_code == 403
+        r_bad_tok = httpx.post(
+            f"http://127.0.0.1:{port}/internal/crash-recovery-test",
+            headers={"X-Worker-Internal-Token": "wrong"},
+            json={},
+        )
+        assert r_bad_tok.status_code == 403
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+    schema = f"global_cap_{uuid.uuid4().hex[:8]}"
+    with db_conn() as conn:
+        conn.execute(sql.SQL("CREATE SCHEMA {}").format(sql.Identifier(schema)))
+        conn.commit()
+
+    @contextmanager
+    def isolated_conn():
+        with psycopg.connect(db_mod.get_dsn(), row_factory=dict_row, options=f"-c search_path={schema},public") as c:
+            yield c
+
+    orig_conns = (db_mod.db_conn, seed_mod.db_conn)
+    try:
+        db_mod.db_conn = seed_mod.db_conn = isolated_conn
+        db_mod.init_db()
+        seed_mod.ensure_catalog_seeded()
+        seed_mod.provision_production_tenant("org-cap-bypass")
+        with isolated_conn() as conn:
+            for idx in range(200):
+                dtid = f"demo-flood-{idx}"
+                conn.execute("INSERT INTO sandbox_tenants (tenant_id, is_demo) VALUES (%s, TRUE)", (dtid,))
+                raw = f"flood {idx}"
+                conn.execute(
+                    """
+                    INSERT INTO verification_jobs (job_id, tenant_id, payload_sha256, mode, status, raw_text)
+                    VALUES (%s, %s, %s, 'operated', 'QUEUED', %s)
+                    """,
+                    (str(uuid.uuid4()), dtid, hashlib.sha256(raw.encode()).hexdigest(), raw),
+                )
+            conn.commit()
+
+            raw_201 = "flood 201"
+            sha_201 = hashlib.sha256(raw_201.encode()).hexdigest()
+            now_ns = time.time_ns()
+            with pytest.raises(psycopg.errors.TooManyConnections):
+                conn.execute(
+                    "SELECT enqueue_sandbox_verification(%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
+                    ("demo-flood-201", str(uuid.uuid4()), sha_201, "operated", "custom", False, True, raw_201, "a" * 32, "sha", "v1", str(uuid.uuid4()), 0.0, now_ns, now_ns),
+                )
+            conn.rollback()
+
+            # Pre-provisioned production tenant is unaffected by the global demo cap.
+            conn.execute(
+                "SELECT enqueue_sandbox_verification(%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
+                ("org-cap-bypass", str(uuid.uuid4()), sha_201, "operated", "custom", False, True, raw_201, "a" * 32, "sha", "v1", str(uuid.uuid4()), 0.0, now_ns, now_ns),
+            )
+            conn.commit()
+    finally:
+        db_mod.db_conn, seed_mod.db_conn = orig_conns
+        with db_conn() as conn:
+            conn.execute(sql.SQL("DROP SCHEMA IF EXISTS {} CASCADE").format(sql.Identifier(schema)))
             conn.commit()

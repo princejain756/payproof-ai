@@ -19,7 +19,7 @@ from payproof.worker import CRASH_PROBE_PRESET, LEASE_SECONDS, claim_next_job, e
 
 async def run_crash_recovery_probe(tenant_prefix: str) -> dict:
     """Spawn a disposable worker, kill mid-flight, reclaim lease, settle atomically, and check stale token rejection."""
-    tid = f"{tenant_prefix}-crash-{uuid.uuid4().hex[:6]}"
+    tid = f"diag-crash-{uuid.uuid4().hex[:8]}"
     t0 = time.perf_counter()
     ensure_tenant_seeded(tid)
     job_id = str(uuid.uuid4())
@@ -90,7 +90,7 @@ asyncio.run(worker.execute_claimed_job(job))
     with db_conn() as conn:
         conn.execute(
             """
-            UPDATE verification_jobs SET lease_until = NOW() - INTERVAL '1 second'
+            UPDATE verification_jobs SET lease_until = clock_timestamp() - INTERVAL '1 second'
             WHERE job_id = %s AND fencing_token = 1 AND status = 'PROCESSING'
             """,
             (job_id,),
@@ -133,6 +133,8 @@ asyncio.run(worker.execute_claimed_job(job))
             and float(proof["paid_base_units"]) == 48.0
         ),
         "probe_mode": "accelerated_fencing_probe",
+        "diagnostic_namespace": tid,
+        "triggered_by_tenant": tenant_prefix,
         "configured_production_lease_seconds": LEASE_SECONDS,
         "job_id": job_id,
         "initial_claim_signal": line,

@@ -8,6 +8,7 @@
 
 import argparse
 import json
+import os
 import statistics
 import sys
 import time
@@ -465,6 +466,7 @@ def _submit_attempt(client, base_url, mode, item, attempt, cached):
     auth_dict = auth if has_auth else {}
     return {
         "attempt": attempt,
+        "tenant_id": sandbox_id,
         "job_id": data.get("job_id"),
         "status": data.get("status", "ERROR_RATE_LIMITED" if failure == "HTTP_429" else "ERROR"),
         "reason_code": failure or verdict.get("reason_code")
@@ -638,11 +640,118 @@ def run_benchmark(client, base_url, workload, *, interleaved=True, modes=MODES):
     return [_summarize_arm(mode, workload, results[mode]) for mode in modes]
 
 
+def _reconcile_database(database_url: str, arms: list[dict]) -> dict:
+    """Directly verify persisted PostgreSQL jobs, payment authorizations, and PO entitlement debits."""
+    import psycopg
+    from psycopg.rows import dict_row
+
+    discrepancies: list[str] = []
+    by_arm: dict[str, dict] = {}
+    all_auth_ids: set[str] = set()
+    total_authorized_minor = 0
+    total_paid_base_units = 0.0
+    verified_job_count = 0
+
+    with psycopg.connect(database_url, row_factory=dict_row) as conn:
+        with conn.cursor() as cur:
+            for arm in arms:
+                mode = arm["mode"]
+                job_ids = [
+                    rec["job_id"]
+                    for row in arm["items"]
+                    for rec in row["attempt_records"]
+                    if rec.get("job_id")
+                ]
+                tenants = sorted({
+                    rec["tenant_id"]
+                    for row in arm["items"]
+                    for rec in row["attempt_records"]
+                    if rec.get("tenant_id")
+                })
+                cur.execute(
+                    "SELECT job_id::text AS job_id, status FROM verification_jobs WHERE job_id = ANY(%s::uuid[])",
+                    (job_ids,),
+                )
+                db_jobs = {r["job_id"]: r["status"] for r in cur.fetchall()}
+                verified_job_count += len(db_jobs)
+                if len(db_jobs) != len(job_ids):
+                    discrepancies.append(f"{mode}: job count mismatch api={len(job_ids)} db={len(db_jobs)}")
+
+                cur.execute(
+                    """
+                    SELECT auth_id::text AS auth_id, job_id::text AS job_id, tenant_id, authorized_amount_minor
+                    FROM payment_authorizations
+                    WHERE job_id = ANY(%s::uuid[])
+                    """,
+                    (job_ids,),
+                )
+                db_auths = cur.fetchall()
+                db_auth_by_job = {a["job_id"]: a for a in db_auths}
+
+                expected_auth_jobs = [
+                    rec["job_id"]
+                    for row in arm["items"]
+                    for rec in row["attempt_records"]
+                    if rec.get("job_id") and rec.get("status") == "AUTHORIZED"
+                ]
+                if len(db_auth_by_job) != len(expected_auth_jobs):
+                    discrepancies.append(
+                        f"{mode}: auth count mismatch api={len(expected_auth_jobs)} db={len(db_auth_by_job)}"
+                    )
+
+                arm_auth_minor = 0
+                for row in arm["items"]:
+                    for rec in row["attempt_records"]:
+                        jid = rec.get("job_id")
+                        if not jid:
+                            continue
+                        if db_jobs.get(jid) != rec.get("status"):
+                            discrepancies.append(
+                                f"{mode}/{row['name']}: status api={rec.get('status')} db={db_jobs.get(jid)}"
+                            )
+                        db_a = db_auth_by_job.get(jid)
+                        if row["expected"] == "BLOCKED" and db_a is not None:
+                            discrepancies.append(f"{mode}/{row['name']}: unexpected DB auth on blocked case")
+                        if rec.get("status") == "AUTHORIZED":
+                            if db_a is None or int(db_a["authorized_amount_minor"]) != int(rec.get("authorized_amount_minor") or 0):
+                                discrepancies.append(f"{mode}/{row['name']}: missing or mismatched DB auth amount")
+                            else:
+                                all_auth_ids.add(db_a["auth_id"])
+                                arm_auth_minor += int(db_a["authorized_amount_minor"])
+
+                cur.execute(
+                    "SELECT COALESCE(SUM(paid_base_units), 0) AS paid_sum FROM po_lines WHERE tenant_id = ANY(%s)",
+                    (tenants,),
+                )
+                arm_paid = float(cur.fetchone()["paid_sum"] or 0.0)
+                total_authorized_minor += arm_auth_minor
+                total_paid_base_units += arm_paid
+                by_arm[mode] = {
+                    "verified_jobs": len(db_jobs),
+                    "db_authorizations": len(db_auths),
+                    "authorized_amount_minor": arm_auth_minor,
+                    "paid_base_units": round(arm_paid, 6),
+                }
+
+    return {
+        "reconciled": len(discrepancies) == 0,
+        "verified_job_count": verified_job_count,
+        "verified_auth_count": len(all_auth_ids),
+        "unique_auth_ids_count": len(all_auth_ids),
+        "total_authorized_minor": total_authorized_minor,
+        "total_paid_base_units": round(total_paid_base_units, 6),
+        "by_arm": by_arm,
+        "discrepancies": discrepancies,
+    }
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--base-url", default="https://payproof.prince.sh")
     parser.add_argument("--out", default="benchmarks/reports/latest_report.json")
     parser.add_argument("--interleaved", action=argparse.BooleanOptionalAction, default=True)
+    parser.add_argument("--reconcile-db", action="store_true")
+    parser.add_argument("--database-url", default=os.getenv("DATABASE_URL", ""))
     args = parser.parse_args()
 
     out_path = Path(args.out)
@@ -653,6 +762,14 @@ def main():
     with httpx.Client(timeout=45.0) as client:
         meta = _fetch_target_metadata(client, target)
         arms = run_benchmark(client, target, workload, interleaved=args.interleaved)
+
+    db_reconciliation = None
+    if args.reconcile_db:
+        if not args.database_url:
+            raise SystemExit("--reconcile-db requires --database-url or DATABASE_URL")
+        db_reconciliation = _reconcile_database(args.database_url, arms)
+        if not db_reconciliation["reconciled"]:
+            raise SystemExit(f"DB reconciliation failed: {db_reconciliation['discrepancies']}")
 
     report = {
         "generated_at": datetime.now(timezone.utc).isoformat(),
@@ -670,6 +787,7 @@ def main():
         "distinct_adversarial_vectors": arms[0]["distinct_adversarial_vectors"],
         "workload_mix": "6 cold unstructured text (2 clean, 4 distinct adversarial) + 9 structured EDI (5 valid, 4 adversarial) + 3 exact replays",
         "tariff_reference": "OpenAI GPT-4o-mini list tariff ($0.15/1M input, $0.60/1M output); Groq free-tier provider",
+        "db_reconciliation": db_reconciliation,
         "arms": arms,
     }
     out_path.write_text(json.dumps(report, indent=2), encoding="utf-8")

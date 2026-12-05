@@ -125,9 +125,9 @@ def ensure_catalog_seeded() -> int:
 
 
 def provision_production_tenant(tenant_id: str) -> None:
-    """Explicit admin/CLI provisioning for permanent authenticated org-* tenants."""
+    """Explicit admin provisioning for permanent authenticated org-* tenants (no demo fixtures)."""
     clean = (tenant_id or "").strip()
-    if not clean.startswith("org-") or len(clean) > 64 or not all(c.isalnum() or c in "-_" for c in clean):
+    if not clean.lower().startswith("org-") or len(clean) > 64 or not all(c.isalnum() or c in "-_" for c in clean):
         raise ValueError("Production tenant_id must use the org-* prefix")
     with db_conn() as conn:
         with conn.cursor() as cur:
@@ -139,18 +139,128 @@ def provision_production_tenant(tenant_id: str) -> None:
                 """,
                 (clean,),
             )
+            cur.execute(
+                "SELECT is_demo FROM sandbox_tenants WHERE tenant_id = %s",
+                (clean,),
+            )
+            row = cur.fetchone()
+            if not row or row["is_demo"] is not False:
+                conn.rollback()
+                raise ValueError(f"Tenant {clean} is not a production non-demo tenant")
             conn.commit()
-    ensure_tenant_seeded(clean)
+
+
+def enroll_production_reference_data(
+    tenant_id: str,
+    *,
+    vendors: list[dict],
+    purchase_orders: list[dict],
+    po_lines: list[dict],
+    goods_receipts: list[dict],
+    grn_lines: list[dict],
+    catalog_skus: list[dict] | None = None,
+) -> None:
+    """Explicitly enroll authoritative catalog, vendor, PO, and GRN records for a pre-provisioned org-* tenant."""
+    clean = (tenant_id or "").strip()
+    with db_conn() as conn:
+        with conn.cursor() as cur:
+            cur.execute("SELECT is_demo FROM sandbox_tenants WHERE tenant_id = %s", (clean,))
+            t_row = cur.fetchone()
+            if not t_row or t_row["is_demo"] is not False:
+                raise ValueError("Authoritative enrollment requires a pre-provisioned production tenant (is_demo=FALSE)")
+            if catalog_skus:
+                for sku in catalog_skus:
+                    aliases = list(sku.get("aliases") or [])
+                    search_text = sku.get("search_text") or f"{sku['sku_id']} {sku['name']} {' '.join(aliases)}"
+                    cur.execute(
+                        """
+                        INSERT INTO catalog_skus (
+                            sku_id, vendor_id, name, aliases, search_text, base_unit,
+                            pack_conversions, contract_unit_price_minor, tax_bps, tolerance_bps
+                        ) VALUES (%s, %s, %s, %s, %s, %s, %s::jsonb, %s, %s, %s)
+                        ON CONFLICT (sku_id) DO NOTHING
+                        """,
+                        (
+                            sku["sku_id"], sku["vendor_id"], sku["name"], aliases, search_text,
+                            sku["base_unit"], json.dumps(sku["pack_conversions"]),
+                            int(sku["contract_unit_price_minor"]), int(sku.get("tax_bps", 1800)),
+                            int(sku.get("tolerance_bps", 50)),
+                        ),
+                    )
+            for v in vendors:
+                cur.execute(
+                    """
+                    INSERT INTO vendors (
+                        tenant_id, vendor_id, legal_name, verified_bank_account,
+                        verified_ifsc, verified_bank_label, gstin, active
+                    ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
+                    ON CONFLICT (tenant_id, vendor_id) DO NOTHING
+                    """,
+                    (
+                        clean, v["vendor_id"], v["legal_name"], v["verified_bank_account"],
+                        v["verified_ifsc"], v["verified_bank_label"], v.get("gstin", ""),
+                        bool(v.get("active", True)),
+                    ),
+                )
+            for po in purchase_orders:
+                cur.execute(
+                    """
+                    INSERT INTO purchase_orders (tenant_id, po_id, vendor_id, currency, status)
+                    VALUES (%s, %s, %s, %s, %s)
+                    ON CONFLICT (tenant_id, po_id) DO NOTHING
+                    """,
+                    (clean, po["po_id"], po["vendor_id"], po.get("currency", "INR"), po.get("status", "OPEN")),
+                )
+            for pl in po_lines:
+                cur.execute(
+                    """
+                    INSERT INTO po_lines (
+                        tenant_id, po_id, line_no, sku_id, ordered_base_units,
+                        unit_price_minor, tax_bps, tolerance_bps
+                    ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
+                    ON CONFLICT (tenant_id, po_id, line_no) DO NOTHING
+                    """,
+                    (
+                        clean, pl["po_id"], int(pl["line_no"]), pl["sku_id"], pl["ordered_base_units"],
+                        int(pl["unit_price_minor"]), int(pl.get("tax_bps", 1800)), int(pl.get("tolerance_bps", 50)),
+                    ),
+                )
+            for grn in goods_receipts:
+                cur.execute(
+                    """
+                    INSERT INTO goods_receipts (tenant_id, grn_id, po_id, dock_officer)
+                    VALUES (%s, %s, %s, %s)
+                    ON CONFLICT (tenant_id, grn_id) DO NOTHING
+                    """,
+                    (clean, grn["grn_id"], grn["po_id"], grn["dock_officer"]),
+                )
+            for gl in grn_lines:
+                cur.execute(
+                    """
+                    INSERT INTO grn_lines (tenant_id, grn_id, po_id, line_no, sku_id, received_base_units)
+                    VALUES (%s, %s, %s, %s, %s, %s)
+                    ON CONFLICT (tenant_id, grn_id, line_no) DO NOTHING
+                    """,
+                    (clean, gl["grn_id"], gl["po_id"], int(gl["line_no"]), gl["sku_id"], gl["received_base_units"]),
+                )
+            conn.commit()
 
 
 def ensure_tenant_seeded(tenant_id: str) -> None:
-    """Ensure isolated sandbox tenant has vendors, POs, and Goods Received rows."""
+    """Ensure isolated demo sandbox tenant has vendors, POs, and Goods Received rows."""
+    clean = (tenant_id or "").strip()
+    if clean.lower().startswith("org-"):
+        raise ValueError("Demo fixture seeding is forbidden for production org-* tenants")
     ensure_catalog_seeded()
     with db_conn() as conn:
         with conn.cursor() as cur:
+            cur.execute("SELECT is_demo FROM sandbox_tenants WHERE tenant_id = %s", (clean,))
+            existing = cur.fetchone()
+            if existing is not None and existing["is_demo"] is False:
+                raise ValueError("Demo fixture seeding is forbidden for production tenants")
             cur.execute(
                 "INSERT INTO sandbox_tenants (tenant_id) VALUES (%s) ON CONFLICT (tenant_id) DO NOTHING",
-                (tenant_id,),
+                (clean,),
             )
             cur.execute(
                 """

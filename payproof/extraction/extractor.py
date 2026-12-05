@@ -11,7 +11,7 @@ from dataclasses import dataclass, field
 import httpx
 
 from payproof.extraction.retrieval import fetch_all_catalog_skus, retrieve_top_k_skus
-from payproof.extraction.scrubber import ScrubResult
+from payproof.extraction.scrubber import ScrubResult, has_embedded_adjustment, has_unresolved_adjustment
 from payproof.fixtures_data import FRAUDULENT_INVOICE_TEXT, FRAUDULENT_PREVIEW_EXTRACTION
 from payproof.ledger.db import db_conn
 
@@ -77,13 +77,13 @@ _EDI_SCHEMA_ID_RE = re.compile(r'"schema"\s*:\s*"payproof\.edi\.invoice\.v1"')
 def _edi_payload(raw_text: str) -> dict | None:
     if not raw_text.lstrip().startswith("{"):
         return None
+    looks_like_edi = bool(_EDI_SCHEMA_ID_RE.search(raw_text) or "payproof.edi.invoice.v1" in raw_text)
     try:
         payload = json.loads(raw_text, object_pairs_hook=_no_duplicate_keys)
     except (ValueError, RecursionError) as exc:
-        if "Duplicate JSON key" in str(exc) and (
-            _EDI_SCHEMA_ID_RE.search(raw_text) or "payproof.edi.invoice.v1" in raw_text
-        ):
-            return {"_malformed_edi": "DUPLICATE_JSON_KEY"}
+        if looks_like_edi:
+            code = "DUPLICATE_JSON_KEY" if "Duplicate JSON key" in str(exc) else "INVALID_JSON_SYNTAX"
+            return {"_malformed_edi": code}
         return None
     if isinstance(payload, dict) and payload.get("schema") == "payproof.edi.invoice.v1":
         return payload
@@ -242,6 +242,9 @@ def _parse_edi_fields(payload: dict) -> dict | None:
                 edi_payable_conflict = edi_payable_conflict or sub_conf
 
     for line in payload["lines"]:
+        desc = line.get("description")
+        if isinstance(desc, str) and has_embedded_adjustment(desc):
+            edi_unresolved_adjustment = True
         for key, val in line.items():
             ks = str(key)
             if ks not in _ALLOWED_EDI_LINE_KEYS or not isinstance(val, _EDI_SCALAR_TYPES):
@@ -250,6 +253,10 @@ def _parse_edi_fields(payload: dict) -> dict | None:
                     sub_adj, sub_conf = _scan_edi_nested(val, total_minor)
                     edi_unresolved_adjustment = edi_unresolved_adjustment or sub_adj
                     edi_payable_conflict = edi_payable_conflict or sub_conf
+
+    for fld in ("vendor_name", "invoice_no", "po_number"):
+        if has_embedded_adjustment(str(payload[fld])):
+            edi_unresolved_adjustment = True
 
     spans = []
     for field_name, val in (
@@ -325,6 +332,21 @@ async def extract_invoice(
     """
     use_fast_path = mode in ("operated", "routing_only")
     use_top5 = mode in ("operated", "retrieval_only")
+
+    early_edi = _edi_payload(scrub.raw_text)
+    if early_edi is not None and (early_edi.get("_malformed_edi") or _parse_edi_fields(early_edi) is None):
+        return ExtractionOutput(
+            parsed_format="malformed_edi_json",
+            data=None,
+            candidate_sku_count=0,
+            retrieval_engine="deterministic_edi_parser",
+            prompt_tokens=0,
+            completion_tokens=0,
+            billed_usd=0.0,
+            estimated_tariff_usd=0.0,
+            provider_request_id=None,
+            cache_hit=False,
+        )
 
     if use_fast_path:
         if allow_cache and preset == "fraudulent_preview" and scrub.raw_text == FRAUDULENT_INVOICE_TEXT:

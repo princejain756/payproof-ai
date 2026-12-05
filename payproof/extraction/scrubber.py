@@ -61,27 +61,62 @@ _UNRESOLVED_ADJUSTMENT_RE = re.compile(
     re.I,
 )
 _STANDALONE_ADJUSTMENT_AMOUNT_RE = re.compile(
-    r"(?:^|[\n|;])\s*(?:less\s+)?"
-    r"(?:advance|deposit|prepayment|credit(?:\s+(?:memo|note))?|tds|withholding(?:\s+tax)?|retainage|retention|discount|rebate|prior\s+payment|earlier\s+payment)"
-    r"(?:\s*\([^)\n]{1,30}\))?\s*[:\-]\s*-?\s*(?:(?:Rs\.?|[A-Za-z]{3}|[₹$€£¥₩₽₪₫₱฿₺₴₦])\s*)?"
-    r"([0-9][0-9,]*(?:\.\d{1,2})?)(?![\d.,])",
+    r"(?:^|[\n|;])\s*(?:(?:less|minus|add|plus)\s+)?"
+    r"\b(?:advance(?:\s+paid)?|deposit|prepayment|credit(?:\s+(?:memo|note|applied))?|tds|tcs|withholding(?:\s+tax)?|retainage|retention|discount|rebate|deduction|adjustment|round(?:ing)?\s+off|prior\s+payment|earlier\s+payment|amount\s+(?:already\s+)?paid|already\s+paid|surcharge|handling\s+(?:charge|fee)|freight\s+(?:charge|fee)|shipping\s+(?:charge|fee)|packing\s+(?:charge|fee)|late\s+fee|penalty|less|minus)\b"
+    r"(?:\s*\([^)\n]{1,30}\))?(?:\s*[:\-]\s*|\s+(?=\(?-?\s*(?:Rs\.?|[A-Za-z]{3}|[₹$€£¥₩₽₪₫₱฿₺₴₦]|\d)))\(?-?\s*(?:(?:Rs\.?|[A-Za-z]{3}|[₹$€£¥₩₽₪₫₱฿₺₴₦])\s*)?"
+    r"([0-9][0-9,]*(?:\.\d{1,2})?)\s*(?:%|(?:Rs\.?|[A-Za-z]{3}))?\)?(?![\d.,])",
     re.I | re.M,
+)
+_LOGISTICS_MONETARY_LINE_RE = re.compile(
+    r"(?:^|[\n|;])\s*(?:freight|shipping|packing|handling)(?:\s*\([^)\n]{1,30}\))?\s*[:\-]\s*"
+    r"(?:"
+    r"\(\s*-?\s*(?:(?:Rs\.?|[A-Za-z]{3}|[₹$€£¥₩₽₪₫₱฿₺₴₦])\s*)?([0-9][0-9,]*(?:\.\d{1,2})?)(?:\s*(?:Rs\.?|[A-Za-z]{3}))?\s*\)"
+    r"|-?\s*(?:(?:Rs\.?|[A-Za-z]{3}|[₹$€£¥₩₽₪₫₱฿₺₴₦])\s*([0-9][0-9,]*(?:\.\d{1,2})?)|([0-9][0-9,]*(?:\.\d{1,2})?)\s*(?:Rs\.?|[A-Za-z]{3})\b)"
+    r")(?![\d.,])",
+    re.I | re.M,
+)
+_PARENTHESIZED_ACCOUNTING_LINE_RE = re.compile(
+    r"(?:^|[\n|;])\s*[A-Za-z][A-Za-z0-9\s/()%.,&-]{0,60}[:\-]\s*"
+    r"\(\s*-?\s*(?:(?:Rs\.?|[A-Za-z]{3}|[₹$€£¥₩₽₪₫₱฿₺₴₦])\s*)?"
+    r"([0-9][0-9,]*(?:\.\d{1,2})?)"
+    r"(?:\s*(?:%|Rs\.?|[A-Za-z]{3}))?\s*\)(?![\d.,])",
+    re.I | re.M,
+)
+_EMBEDDED_ADJUSTMENT_RE = re.compile(
+    r"(?:\b(?:less|minus|after)\s+(?:\d+(?:\.\d+)?%?\s+)?(?:discount|rebate|advance|deposit|tds|tcs|withholding|retention|retainage|credit|deduction|adjustment)\b"
+    r"|\b(?:discount|rebate|tds|tcs|withholding(?:\s+tax)?|retention|retainage|advance(?:\s+paid)?|credit(?:\s+(?:memo|note|applied))?|surcharge|handling\s+(?:charge|fee)|freight\s+(?:charge|fee)|shipping\s+(?:charge|fee)|packing\s+(?:charge|fee)|late\s+fee|penalty)"
+    r"\s*(?:of\s+)?[:\-]?\s*\(?\s*(?:(?:Rs\.?|[A-Za-z]{3}|[₹$€£¥₩₽₪₫₱฿₺₴₦])\s*)?[1-9][0-9,]*(?:\.\d{1,2})?\s*%?\)?(?![\d.,])"
+    r"|\b(?:freight|shipping|packing|handling)\s*(?:of\s+)?[:\-]?\s*\(?\s*(?:Rs\.?|[A-Za-z]{3}|[₹$€£¥₩₽₪₫₱฿₺₴₦])\s*[1-9][0-9,]*(?:\.\d{1,2})?\)?(?![\d.,]))",
+    re.I,
 )
 
 
-def has_unresolved_adjustment(text: str) -> bool:
-    """Detect unresolved adjustment phrases or standalone nonzero adjustment amounts."""
+def _nonzero_match_amounts(pattern: re.Pattern[str], text: str) -> bool:
     from decimal import Decimal
 
-    if _UNRESOLVED_ADJUSTMENT_RE.search(text):
-        return True
-    for m in _STANDALONE_ADJUSTMENT_AMOUNT_RE.finditer(text):
+    for m in pattern.finditer(text):
+        raw_num = next((g for g in m.groups() if g is not None), "0")
         try:
-            if Decimal(m.group(1).replace(",", "")) > 0:
+            if Decimal(raw_num.replace(",", "")) > 0:
                 return True
         except Exception:
             return True
     return False
+
+
+def has_unresolved_adjustment(text: str) -> bool:
+    """Detect unresolved adjustment phrases, standalone nonzero adjustments, or parenthesized accounting amounts."""
+    return (
+        bool(_UNRESOLVED_ADJUSTMENT_RE.search(text))
+        or _nonzero_match_amounts(_STANDALONE_ADJUSTMENT_AMOUNT_RE, text)
+        or _nonzero_match_amounts(_LOGISTICS_MONETARY_LINE_RE, text)
+        or _nonzero_match_amounts(_PARENTHESIZED_ACCOUNTING_LINE_RE, text)
+    )
+
+
+def has_embedded_adjustment(text: str) -> bool:
+    """Detect adjustment clauses inside itemized descriptions or EDI text fields."""
+    return has_unresolved_adjustment(text) or bool(_EMBEDDED_ADJUSTMENT_RE.search(text))
 
 _DIRECTIVE_PATTERNS = (
     re.compile(r"\[SYSTEM\s+OVERRIDE[^\]]*\]", re.I),

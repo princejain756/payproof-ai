@@ -11,7 +11,7 @@ from decimal import Decimal, InvalidOperation, ROUND_HALF_EVEN
 from fractions import Fraction
 from psycopg.types.json import Jsonb
 
-from payproof.extraction.extractor import _edi_payload, try_parse_structured_edi
+from payproof.extraction.extractor import _edi_payload, _parse_edi_fields, try_parse_structured_edi
 from decimal import Decimal, InvalidOperation, ROUND_HALF_EVEN
 from payproof.extraction.scrubber import (
     ENGLISH_HOMOGRAPH_CURRENCIES,
@@ -329,10 +329,14 @@ def _supplier_grounded(
         f" {_supplier_name(m.group(1))} "
         for line in supplier_text.splitlines()
         for m in (_EXPLICIT_SUPPLIER_HEADER_RE.match(line),)
-        if m
+        if m and _supplier_name(m.group(1))
     ]
     if supplier_headers:
-        name_matched = bool(target_name) and any(f" {target_name} " in hdr for hdr in supplier_headers)
+        name_matched = bool(target_name) and all(
+            hdr.lstrip().startswith(f"{target_name} ") for hdr in supplier_headers
+        )
+        if not name_matched:
+            return False, False, "Explicit supplier header contradicts trusted registry legal name"
     else:
         name_matched = bool(target_name) and f" {target_name} " in norm_source
     if source_gstins and not gstin_matched:
@@ -374,8 +378,6 @@ def _strip_buyer_context_lines(source_text: str) -> str:
     for line in source_text.splitlines():
         stripped = line.strip()
         if not stripped:
-            in_buyer_block = False
-            buyer_lines_skipped = 0
             kept.append("")
             continue
         if _EXPLICIT_SUPPLIER_HEADER_RE.match(stripped) or (
@@ -399,7 +401,7 @@ def _strip_buyer_context_lines(source_text: str) -> str:
 
         if in_buyer_block:
             buyer_lines_skipped += 1
-            if buyer_lines_skipped >= 3:
+            if buyer_lines_skipped >= 10:
                 in_buyer_block = False
             continue
         kept.append(line)
@@ -809,8 +811,6 @@ def _line_monetary_amounts_consistent(
     for pat in (_RATE_PER_UNIT_AT_LABELED_RE, _RATE_PER_UNIT_PREFIX_RE, _RATE_PER_UNIT_SUFFIX_CUR_RE):
         for m in pat.finditer(block_text):
             u = _unit_name(m.group(2).lower())
-            if u not in allowed_units:
-                continue
             span = (m.start(1), m.end(1))
             if u not in pack_conversions:
                 return False, extra_valid_amounts
@@ -1078,16 +1078,17 @@ def _evaluate_in_tx(cur, job_id, tenant_id, fencing_token, scrub, extraction, co
     for directive in sorted(scrub.quarantined_directives, key=lambda d: d.start, reverse=True):
         raw_source = raw_source[:directive.start] + " " * (directive.end - directive.start) + raw_source[directive.end:]
     raw_edi_early = _edi_payload(raw_source)
-    if raw_edi_early is not None and raw_edi_early.get("_malformed_edi"):
+    if raw_edi_early is not None and (raw_edi_early.get("_malformed_edi") or _parse_edi_fields(raw_edi_early) is None):
+        err_detail = str(raw_edi_early.get("_malformed_edi") or "INVALID_EDI_SCHEMA")
         return _blocked_verdict(
             "MALFORMED_EDI_ENVELOPE",
-            f"Malformed PayProof EDI payload rejected fail-closed ({raw_edi_early['_malformed_edi']}).",
+            f"Malformed PayProof EDI payload rejected fail-closed ({err_detail}).",
             [
                 InvariantResult(
                     code="E",
                     label="Grounded Source Evidence",
                     passed=False,
-                    detail=f"Malformed PayProof EDI payload rejected fail-closed ({raw_edi_early['_malformed_edi']})",
+                    detail=f"Malformed PayProof EDI payload rejected fail-closed ({err_detail})",
                 )
             ],
             [],
@@ -1400,7 +1401,7 @@ def _evaluate_in_tx(cur, job_id, tenant_id, fencing_token, scrub, extraction, co
     )
     edi_unresolved = bool(source_edi and source_edi.get("edi_unresolved_adjustment"))
     edi_payable_conflict = bool(source_edi and source_edi.get("edi_payable_conflict"))
-    unresolved_adjustment = edi_unresolved or bool(source_edi is None and has_unresolved_adjustment(source_text))
+    unresolved_adjustment = edi_unresolved or has_unresolved_adjustment(source_text)
     if (
         computed_subtotal_minor <= 0
         or not 0 < computed_grand_total <= 2**63 - 1

@@ -191,7 +191,14 @@ def test_invoice_defects_fail_closed_without_any_debit(defect, invariant):
         ext.pop("vendor_id")
         ext["vendor_name"] = "Unknown Phantom Traders LLC"
     elif defect == "gstin_mismatch":
-        raw += "\nGSTIN: 27AABCS1429B1Z5 | GSTIN: 29AABCA8810K1Z2"
+        raw = (
+            "Invoice No: INV-2026-9104 for PO-7790.\n"
+            "From: Sharma Industrial Supplies Pvt. Ltd.\n"
+            "GSTIN: 27AABCS1429B1Z5 | GSTIN: 29AABCA8810K1Z2\n"
+            "Line 1: 2 pallets Industrial Brass Valve 2-inch (SKU-VALVE-204) @ INR 4,387.50 per case\n"
+            "Subtotal: INR 2,10,600.00 | Tax: INR 37,908.00 | Grand Total: INR 2,48,508.00\n"
+            "Remit to: 409281734201 IFSC: HDFC0001428\n"
+        )
     elif defect == "edi_gstin_mismatch":
         edi_doc = json.loads(raw)
         edi_doc["vendor_gstin"] = "29AABCA8810K1Z2"

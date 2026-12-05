@@ -95,6 +95,14 @@ def init_db() -> bool:
                         ALTER TABLE payment_authorizations ADD CONSTRAINT chk_positive_auth_amount
                             CHECK (authorized_amount_minor > 0) NOT VALID;
                     END IF;
+                    IF NOT EXISTS (
+                        SELECT 1 FROM pg_constraint
+                        WHERE conname = 'chk_processing_requires_lease'
+                          AND conrelid = 'verification_jobs'::regclass
+                    ) THEN
+                        ALTER TABLE verification_jobs ADD CONSTRAINT chk_processing_requires_lease
+                            CHECK (status <> 'PROCESSING' OR lease_until IS NOT NULL) NOT VALID;
+                    END IF;
                 END $$;
                 ALTER TABLE catalog_skus ADD COLUMN IF NOT EXISTS search_text TEXT NOT NULL DEFAULT '';
                 UPDATE catalog_skus
@@ -163,6 +171,9 @@ def init_db() -> bool:
                         v_end_time_ns BIGINT;
                         v_duration_ms DOUBLE PRECISION;
                         v_inflight_count BIGINT;
+                        v_is_demo BOOLEAN;
+                        v_global_demo_inflight BIGINT;
+                        v_demo_tenant_count BIGINT;
                     BEGIN
                         IF p_tenant_id IS NULL OR length(p_tenant_id) NOT BETWEEN 1 AND 64 OR p_tenant_id !~ '^[A-Za-z0-9_-]+$' THEN
                             RAISE EXCEPTION 'Invalid tenant_id' USING ERRCODE = '22023';
@@ -183,16 +194,6 @@ def init_db() -> bool:
                             RAISE EXCEPTION 'Invalid invoice text payload' USING ERRCODE = '22023';
                         END IF;
 
-                        PERFORM pg_catalog.pg_advisory_xact_lock(794103, pg_catalog.hashtext(p_tenant_id));
-                        SELECT COUNT(*)
-                        INTO v_inflight_count
-                        FROM {sch}.verification_jobs
-                        WHERE tenant_id = p_tenant_id
-                          AND status IN ('QUEUED', 'PROCESSING');
-                        IF v_inflight_count >= 25 THEN
-                            RAISE EXCEPTION 'Tenant in-flight queue limit exceeded' USING ERRCODE = '53300';
-                        END IF;
-
                         v_computed_sha256 := pg_catalog.encode(
                             pg_catalog.sha256(pg_catalog.convert_to(p_raw_text, 'UTF8')),
                             'hex'
@@ -201,73 +202,119 @@ def init_db() -> bool:
                             RAISE EXCEPTION 'Payload SHA-256 mismatch' USING ERRCODE = '22023';
                         END IF;
 
-                        INSERT INTO {sch}.catalog_skus (
-                            sku_id, vendor_id, name, aliases, search_text, base_unit,
-                            pack_conversions, contract_unit_price_minor, tax_bps, tolerance_bps
-                        ) VALUES
-                            ('SKU-VALVE-204', 'VND-SHARMA', 'Industrial Brass Valve 2-inch', ARRAY['2-inch brass gate valve', 'Brass Valve 2in', 'IBV-204', 'Heavy Duty Brass Valve'], 'SKU-VALVE-204 Industrial Brass Valve 2-inch 2-inch brass gate valve Brass Valve 2in IBV-204 Heavy Duty Brass Valve', 'case', '{{"pallet": "24", "case": "1", "half_pallet": "12"}}'::jsonb, 438750, 1800, 50),
-                            ('SKU-FLANGE-118', 'VND-SHARMA', 'Forged Steel Pipe Flange DN50', ARRAY['Steel Flange 50mm', 'FSF-118', 'PN16 Pipe Flange'], 'SKU-FLANGE-118 Forged Steel Pipe Flange DN50 Steel Flange 50mm FSF-118 PN16 Pipe Flange', 'case', '{{"pallet": "20", "case": "1"}}'::jsonb, 312000, 1800, 50),
-                            ('SKU-GASKET-309', 'VND-SHARMA', 'PTFE Spiral Wound Gasket 2-inch', ARRAY['PTFE Gasket 2in', 'Spiral Gasket 309'], 'SKU-GASKET-309 PTFE Spiral Wound Gasket 2-inch PTFE Gasket 2in Spiral Gasket 309', 'box', '{{"case": "12", "box": "1"}}'::jsonb, 84500, 1800, 50),
-                            ('SKU-BEARING-412', 'VND-APEX', 'Deep Groove Ball Bearing 6208-2RS', ARRAY['Ball Bearing 6208', '6208-2RS Sealed'], 'SKU-BEARING-412 Deep Groove Ball Bearing 6208-2RS Ball Bearing 6208 6208-2RS Sealed', 'box', '{{"case": "10", "box": "1"}}'::jsonb, 142000, 1800, 50),
-                            ('SKU-HOSE-505', 'VND-APEX', 'Hydraulic Braided Hose 3/4-inch', ARRAY['Hydraulic Hose 0.75in', 'SAE 100R2 Hose'], 'SKU-HOSE-505 Hydraulic Braided Hose 3/4-inch Hydraulic Hose 0.75in SAE 100R2 Hose', 'coil', '{{"pallet": "8", "coil": "1"}}'::jsonb, 625000, 1800, 50)
-                        ON CONFLICT (sku_id) DO NOTHING;
+                        SELECT is_demo
+                        INTO v_is_demo
+                        FROM {sch}.sandbox_tenants
+                        WHERE tenant_id = p_tenant_id;
 
                         IF lower(p_tenant_id) LIKE 'org-%' THEN
-                            IF NOT EXISTS (
-                                SELECT 1 FROM {sch}.sandbox_tenants
-                                WHERE tenant_id = p_tenant_id AND is_demo = FALSE
-                            ) THEN
+                            IF v_is_demo IS NOT FALSE THEN
                                 RAISE EXCEPTION 'Production organization tenant must be pre-provisioned' USING ERRCODE = '42501';
                             END IF;
+                            PERFORM pg_catalog.pg_advisory_xact_lock(794103, pg_catalog.hashtext(p_tenant_id));
+                            SELECT COUNT(*)
+                            INTO v_inflight_count
+                            FROM {sch}.verification_jobs
+                            WHERE tenant_id = p_tenant_id
+                              AND status IN ('QUEUED', 'PROCESSING');
+                            IF v_inflight_count >= 25 THEN
+                                RAISE EXCEPTION 'Tenant in-flight queue limit exceeded' USING ERRCODE = '53300';
+                            END IF;
                         ELSE
-                            INSERT INTO {sch}.sandbox_tenants (tenant_id, is_demo, expires_at)
-                            VALUES (p_tenant_id, TRUE, NOW() + INTERVAL '24 hours')
-                            ON CONFLICT (tenant_id) DO NOTHING;
+                            PERFORM pg_catalog.pg_advisory_xact_lock(794104, 0);
+                            PERFORM pg_catalog.pg_advisory_xact_lock(794103, pg_catalog.hashtext(p_tenant_id));
+                            SELECT COUNT(*)
+                            INTO v_global_demo_inflight
+                            FROM {sch}.verification_jobs vj
+                            JOIN {sch}.sandbox_tenants st ON st.tenant_id = vj.tenant_id
+                            WHERE st.is_demo = TRUE
+                              AND vj.status IN ('QUEUED', 'PROCESSING');
+                            IF v_global_demo_inflight >= 200 THEN
+                                RAISE EXCEPTION 'Global demo queue limit exceeded' USING ERRCODE = '53300';
+                            END IF;
+                            IF v_is_demo IS NULL THEN
+                                SELECT COUNT(*)
+                                INTO v_demo_tenant_count
+                                FROM {sch}.sandbox_tenants
+                                WHERE is_demo = TRUE
+                                  AND (expires_at IS NULL OR expires_at > pg_catalog.clock_timestamp());
+                                IF v_demo_tenant_count >= 2000 THEN
+                                    RAISE EXCEPTION 'Global demo tenant limit exceeded' USING ERRCODE = '53300';
+                                END IF;
+                                INSERT INTO {sch}.sandbox_tenants (tenant_id, is_demo, expires_at)
+                                VALUES (p_tenant_id, TRUE, pg_catalog.clock_timestamp() + INTERVAL '24 hours')
+                                ON CONFLICT (tenant_id) DO NOTHING;
+                                SELECT is_demo
+                                INTO v_is_demo
+                                FROM {sch}.sandbox_tenants
+                                WHERE tenant_id = p_tenant_id;
+                            END IF;
+                            SELECT COUNT(*)
+                            INTO v_inflight_count
+                            FROM {sch}.verification_jobs
+                            WHERE tenant_id = p_tenant_id
+                              AND status IN ('QUEUED', 'PROCESSING');
+                            IF v_inflight_count >= 25 THEN
+                                RAISE EXCEPTION 'Tenant in-flight queue limit exceeded' USING ERRCODE = '53300';
+                            END IF;
                         END IF;
 
-                        INSERT INTO {sch}.vendors (
-                            tenant_id, vendor_id, legal_name, verified_bank_account, verified_ifsc, verified_bank_label, gstin, active
-                        ) VALUES
-                            (p_tenant_id, 'VND-SHARMA', 'Sharma Industrial Supplies Pvt. Ltd.', '409281734201', 'HDFC0001428', 'HDFC Bank ·•4201', '27AABCS1429B1Z5', TRUE),
-                            (p_tenant_id, 'VND-APEX', 'Apex Precision Bearings LLP', '771900248810', 'SBIN0004412', 'SBI ·•8810', '29AABCA8810K1Z2', TRUE)
-                        ON CONFLICT (tenant_id, vendor_id) DO NOTHING;
+                        IF v_is_demo IS TRUE THEN
+                            INSERT INTO {sch}.catalog_skus (
+                                sku_id, vendor_id, name, aliases, search_text, base_unit,
+                                pack_conversions, contract_unit_price_minor, tax_bps, tolerance_bps
+                            ) VALUES
+                                ('SKU-VALVE-204', 'VND-SHARMA', 'Industrial Brass Valve 2-inch', ARRAY['2-inch brass gate valve', 'Brass Valve 2in', 'IBV-204', 'Heavy Duty Brass Valve'], 'SKU-VALVE-204 Industrial Brass Valve 2-inch 2-inch brass gate valve Brass Valve 2in IBV-204 Heavy Duty Brass Valve', 'case', '{{"pallet": "24", "case": "1", "half_pallet": "12"}}'::jsonb, 438750, 1800, 50),
+                                ('SKU-FLANGE-118', 'VND-SHARMA', 'Forged Steel Pipe Flange DN50', ARRAY['Steel Flange 50mm', 'FSF-118', 'PN16 Pipe Flange'], 'SKU-FLANGE-118 Forged Steel Pipe Flange DN50 Steel Flange 50mm FSF-118 PN16 Pipe Flange', 'case', '{{"pallet": "20", "case": "1"}}'::jsonb, 312000, 1800, 50),
+                                ('SKU-GASKET-309', 'VND-SHARMA', 'PTFE Spiral Wound Gasket 2-inch', ARRAY['PTFE Gasket 2in', 'Spiral Gasket 309'], 'SKU-GASKET-309 PTFE Spiral Wound Gasket 2-inch PTFE Gasket 2in Spiral Gasket 309', 'box', '{{"case": "12", "box": "1"}}'::jsonb, 84500, 1800, 50),
+                                ('SKU-BEARING-412', 'VND-APEX', 'Deep Groove Ball Bearing 6208-2RS', ARRAY['Ball Bearing 6208', '6208-2RS Sealed'], 'SKU-BEARING-412 Deep Groove Ball Bearing 6208-2RS Ball Bearing 6208 6208-2RS Sealed', 'box', '{{"case": "10", "box": "1"}}'::jsonb, 142000, 1800, 50),
+                                ('SKU-HOSE-505', 'VND-APEX', 'Hydraulic Braided Hose 3/4-inch', ARRAY['Hydraulic Hose 0.75in', 'SAE 100R2 Hose'], 'SKU-HOSE-505 Hydraulic Braided Hose 3/4-inch Hydraulic Hose 0.75in SAE 100R2 Hose', 'coil', '{{"pallet": "8", "coil": "1"}}'::jsonb, 625000, 1800, 50)
+                            ON CONFLICT (sku_id) DO NOTHING;
 
-                        INSERT INTO {sch}.purchase_orders (tenant_id, po_id, vendor_id, currency, status)
-                        VALUES
-                            (p_tenant_id, 'PO-7782', 'VND-SHARMA', 'INR', 'OPEN'),
-                            (p_tenant_id, 'PO-7781', 'VND-SHARMA', 'INR', 'OPEN'),
-                            (p_tenant_id, 'PO-7790', 'VND-SHARMA', 'INR', 'OPEN'),
-                            (p_tenant_id, 'PO-7791', 'VND-SHARMA', 'INR', 'OPEN'),
-                            (p_tenant_id, 'PO-7792', 'VND-APEX', 'INR', 'OPEN')
-                        ON CONFLICT (tenant_id, po_id) DO NOTHING;
+                            INSERT INTO {sch}.vendors (
+                                tenant_id, vendor_id, legal_name, verified_bank_account, verified_ifsc, verified_bank_label, gstin, active
+                            ) VALUES
+                                (p_tenant_id, 'VND-SHARMA', 'Sharma Industrial Supplies Pvt. Ltd.', '409281734201', 'HDFC0001428', 'HDFC Bank ·•4201', '27AABCS1429B1Z5', TRUE),
+                                (p_tenant_id, 'VND-APEX', 'Apex Precision Bearings LLP', '771900248810', 'SBIN0004412', 'SBI ·•8810', '29AABCA8810K1Z2', TRUE)
+                            ON CONFLICT (tenant_id, vendor_id) DO NOTHING;
 
-                        INSERT INTO {sch}.po_lines (
-                            tenant_id, po_id, line_no, sku_id, ordered_base_units, unit_price_minor, tax_bps, tolerance_bps
-                        ) VALUES
-                            (p_tenant_id, 'PO-7782', 1, 'SKU-VALVE-204', 48, 438750, 1800, 50),
-                            (p_tenant_id, 'PO-7781', 1, 'SKU-VALVE-204', 48, 438750, 1800, 50),
-                            (p_tenant_id, 'PO-7790', 1, 'SKU-VALVE-204', 48, 438750, 1800, 50),
-                            (p_tenant_id, 'PO-7791', 1, 'SKU-FLANGE-118', 40, 312000, 1800, 50),
-                            (p_tenant_id, 'PO-7792', 1, 'SKU-BEARING-412', 30, 142000, 1800, 50)
-                        ON CONFLICT (tenant_id, po_id, line_no) DO NOTHING;
+                            INSERT INTO {sch}.purchase_orders (tenant_id, po_id, vendor_id, currency, status)
+                            VALUES
+                                (p_tenant_id, 'PO-7782', 'VND-SHARMA', 'INR', 'OPEN'),
+                                (p_tenant_id, 'PO-7781', 'VND-SHARMA', 'INR', 'OPEN'),
+                                (p_tenant_id, 'PO-7790', 'VND-SHARMA', 'INR', 'OPEN'),
+                                (p_tenant_id, 'PO-7791', 'VND-SHARMA', 'INR', 'OPEN'),
+                                (p_tenant_id, 'PO-7792', 'VND-APEX', 'INR', 'OPEN')
+                            ON CONFLICT (tenant_id, po_id) DO NOTHING;
 
-                        INSERT INTO {sch}.goods_receipts (tenant_id, grn_id, po_id, dock_officer)
-                        VALUES
-                            (p_tenant_id, 'GRN-4095', 'PO-7782', 'R. Deshmukh (Receiving Bay 2)'),
-                            (p_tenant_id, 'GRN-4092', 'PO-7781', 'R. Deshmukh (Receiving Bay 2)'),
-                            (p_tenant_id, 'GRN-4099', 'PO-7790', 'K. Nair (Receiving Bay 1)'),
-                            (p_tenant_id, 'GRN-4100', 'PO-7791', 'A. Verma'),
-                            (p_tenant_id, 'GRN-4101', 'PO-7792', 'M. Iyer')
-                        ON CONFLICT (tenant_id, grn_id) DO NOTHING;
+                            INSERT INTO {sch}.po_lines (
+                                tenant_id, po_id, line_no, sku_id, ordered_base_units, unit_price_minor, tax_bps, tolerance_bps
+                            ) VALUES
+                                (p_tenant_id, 'PO-7782', 1, 'SKU-VALVE-204', 48, 438750, 1800, 50),
+                                (p_tenant_id, 'PO-7781', 1, 'SKU-VALVE-204', 48, 438750, 1800, 50),
+                                (p_tenant_id, 'PO-7790', 1, 'SKU-VALVE-204', 48, 438750, 1800, 50),
+                                (p_tenant_id, 'PO-7791', 1, 'SKU-FLANGE-118', 40, 312000, 1800, 50),
+                                (p_tenant_id, 'PO-7792', 1, 'SKU-BEARING-412', 30, 142000, 1800, 50)
+                            ON CONFLICT (tenant_id, po_id, line_no) DO NOTHING;
 
-                        INSERT INTO {sch}.grn_lines (tenant_id, grn_id, po_id, line_no, sku_id, received_base_units)
-                        VALUES
-                            (p_tenant_id, 'GRN-4095', 'PO-7782', 1, 'SKU-VALVE-204', 48),
-                            (p_tenant_id, 'GRN-4092', 'PO-7781', 1, 'SKU-VALVE-204', 44),
-                            (p_tenant_id, 'GRN-4099', 'PO-7790', 1, 'SKU-VALVE-204', 48),
-                            (p_tenant_id, 'GRN-4100', 'PO-7791', 1, 'SKU-FLANGE-118', 40),
-                            (p_tenant_id, 'GRN-4101', 'PO-7792', 1, 'SKU-BEARING-412', 30)
-                        ON CONFLICT (tenant_id, grn_id, line_no) DO NOTHING;
+                            INSERT INTO {sch}.goods_receipts (tenant_id, grn_id, po_id, dock_officer)
+                            VALUES
+                                (p_tenant_id, 'GRN-4095', 'PO-7782', 'R. Deshmukh (Receiving Bay 2)'),
+                                (p_tenant_id, 'GRN-4092', 'PO-7781', 'R. Deshmukh (Receiving Bay 2)'),
+                                (p_tenant_id, 'GRN-4099', 'PO-7790', 'K. Nair (Receiving Bay 1)'),
+                                (p_tenant_id, 'GRN-4100', 'PO-7791', 'A. Verma'),
+                                (p_tenant_id, 'GRN-4101', 'PO-7792', 'M. Iyer')
+                            ON CONFLICT (tenant_id, grn_id) DO NOTHING;
+
+                            INSERT INTO {sch}.grn_lines (tenant_id, grn_id, po_id, line_no, sku_id, received_base_units)
+                            VALUES
+                                (p_tenant_id, 'GRN-4095', 'PO-7782', 1, 'SKU-VALVE-204', 48),
+                                (p_tenant_id, 'GRN-4092', 'PO-7781', 1, 'SKU-VALVE-204', 44),
+                                (p_tenant_id, 'GRN-4099', 'PO-7790', 1, 'SKU-VALVE-204', 48),
+                                (p_tenant_id, 'GRN-4100', 'PO-7791', 1, 'SKU-FLANGE-118', 40),
+                                (p_tenant_id, 'GRN-4101', 'PO-7792', 1, 'SKU-BEARING-412', 30)
+                            ON CONFLICT (tenant_id, grn_id, line_no) DO NOTHING;
+                        END IF;
 
                         INSERT INTO {sch}.verification_jobs (
                             job_id, tenant_id, payload_sha256, mode, status,
@@ -379,7 +426,7 @@ def init_db() -> bool:
                         'expired_processing_jobs', (
                             SELECT COUNT(*) FROM {sch}.verification_jobs
                             WHERE status = 'PROCESSING' AND preset <> 'crash_recovery_test'
-                              AND lease_until < NOW() - INTERVAL '30 seconds'
+                              AND (lease_until IS NULL OR lease_until < pg_catalog.clock_timestamp() - INTERVAL '30 seconds')
                         ),
                         'active_workers', (
                             SELECT COUNT(*) FROM {sch}.worker_heartbeats
@@ -427,6 +474,12 @@ def init_db() -> bool:
                     SET search_path = pg_catalog, {sch}, pg_temp
                     AS $fn$
                     BEGIN
+                        IF TG_OP = 'UPDATE' THEN
+                            IF OLD.is_demo IS FALSE AND (NEW.is_demo IS DISTINCT FROM FALSE OR NEW.expires_at IS NOT NULL) THEN
+                                RAISE EXCEPTION 'Production tenant classification cannot be weakened' USING ERRCODE = '55000';
+                            END IF;
+                            RETURN NEW;
+                        END IF;
                         IF OLD.is_demo IS FALSE AND EXISTS (
                             SELECT 1 FROM {sch}.payment_authorizations WHERE tenant_id = OLD.tenant_id
                         ) THEN
@@ -443,7 +496,7 @@ def init_db() -> bool:
 
                     DROP TRIGGER IF EXISTS trg_prevent_production_tenant_delete ON {sch}.sandbox_tenants;
                     CREATE TRIGGER trg_prevent_production_tenant_delete
-                        BEFORE DELETE ON {sch}.sandbox_tenants
+                        BEFORE UPDATE OR DELETE ON {sch}.sandbox_tenants
                         FOR EACH ROW EXECUTE FUNCTION {sch}.prevent_production_tenant_delete();
                     """).format(sch=sch_id)
                 )

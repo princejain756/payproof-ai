@@ -602,10 +602,11 @@ async def run_selftest(
     """Execute 3 isolated live end-to-end checks: clean, adversarial, and deterministic fast-path/replay."""
     _check_rate_limit(request)
     base_tid = _resolve_tenant(x_sandbox_run_id, authorization=authorization)
+    diag_prefix = f"diag-{uuid.uuid4().hex[:8]}"
     t0 = time.perf_counter()
 
     # 1. Legitimate unstructured invoice -> AUTHORIZED
-    tid_clean = f"{base_tid}-st-clean"
+    tid_clean = f"{diag_prefix}-st-clean"
     j1 = _enqueue_job(
         tenant_id=tid_clean,
         raw_text=LEGITIMATE_INVOICE_TEXT,
@@ -614,7 +615,7 @@ async def run_selftest(
         simulate_upstream_timeout=False,
     )
     # 2. Adversarial short-ship + bank-swap + prompt-injection -> BLOCKED
-    tid_fraud = f"{base_tid}-st-fraud"
+    tid_fraud = f"{diag_prefix}-st-fraud"
     j2 = _enqueue_job(
         tenant_id=tid_fraud,
         raw_text=FRAUDULENT_INVOICE_TEXT,
@@ -623,7 +624,7 @@ async def run_selftest(
         simulate_upstream_timeout=False,
     )
     # 3. Structured EDI fast-path + exact replay -> AUTHORIZED, then BLOCKED duplicate with 0 LLM tokens
-    tid_edi = f"{base_tid}-st-edi"
+    tid_edi = f"{diag_prefix}-st-edi"
     j3 = _enqueue_job(
         tenant_id=tid_edi,
         raw_text=STRUCTURED_EDI_JSON,
@@ -728,6 +729,8 @@ async def run_selftest(
 
     return {
         "overall_passed": all(c["passed"] for c in checks),
+        "triggered_by_tenant": base_tid,
+        "diagnostic_namespace": diag_prefix,
         "total_duration_ms": total_ms,
         "commit_sha": GIT_SHA,
         "policy_version": POLICY_VERSION,
@@ -764,9 +767,14 @@ async def _execute_crash_recovery_probe(x_sandbox_run_id: str | None, *, authori
             raise HTTPException(status_code=500, detail=str(exc)) from exc
 
     worker_base = os.getenv("WORKER_INTERNAL_URL", "http://verify-worker:8001").rstrip("/")
+    internal_headers = {}
+    internal_token = os.getenv("WORKER_INTERNAL_TOKEN", "").strip()
+    if internal_token:
+        internal_headers["X-Worker-Internal-Token"] = internal_token
     async with httpx.AsyncClient(timeout=30.0) as client:
         r = await client.post(
             f"{worker_base}/internal/crash-recovery-test",
+            headers=internal_headers,
             json={"tenant_prefix": tenant_prefix},
         )
     if r.status_code == 429:

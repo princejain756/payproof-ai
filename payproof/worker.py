@@ -60,6 +60,14 @@ class HealthHandler(BaseHTTPRequestHandler):
         if self.path != "/internal/crash-recovery-test":
             self._send_json(404, {"detail": "Not found"})
             return
+        expected_token = os.getenv("WORKER_INTERNAL_TOKEN", "").strip()
+        if expected_token:
+            import hmac
+
+            provided = self.headers.get("X-Worker-Internal-Token") or ""
+            if not hmac.compare_digest(provided, expected_token):
+                self._send_json(403, {"detail": "Forbidden internal worker request"})
+                return
         if not _crash_probe_sem.acquire(blocking=False):
             self._send_json(429, {"detail": "Crash recovery probe busy; retry momentarily."})
             return
@@ -95,7 +103,7 @@ def claim_next_job(worker_id: str, lease_seconds: int = LEASE_SECONDS, target_jo
     started = time.perf_counter()
     scope = "job_id = %s" if target_job_id else "preset <> %s"
     scope_value = target_job_id or CRASH_PROBE_PRESET
-    available = "(status = 'QUEUED' OR (status = 'PROCESSING' AND lease_until < NOW()))"
+    available = "(status = 'QUEUED' OR (status = 'PROCESSING' AND (lease_until IS NULL OR lease_until < clock_timestamp())))"
     with db_conn() as conn:
         with conn.cursor() as cur:
             cur.execute(
@@ -115,9 +123,9 @@ def claim_next_job(worker_id: str, lease_seconds: int = LEASE_SECONDS, target_jo
                 WHERE {available} AND {scope} AND vj.attempt_count < %s
                 ORDER BY
                     (SELECT COUNT(*) FROM verification_jobs act
-                     WHERE act.tenant_id = vj.tenant_id AND act.status = 'PROCESSING' AND act.lease_until > NOW()) ASC,
+                     WHERE act.tenant_id = vj.tenant_id AND act.status = 'PROCESSING' AND act.lease_until IS NOT NULL AND act.lease_until > clock_timestamp()) ASC,
                     (SELECT COUNT(*) FROM provider_usage_ledger pul
-                     WHERE pul.tenant_id = vj.tenant_id AND pul.recorded_at > NOW() - INTERVAL '10 minutes') ASC,
+                     WHERE pul.tenant_id = vj.tenant_id AND pul.recorded_at > clock_timestamp() - INTERVAL '10 minutes') ASC,
                     vj.created_at ASC
                 FOR UPDATE OF vj SKIP LOCKED LIMIT 1
                 """,
@@ -148,11 +156,11 @@ def claim_next_job(worker_id: str, lease_seconds: int = LEASE_SECONDS, target_jo
                 """
                 UPDATE verification_jobs
                 SET status = 'PROCESSING', lease_owner = %s,
-                    lease_until = NOW() + %s * INTERVAL '1 second',
+                    lease_until = clock_timestamp() + %s * INTERVAL '1 second',
                     fencing_token = fencing_token + 1,
                     attempt_count = attempt_count + 1,
                     trace_id = %s,
-                    updated_at = NOW()
+                    updated_at = clock_timestamp()
                 WHERE job_id = %s
                 RETURNING *
                 """,
@@ -183,9 +191,9 @@ def _renew_lease(job: dict) -> bool:
         with conn.cursor() as cur:
             cur.execute(
                 """
-                UPDATE verification_jobs SET lease_until = NOW() + %s * INTERVAL '1 second'
+                UPDATE verification_jobs SET lease_until = clock_timestamp() + %s * INTERVAL '1 second'
                 WHERE job_id = %s AND fencing_token = %s AND attempt_count = %s
-                  AND status = 'PROCESSING' AND lease_until > NOW()
+                  AND status = 'PROCESSING' AND lease_until IS NOT NULL AND lease_until > clock_timestamp()
                 """,
                 (job.get("lease_seconds", LEASE_SECONDS), job["job_id"], job["fencing_token"], job["attempt_count"]),
             )
@@ -205,7 +213,7 @@ async def _heartbeat(job: dict) -> None:
 def recent_provider_attempts(cur) -> int:
     cur.execute("""
         SELECT COUNT(*) AS attempts
-        FROM provider_usage_ledger WHERE recorded_at > NOW() - INTERVAL '24 hours'
+        FROM provider_usage_ledger WHERE recorded_at > clock_timestamp() - INTERVAL '24 hours'
     """)
     return int(cur.fetchone()["attempts"])
 
@@ -215,7 +223,7 @@ def recent_tenant_provider_attempts(cur, tenant_id: str) -> int:
         """
         SELECT COUNT(*) AS attempts
         FROM provider_usage_ledger
-        WHERE tenant_id = %s AND recorded_at > NOW() - INTERVAL '24 hours'
+        WHERE tenant_id = %s AND recorded_at > clock_timestamp() - INTERVAL '24 hours'
         """,
         (tenant_id,),
     )
@@ -231,7 +239,7 @@ def _reserve_provider_attempt(job_id: str, fencing_token: int) -> bool:
                 """
                 SELECT tenant_id FROM verification_jobs
                 WHERE job_id = %s AND fencing_token = %s AND status = 'PROCESSING'
-                  AND lease_until > NOW()
+                  AND lease_until IS NOT NULL AND lease_until > clock_timestamp()
                 """,
                 (job_id, fencing_token),
             )
@@ -247,7 +255,7 @@ def _reserve_provider_attempt(job_id: str, fencing_token: int) -> bool:
                 """
                 UPDATE verification_jobs SET provider_attempts = provider_attempts + 1
                 WHERE job_id = %s AND fencing_token = %s AND status = 'PROCESSING'
-                  AND lease_until > NOW()
+                  AND lease_until IS NOT NULL AND lease_until > clock_timestamp()
                 RETURNING tenant_id
                 """,
                 (job_id, fencing_token),
@@ -279,20 +287,26 @@ def _worker_failure(job: dict) -> bool | None:
         with conn.cursor() as cur:
             cur.execute(
                 """
-                SELECT attempt_count, prompt_tokens, completion_tokens FROM verification_jobs
+                SELECT attempt_count, prompt_tokens, completion_tokens,
+                       lease_until, clock_timestamp() AS db_now
+                FROM verification_jobs
                 WHERE job_id = %s AND fencing_token = %s AND status = 'PROCESSING' FOR UPDATE
                 """,
                 (job["job_id"], job["fencing_token"]),
             )
             current = cur.fetchone()
-            if current is None:
+            if (
+                current is None
+                or current["lease_until"] is None
+                or current["lease_until"] <= current["db_now"]
+            ):
                 return None
             if current["attempt_count"] >= MAX_JOB_ATTEMPTS:
                 _persist_worker_failure(cur, job["job_id"], job["fencing_token"], current)
                 return True
             cur.execute(
                 """
-                UPDATE verification_jobs SET lease_until = NOW() - INTERVAL '1 second'
+                UPDATE verification_jobs SET lease_until = clock_timestamp() - INTERVAL '1 second'
                 WHERE job_id = %s AND fencing_token = %s
                 """,
                 (job["job_id"], job["fencing_token"]),
@@ -470,7 +484,9 @@ def _persist_worker_result(job_id, fencing_token, verdict, fields):
             cur.execute(
                 """
                 SELECT 1 FROM verification_jobs
-                WHERE job_id = %s AND fencing_token = %s AND status = 'PROCESSING' FOR UPDATE
+                WHERE job_id = %s AND fencing_token = %s AND status = 'PROCESSING'
+                  AND lease_until IS NOT NULL AND lease_until > clock_timestamp()
+                FOR UPDATE
                 """,
                 (job_id, fencing_token),
             )

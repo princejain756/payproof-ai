@@ -34,6 +34,9 @@ services:
       WORKER_MODE: ${WORKER_MODE:-split}
       WORKER_HEALTH_URL: http://verify-worker:8001/healthz
       WORKER_INTERNAL_URL: http://verify-worker:8001
+      WORKER_INTERNAL_TOKEN: ${WORKER_INTERNAL_TOKEN:-payproof_internal_local_token}
+      PAYPROOF_AUTH_MODE: ${PAYPROOF_AUTH_MODE:-demo_sandbox}
+      PAYPROOF_TENANT_KEYS_JSON: ${PAYPROOF_TENANT_KEYS_JSON:-}
     depends_on:
       postgres:
         condition: service_healthy
@@ -63,6 +66,7 @@ services:
       INFRIQA_OTLP_ENDPOINT: ${INFRIQA_OTLP_ENDPOINT:-https://infriqa.ai/api/agent-ops/traces/ingest/otel-json}
       DISABLE_REMOTE_OTLP: ${DISABLE_REMOTE_OTLP:-false}
       WORKER_HEALTH_PORT: "8001"
+      WORKER_INTERNAL_TOKEN: ${WORKER_INTERNAL_TOKEN:-payproof_internal_local_token}
     depends_on:
       postgres:
         condition: service_healthy
