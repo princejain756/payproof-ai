@@ -83,7 +83,7 @@ def test_retry_cost_and_accuracy_use_all_attempts_in_interleaved_order(monkeypat
     assert operated["submitted_jobs_total"] == 3
     assert operated["cold_text_first_p50_ms"] == 100.0
     assert operated["degraded_holds"] == 1 and operated["final_degraded_holds"] == 0
-    assert operated["billing_mode"] == "groq_free_tier_zero_billed"
+    assert operated["billing_mode"] == "configured_free_tier_mode"
     retried = operated["items"][1]
     assert [a["status"] for a in retried["attempt_records"]] == [benchmark.DEGRADED, "BLOCKED"]
     assert (retried["provider_attempts"], retried["prompt_tokens"], retried["completion_tokens"]) == (3, 20, 4)

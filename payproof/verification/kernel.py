@@ -109,12 +109,15 @@ def evaluate_and_commit(
 
                 cur.execute("SELECT * FROM payment_authorizations WHERE job_id = %s", (job_id,))
                 auth = cur.fetchone()
+                is_recovery = False
                 if auth:
                     verdict = _recover_authorization(auth, job_row["verdict_json"])
+                    is_recovery = True
                     if verdict.status == "AUTHORIZED" and job_row["status"] == "AUTHORIZED" and job_row["verdict_json"]:
                         job_update_fields = {} if job_update_fields is not None else None
                 elif job_row["status"] in ("BLOCKED", "HELD_UPSTREAM_DEGRADED"):
                     verdict = KernelVerdict(**job_row["verdict_json"])
+                    is_recovery = True
                     job_update_fields = {} if job_update_fields is not None else None
                 elif job_row["lease_until"] is None or job_row["lease_until"] <= job_row["db_now"]:
                     conn.rollback()
@@ -129,8 +132,55 @@ def evaluate_and_commit(
                     if verdict.stale_rejected:
                         conn.rollback()
                         return verdict
+                if not is_recovery:
+                    if job_update_fields is not None:
+                        persisted = _persist_job_in_tx(
+                            cur,
+                            job_id,
+                            fencing_token,
+                            verdict.status,
+                            verdict.__dict__,
+                            job_update_fields,
+                            require_active_lease=True,
+                        )
+                        if not persisted:
+                            conn.rollback()
+                            return KernelVerdict(
+                                status="BLOCKED",
+                                reason_code="STALE_FENCING_TOKEN",
+                                summary="Worker lease expired before terminal persistence.",
+                                stale_rejected=True,
+                            )
+                    else:
+                        cur.execute(
+                            """
+                            SELECT (fencing_token = %s AND status = 'PROCESSING' AND lease_until IS NOT NULL AND lease_until > clock_timestamp()) AS lease_valid
+                            FROM verification_jobs
+                            WHERE job_id = %s
+                            """,
+                            (fencing_token, job_id),
+                        )
+                        terminal_lease = cur.fetchone()
+                        if not (terminal_lease and terminal_lease["lease_valid"]):
+                            conn.rollback()
+                            return KernelVerdict(
+                                status="BLOCKED",
+                                reason_code="STALE_FENCING_TOKEN",
+                                summary="Worker lease expired before terminal persistence.",
+                                stale_rejected=True,
+                            )
+                elif job_update_fields is not None:
+                    if not _persist_job_in_tx(
+                        cur,
+                        job_id,
+                        fencing_token,
+                        verdict.status,
+                        verdict.__dict__,
+                        job_update_fields,
+                        require_active_lease=False,
+                    ):
+                        raise RuntimeError("Fenced job receipt recovery update failed")
                 if job_update_fields is not None:
-                    _persist_job_in_tx(cur, job_id, fencing_token, verdict.status, verdict.__dict__, job_update_fields)
                     if trace_id := job_update_fields.get("trace_id"):
                         record_local_span(
                             trace_id=trace_id,
@@ -154,26 +204,39 @@ def evaluate_and_commit(
             return _evaluate_in_tx(cur, job_id, tenant_id, fencing_token, scrub, extraction, False)
 
 
-def _persist_job_in_tx(cur, job_id, fencing_token, final_status, verdict_dict, job_update_fields):
-    """Persist a receipt using the caller's transaction and the current fencing token."""
+def _persist_job_in_tx(
+    cur,
+    job_id,
+    fencing_token,
+    final_status,
+    verdict_dict,
+    job_update_fields,
+    *,
+    require_active_lease: bool = True,
+) -> bool:
+    """Persist a receipt using the caller's transaction, fencing token, and active lease check."""
     fields = {
         "tokenized_text", "parsed_format", "provider_request_id", "prompt_tokens",
         "completion_tokens", "billed_usd", "estimated_tariff_usd", "cache_hit",
         "extraction_json", "trace_id", "commit_sha", "policy_version", "provider_attempts",
     }
-    assignments = ["status = %s", "verdict_json = %s", "lease_until = NULL", "updated_at = NOW()"]
+    assignments = ["status = %s", "verdict_json = %s", "lease_until = NULL", "updated_at = clock_timestamp()"]
     values = [final_status, Jsonb(verdict_dict)]
     for name, value in job_update_fields.items():
         if name not in fields:
             raise ValueError(f"Unsupported job receipt field: {name}")
         assignments.append(f"{name} = %s")
         values.append(Jsonb(value) if name == "extraction_json" and value is not None else value)
+    lease_clause = (
+        " AND status = 'PROCESSING' AND lease_until IS NOT NULL AND lease_until > clock_timestamp()"
+        if require_active_lease
+        else ""
+    )
     cur.execute(
-        f"UPDATE verification_jobs SET {', '.join(assignments)} WHERE job_id = %s AND fencing_token = %s",
+        f"UPDATE verification_jobs SET {', '.join(assignments)} WHERE job_id = %s AND fencing_token = %s{lease_clause}",
         (*values, job_id, fencing_token),
     )
-    if cur.rowcount != 1:
-        raise RuntimeError("Fenced job receipt update failed")
+    return cur.rowcount == 1
 
 
 def _recover_authorization(auth: dict, stored_verdict: dict | None) -> KernelVerdict:
@@ -296,6 +359,8 @@ def _supplier_grounded(
     target_gstin = (vendor.get("gstin") or "").strip().upper()
 
     if source_edi is not None:
+        if source_edi.get("edi_gstin_conflict"):
+            return False, False, "Conflicting structured EDI supplier GSTIN aliases"
         edi_name = _supplier_name(str(source_edi.get("vendor_name") or ""))
         edi_vid = str(source_edi.get("vendor_id") or "").strip().upper()
         edi_gstin = str(source_edi.get("vendor_gstin") or "").strip().upper()
@@ -364,10 +429,6 @@ _BUYER_BLOCK_STOP_RE = re.compile(
     r"^\s*(?:tax\s+invoice|invoice(?:\s*(?:no\.?|number|id|#|:))|purchase\s+order|po[-\s:#]|line\s+\d+|qty|quantity|subtotal|sub-total|grand\s+total|total\b|remit)",
     re.I,
 )
-_EDI_BUYER_GSTIN_LINE_RE = re.compile(
-    r'["\']?(?:buyer|customer|bill_to|ship_to|consignee|recipient|purchaser)_gstin["\']?\s*:',
-    re.I,
-)
 
 
 def _strip_buyer_context_lines(source_text: str) -> str:
@@ -409,21 +470,15 @@ def _strip_buyer_context_lines(source_text: str) -> str:
 
 
 def _extract_supplier_gstins(source_text: str, source_edi: dict | None) -> list[str]:
-    """Partition supplier GSTINs from labeled buyer/consignee GSTINs."""
-    found: list[str] = []
+    """Partition supplier GSTINs cleanly using JSON fields for EDI or block-aware scanning for free text."""
     if source_edi is not None:
+        raw_list = source_edi.get("supplier_gstins")
+        if isinstance(raw_list, list):
+            return list(dict.fromkeys(str(g).strip().upper() for g in raw_list if str(g).strip()))
         edi_gstin = str(source_edi.get("vendor_gstin") or "").strip().upper()
-        if edi_gstin and _GSTIN_RE.fullmatch(edi_gstin):
-            found.append(edi_gstin)
-        for line in source_text.splitlines():
-            if _EDI_BUYER_GSTIN_LINE_RE.search(line):
-                continue
-            for m in _GSTIN_RE.finditer(line):
-                g = m.group(1).upper()
-                if g not in found:
-                    found.append(g)
-        return found
+        return [edi_gstin] if edi_gstin else []
 
+    found: list[str] = []
     lines = source_text.splitlines()
     for idx, line in enumerate(lines):
         for m in _GSTIN_RE.finditer(line):
@@ -436,14 +491,18 @@ def _extract_supplier_gstins(source_text: str, source_edi: dict | None) -> list[
                 for back in range(idx - 1, -1, -1):
                     prev = lines[back].strip()
                     if not prev:
-                        break
+                        continue
                     steps += 1
-                    if _SUPPLIER_CONTEXT_RE.search(prev) and not _BUYER_CONTEXT_RE.search(prev):
+                    if _EXPLICIT_SUPPLIER_HEADER_RE.match(prev) or (
+                        _SUPPLIER_CONTEXT_RE.search(prev) and not _BUYER_CONTEXT_RE.search(prev)
+                    ):
+                        break
+                    if _BUYER_BLOCK_STOP_RE.match(prev):
                         break
                     if _BUYER_CONTEXT_RE.search(prev):
                         is_buyer_block = True
                         break
-                    if steps >= 3:
+                    if steps >= 10:
                         break
                 if is_buyer_block:
                     continue
@@ -645,6 +704,7 @@ def _item_grounded(text: str, sku_id: str, po_line: dict) -> bool:
 _PACKAGING_UNIT_WORDS = frozenset({
     "pallet", "half_pallet", "case", "box", "coil", "unit", "piece", "pcs", "pc",
     "ea", "each", "pack", "carton", "crate", "drum", "bag", "roll", "set", "kit",
+    "dozen", "doz", "bundle", "tin", "can", "bottle", "jar", "tray", "strip", "sheet", "pair",
     "kg", "g", "lb", "l", "ltr", "liter", "litre", "m", "meter", "metre",
 })
 _PACK_RATIO_EQ_RE = re.compile(
@@ -672,7 +732,13 @@ def _billed_quantities(line: tuple, po_line: dict) -> set[tuple[Fraction, str]]:
     return {(billed_qty, billed_unit), (billed_base, po_line["base_unit"])}
 
 
-def _row_quantities_consistent(text: str, line: tuple, po_line: dict) -> bool:
+def _row_quantities_consistent(
+    text: str,
+    line: tuple,
+    po_line: dict,
+    *,
+    require_explicit_quantity: bool = True,
+) -> bool:
     """Require all explicit packaging ratios and billed quantities in text to agree on authoritative base units."""
     pack_conversions = {k.strip().lower(): Fraction(str(v)) for k, v in (po_line.get("pack_conversions") or {}).items()}
     allowed_units = set(pack_conversions) | _PACKAGING_UNIT_WORDS
@@ -724,7 +790,9 @@ def _row_quantities_consistent(text: str, line: tuple, po_line: dict) -> bool:
             return False
         matched.append((q, u))
 
-    if not matched or not (quantities & set(matched)):
+    if not matched:
+        return not require_explicit_quantity
+    if require_explicit_quantity and not (quantities & set(matched)):
         return False
     return all(u in pack_conversions and q * pack_conversions[u] == billed_base for q, u in matched)
 
@@ -746,6 +814,11 @@ _RATE_PER_UNIT_AT_LABELED_RE = re.compile(
 )
 _RATE_PER_UNIT_SUFFIX_CUR_RE = re.compile(
     rf"{_AMT_NUM}\s*(?:INR|Rs\.?|USD|EUR|GBP)\s*(?:/|\bper\b)\s*([a-z_]+)\b",
+    re.I,
+)
+_MONETARY_FORMATTED_NUM = r"((?:\d{1,3}(?:,\d{2,3})+(?:\.\d{1,2})?|\d+\.\d{1,2}))"
+_RATE_PER_UNIT_BARE_MONEY_RE = re.compile(
+    rf"(?<![\w./-]){_MONETARY_FORMATTED_NUM}\s*(?:/|\bper\b)\s*([a-z_]+)\b",
     re.I,
 )
 _RATE_PER_UNIT_RE = _RATE_PER_UNIT_PREFIX_RE
@@ -821,6 +894,22 @@ def _line_monetary_amounts_consistent(
             extra_valid_amounts.add(_val(m.group(1)))
             if not _overlaps(*span):
                 consumed_spans.append(span)
+
+    for m in _RATE_PER_UNIT_BARE_MONEY_RE.finditer(block_text):
+        u = _unit_name(m.group(2).lower())
+        span = (m.start(1), m.end(1))
+        if _overlaps(*span):
+            continue
+        if u not in allowed_units:
+            continue
+        if u not in pack_conversions:
+            return False, extra_valid_amounts
+        expected_unit_minor = Fraction(expected_rate_minor) * pack_conversions[u]
+        stated_minor = Fraction(_val(m.group(1))) * 100
+        if stated_minor != expected_unit_minor:
+            return False, extra_valid_amounts
+        extra_valid_amounts.add(_val(m.group(1)))
+        consumed_spans.append(span)
 
     for m in _RATE_AT_RE.finditer(block_text):
         span = (m.start(1), m.end(1))
@@ -979,13 +1068,13 @@ def _ground_line_item_rows(
         raw_objs = _edi_line_object_ranges(raw_text)
         if len(raw_objs) != len(source_edi["lines"]):
             return None
-        source_entries: list[tuple[tuple[str, Fraction, int], tuple[int, int]]] = []
+        source_entries: list[tuple[tuple[str, Fraction, int], str | None, tuple[int, int]]] = []
         for idx, item in enumerate(source_edi["lines"]):
             sku_id = item["sku_id"].strip().upper()
             if sku_id not in po_lines:
                 return None
+            desc = item.get("description") if "description" in item else None
             if "description" in item:
-                desc = item["description"]
                 if not isinstance(desc, str) or not desc.strip():
                     return None
                 if not _item_grounded(desc, sku_id, po_lines[sku_id]):
@@ -1001,22 +1090,45 @@ def _ground_line_item_rows(
                 or obj_parsed.get("unit_price_minor") != item["unit_price_minor"]
             ):
                 return None
-            source_entries.append(((sku_id, base, item["unit_price_minor"]), (obj_start, obj_end)))
+            source_entries.append(((sku_id, base, item["unit_price_minor"]), desc, (obj_start, obj_end)))
 
         if not lines_ext or len(source_entries) != len(lines_ext):
             return None
         used_entries: set[int] = set()
         matched_ranges: list[tuple[int, int]] = []
-        for sku, _, _, base, price, _, _ in lines_ext:
+        allow_doc_summary_labels = len(lines_ext) == 1
+        for line in lines_ext:
+            sku, _, _, base, price, subtotal, gross = line
+            po_line = po_lines[sku]
+            expected_rate = price / Decimal(100)
+            expected_subtotal = subtotal / Decimal(100)
+            expected_gross = gross / Decimal(100)
             key = (sku, base, price)
-            match_idx = next(
-                (i for i, (entry_key, _) in enumerate(source_entries) if i not in used_entries and entry_key == key),
-                None,
-            )
+            match_idx = None
+            for i, (entry_key, desc, _) in enumerate(source_entries):
+                if i in used_entries or entry_key != key:
+                    continue
+                if desc is not None:
+                    if not _row_quantities_consistent(
+                        desc, line, po_line, require_explicit_quantity=False
+                    ):
+                        continue
+                    amounts_ok, _ = _line_monetary_amounts_consistent(
+                        desc,
+                        expected_rate=expected_rate,
+                        expected_subtotal=expected_subtotal,
+                        expected_gross=expected_gross,
+                        po_line=po_line,
+                        allow_doc_summary_labels=allow_doc_summary_labels,
+                    )
+                    if not amounts_ok:
+                        continue
+                match_idx = i
+                break
             if match_idx is None:
                 return None
             used_entries.add(match_idx)
-            matched_ranges.append(source_entries[match_idx][1])
+            matched_ranges.append(source_entries[match_idx][2])
         return matched_ranges
 
     raw_rows = raw_text.splitlines(keepends=True)
@@ -1272,10 +1384,20 @@ def _evaluate_in_tx(cur, job_id, tenant_id, fencing_token, scrub, extraction, co
     lock_sql = " FOR UPDATE OF pl" if commit_entitlement else ""
     cur.execute(
         f"""
-        SELECT pl.*, cs.name AS sku_name, cs.aliases AS sku_aliases, cs.base_unit, cs.pack_conversions
+        SELECT
+            pl.*,
+            COALESCE(tcs.name, CASE WHEN st.is_demo THEN cs.name END) AS sku_name,
+            COALESCE(tcs.aliases, CASE WHEN st.is_demo THEN cs.aliases END) AS sku_aliases,
+            COALESCE(tcs.base_unit, CASE WHEN st.is_demo THEN cs.base_unit END) AS base_unit,
+            COALESCE(tcs.pack_conversions, CASE WHEN st.is_demo THEN cs.pack_conversions END) AS pack_conversions
         FROM po_lines pl
-        JOIN catalog_skus cs ON cs.sku_id = pl.sku_id
+        JOIN sandbox_tenants st ON st.tenant_id = pl.tenant_id
+        LEFT JOIN tenant_catalog_skus tcs
+            ON tcs.tenant_id = pl.tenant_id AND tcs.sku_id = pl.sku_id
+        LEFT JOIN catalog_skus cs
+            ON st.is_demo IS TRUE AND cs.sku_id = pl.sku_id
         WHERE pl.tenant_id = %s AND pl.po_id = %s
+          AND (tcs.sku_id IS NOT NULL OR (st.is_demo IS TRUE AND cs.sku_id IS NOT NULL))
         ORDER BY pl.line_no
         {lock_sql}
         """,

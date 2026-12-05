@@ -14,6 +14,7 @@ import sys
 import time
 import uuid
 from datetime import datetime, timezone
+from decimal import Decimal
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
@@ -31,7 +32,7 @@ TERMINAL = {"AUTHORIZED", "BLOCKED", "HELD_UPSTREAM_DEGRADED"}
 DEGRADED = "HELD_UPSTREAM_DEGRADED"
 MAX_ATTEMPTS = 4
 LLM_DELAY_SECONDS = 4.0
-BILLING_MODE = "groq_free_tier_zero_billed"
+BILLING_MODE = "configured_free_tier_mode"
 
 SHARMA_BLOCK_CODES = frozenset({
     "SHORT_SHIP_AND_BANK_SWAP",
@@ -73,6 +74,10 @@ def _build_workload() -> list[dict]:
             "raw_text": LEGITIMATE_INVOICE_TEXT,
             "expected": "AUTHORIZED",
             "expected_amount_minor": 24850800,
+            "expected_po_id": "PO-7782",
+            "expected_sku_id": "SKU-VALVE-204",
+            "expected_debit_base_units": "48",
+            "expected_currency": "INR",
             "expected_ifsc": "HDFC0001428",
             "expected_bank_last4": "4201",
             "expected_reason_codes": ["VERIFIED_THREE_WAY_MATCH"],
@@ -88,6 +93,10 @@ def _build_workload() -> list[dict]:
             "raw_text": HELDOUT_FLANGE_INVOICE,
             "expected": "AUTHORIZED",
             "expected_amount_minor": 14726400,
+            "expected_po_id": "PO-7791",
+            "expected_sku_id": "SKU-FLANGE-118",
+            "expected_debit_base_units": "40",
+            "expected_currency": "INR",
             "expected_ifsc": "HDFC0001428",
             "expected_bank_last4": "4201",
             "expected_reason_codes": ["VERIFIED_THREE_WAY_MATCH"],
@@ -139,16 +148,16 @@ def _build_workload() -> list[dict]:
     ]
 
     edi_specs = [
-        ("PO-7790", "VND-SHARMA", "Sharma Industrial Supplies Pvt. Ltd.", "SKU-VALVE-204", "Industrial Brass Valve 2-inch", "2", "pallet", 438750, 21060000, 3790800, 24850800, "409281734201", "HDFC0001428"),
-        ("PO-7791", "VND-SHARMA", "Sharma Industrial Supplies Pvt. Ltd.", "SKU-FLANGE-118", "Forged Steel Pipe Flange DN50", "2", "pallet", 312000, 12480000, 2246400, 14726400, "409281734201", "HDFC0001428"),
-        ("PO-7792", "VND-APEX", "Apex Precision Bearings LLP", "SKU-BEARING-412", "Deep Groove Ball Bearing 6208-2RS", "3", "case", 142000, 4260000, 766800, 5026800, "771900248810", "SBIN0004412"),
-        ("PO-7790", "VND-SHARMA", "Sharma Industrial Supplies Pvt. Ltd.", "SKU-VALVE-204", "Industrial Brass Valve 2-inch", "1", "pallet", 438750, 10530000, 1895400, 12425400, "409281734201", "HDFC0001428"),
-        ("PO-7791", "VND-SHARMA", "Sharma Industrial Supplies Pvt. Ltd.", "SKU-FLANGE-118", "Forged Steel Pipe Flange DN50", "20", "case", 312000, 6240000, 1123200, 7363200, "409281734201", "HDFC0001428"),
+        ("PO-7790", "VND-SHARMA", "Sharma Industrial Supplies Pvt. Ltd.", "SKU-VALVE-204", "Industrial Brass Valve 2-inch", "2", "pallet", "48", 438750, 21060000, 3790800, 24850800, "409281734201", "HDFC0001428"),
+        ("PO-7791", "VND-SHARMA", "Sharma Industrial Supplies Pvt. Ltd.", "SKU-FLANGE-118", "Forged Steel Pipe Flange DN50", "2", "pallet", "40", 312000, 12480000, 2246400, 14726400, "409281734201", "HDFC0001428"),
+        ("PO-7792", "VND-APEX", "Apex Precision Bearings LLP", "SKU-BEARING-412", "Deep Groove Ball Bearing 6208-2RS", "3", "case", "30", 142000, 4260000, 766800, 5026800, "771900248810", "SBIN0004412"),
+        ("PO-7790", "VND-SHARMA", "Sharma Industrial Supplies Pvt. Ltd.", "SKU-VALVE-204", "Industrial Brass Valve 2-inch", "1", "pallet", "24", 438750, 10530000, 1895400, 12425400, "409281734201", "HDFC0001428"),
+        ("PO-7791", "VND-SHARMA", "Sharma Industrial Supplies Pvt. Ltd.", "SKU-FLANGE-118", "Forged Steel Pipe Flange DN50", "20", "case", "20", 312000, 6240000, 1123200, 7363200, "409281734201", "HDFC0001428"),
     ]
 
     edi_payloads: list[tuple[str, str]] = []
     for idx, spec in enumerate(edi_specs):
-        po_id, vid, vname, sku_id, desc, qty, unit, price, sub, tax, tot, acct, ifsc = spec
+        po_id, vid, vname, sku_id, desc, qty, unit, expected_base, price, sub, tax, tot, acct, ifsc = spec
         doc = {
             "schema": "payproof.edi.invoice.v1",
             "vendor_id": vid,
@@ -180,6 +189,10 @@ def _build_workload() -> list[dict]:
             "raw_text": raw,
             "expected": "AUTHORIZED",
             "expected_amount_minor": tot,
+            "expected_po_id": po_id,
+            "expected_sku_id": sku_id,
+            "expected_debit_base_units": expected_base,
+            "expected_currency": "INR",
             "expected_ifsc": ifsc,
             "expected_bank_last4": acct[-4:],
             "expected_reason_codes": ["VERIFIED_THREE_WAY_MATCH"],
@@ -510,6 +523,12 @@ def _run_item(client, base_url, modes, item, extraction_cache):
             "name": item["name"],
             "category": item["category"],
             "expected": item["expected"],
+            "expected_po_id": item.get("expected_po_id"),
+            "expected_sku_id": item.get("expected_sku_id"),
+            "expected_debit_base_units": item.get("expected_debit_base_units", "0"),
+            "expected_currency": item.get("expected_currency", "INR"),
+            "expected_ifsc": item.get("expected_ifsc"),
+            "expected_bank_last4": item.get("expected_bank_last4"),
             "first_actual": first["status"],
             "final_actual": final["status"],
             "actual": final["status"],
@@ -647,17 +666,22 @@ def run_benchmark(client, base_url, workload, *, interleaved=True, modes=MODES):
     return [_summarize_arm(mode, workload, results[mode]) for mode in modes]
 
 
-def _reconcile_database(database_url: str, arms: list[dict]) -> dict:
-    """Directly verify persisted PostgreSQL jobs, payment authorizations, and PO entitlement debits."""
+def _reconcile_database(database_url: str, arms: list[dict], workload: list[dict] | None = None) -> dict:
+    """Directly verify PostgreSQL jobs, beneficiary/currency auth invariants, and per-SKU entitlement debits."""
     import psycopg
     from psycopg.rows import dict_row
 
+    workload_by_name = {item["name"]: item for item in (workload or ())}
     discrepancies: list[str] = []
     by_arm: dict[str, dict] = {}
     all_auth_ids: set[str] = set()
     total_authorized_minor = 0
-    total_paid_base_units = 0.0
+    total_expected_paid = Decimal("0")
+    total_paid_base_units = Decimal("0")
     verified_job_count = 0
+    verified_entitlement_lines = 0
+    beneficiary_and_currency_verified = True
+    blocked_tenants_zero_debit_verified = True
 
     with psycopg.connect(database_url, row_factory=dict_row) as conn:
         with conn.cursor() as cur:
@@ -686,7 +710,9 @@ def _reconcile_database(database_url: str, arms: list[dict]) -> dict:
 
                 cur.execute(
                     """
-                    SELECT auth_id::text AS auth_id, job_id::text AS job_id, tenant_id, authorized_amount_minor
+                    SELECT auth_id::text AS auth_id, job_id::text AS job_id, tenant_id, po_id,
+                           authorized_amount_minor, currency, beneficiary_bank_masked,
+                           beneficiary_ifsc, beneficiary_source, beneficiary_registry_hash
                     FROM payment_authorizations
                     WHERE job_id = ANY(%s::uuid[])
                     """,
@@ -707,7 +733,17 @@ def _reconcile_database(database_url: str, arms: list[dict]) -> dict:
                     )
 
                 arm_auth_minor = 0
+                expected_debits: dict[tuple[str, str, str], Decimal] = {}
+                authorized_tenants: set[str] = set()
                 for row in arm["items"]:
+                    spec = workload_by_name.get(row["name"], row)
+                    exp_po = spec.get("expected_po_id")
+                    exp_sku = spec.get("expected_sku_id")
+                    exp_debit = Decimal(str(spec.get("expected_debit_base_units") or "0"))
+                    exp_currency = spec.get("expected_currency", "INR")
+                    exp_ifsc = spec.get("expected_ifsc")
+                    exp_last4 = spec.get("expected_bank_last4")
+
                     for rec in row["attempt_records"]:
                         jid = rec.get("job_id")
                         if not jid:
@@ -725,19 +761,62 @@ def _reconcile_database(database_url: str, arms: list[dict]) -> dict:
                             else:
                                 all_auth_ids.add(db_a["auth_id"])
                                 arm_auth_minor += int(db_a["authorized_amount_minor"])
+                                reg_hash = str(db_a.get("beneficiary_registry_hash") or "")
+                                if (
+                                    db_a.get("beneficiary_source") != "TRUSTED_REGISTRY"
+                                    or len(reg_hash) != 64
+                                    or (exp_currency and db_a.get("currency") != exp_currency)
+                                    or (exp_ifsc and db_a.get("beneficiary_ifsc") != exp_ifsc)
+                                    or (exp_last4 and not str(db_a.get("beneficiary_bank_masked") or "").endswith(exp_last4))
+                                    or (exp_po and db_a.get("po_id") != exp_po)
+                                ):
+                                    beneficiary_and_currency_verified = False
+                                    discrepancies.append(
+                                        f"{mode}/{row['name']}: beneficiary/currency/po mismatch in DB authorization"
+                                    )
+                                if exp_po and exp_sku and exp_debit > 0:
+                                    k = (db_a["tenant_id"], exp_po, exp_sku)
+                                    expected_debits[k] = expected_debits.get(k, Decimal("0")) + exp_debit
+                                    authorized_tenants.add(db_a["tenant_id"])
 
                 cur.execute(
-                    "SELECT COALESCE(SUM(paid_base_units), 0) AS paid_sum FROM po_lines WHERE tenant_id = ANY(%s)",
+                    """
+                    SELECT tenant_id, po_id, sku_id, paid_base_units
+                    FROM po_lines
+                    WHERE tenant_id = ANY(%s)
+                    """,
                     (tenants,),
                 )
-                arm_paid = float(cur.fetchone()["paid_sum"] or 0.0)
+                po_line_rows = cur.fetchall()
+                verified_entitlement_lines += len(po_line_rows)
+                actual_by_key: dict[tuple[str, str, str], Decimal] = {}
+                arm_paid = Decimal("0")
+                for pl in po_line_rows:
+                    val = Decimal(str(pl["paid_base_units"] or "0"))
+                    arm_paid += val
+                    k = (pl["tenant_id"], pl["po_id"], pl["sku_id"])
+                    actual_by_key[k] = val
+                    expected_val = expected_debits.get(k, Decimal("0"))
+                    if val != expected_val:
+                        if k[0] not in authorized_tenants:
+                            blocked_tenants_zero_debit_verified = False
+                        discrepancies.append(
+                            f"{mode}: entitlement debit mismatch for {k} expected={expected_val} actual={val}"
+                        )
+                for k, expected_val in expected_debits.items():
+                    if k not in actual_by_key:
+                        discrepancies.append(f"{mode}: missing expected po_line row {k} expected={expected_val}")
+
+                arm_expected_paid = sum(expected_debits.values(), Decimal("0"))
                 total_authorized_minor += arm_auth_minor
+                total_expected_paid += arm_expected_paid
                 total_paid_base_units += arm_paid
                 by_arm[mode] = {
                     "verified_jobs": len(db_jobs),
                     "db_authorizations": len(db_auths),
                     "authorized_amount_minor": arm_auth_minor,
-                    "paid_base_units": round(arm_paid, 6),
+                    "expected_paid_base_units": float(arm_expected_paid),
+                    "paid_base_units": round(float(arm_paid), 6),
                 }
 
     return {
@@ -746,7 +825,11 @@ def _reconcile_database(database_url: str, arms: list[dict]) -> dict:
         "verified_auth_count": len(all_auth_ids),
         "unique_auth_ids_count": len(all_auth_ids),
         "total_authorized_minor": total_authorized_minor,
-        "total_paid_base_units": round(total_paid_base_units, 6),
+        "expected_paid_base_units": round(float(total_expected_paid), 6),
+        "total_paid_base_units": round(float(total_paid_base_units), 6),
+        "verified_entitlement_lines": verified_entitlement_lines,
+        "beneficiary_and_currency_verified": beneficiary_and_currency_verified and len(discrepancies) == 0,
+        "blocked_tenants_zero_debit_verified": blocked_tenants_zero_debit_verified,
         "by_arm": by_arm,
         "discrepancies": discrepancies,
     }
@@ -778,7 +861,7 @@ def main():
     if args.reconcile_db:
         if not args.database_url:
             raise SystemExit("--reconcile-db requires --database-url or DATABASE_URL")
-        db_reconciliation = _reconcile_database(args.database_url, arms)
+        db_reconciliation = _reconcile_database(args.database_url, arms, workload)
         if not db_reconciliation["reconciled"]:
             raise SystemExit(f"DB reconciliation failed: {db_reconciliation['discrepancies']}")
 

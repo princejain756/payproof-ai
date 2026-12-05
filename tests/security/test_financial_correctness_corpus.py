@@ -1235,8 +1235,35 @@ def test_production_bearer_auth_and_immutable_ledger_retention(monkeypatch):
             assert int(conn.execute("SELECT COUNT(*) AS c FROM vendors WHERE tenant_id = 'org-acme-prod'").fetchone()["c"]) == 0
             assert int(conn.execute("SELECT COUNT(*) AS c FROM purchase_orders WHERE tenant_id = 'org-acme-prod'").fetchone()["c"]) == 0
 
+        with pytest.raises(psycopg.errors.ForeignKeyViolation):
+            seed_mod.enroll_production_reference_data(
+                "org-acme-prod",
+                vendors=[{
+                    "vendor_id": "VND-SHARMA",
+                    "legal_name": "Sharma Industrial Supplies Pvt. Ltd.",
+                    "verified_bank_account": "409281734201",
+                    "verified_ifsc": "HDFC0001428",
+                    "verified_bank_label": "HDFC Bank ·•4201",
+                    "gstin": "27AABCS1429B1Z5",
+                    "active": True,
+                }],
+                purchase_orders=[{"po_id": "PO-7790", "vendor_id": "VND-SHARMA", "currency": "INR", "status": "OPEN"}],
+                po_lines=[{"po_id": "PO-7790", "line_no": 1, "sku_id": "SKU-VALVE-204", "ordered_base_units": 48, "unit_price_minor": 438750}],
+                goods_receipts=[{"grn_id": "GRN-4099", "po_id": "PO-7790", "dock_officer": "K. Nair"}],
+                grn_lines=[{"grn_id": "GRN-4099", "po_id": "PO-7790", "line_no": 1, "sku_id": "SKU-VALVE-204", "received_base_units": 48}],
+            )
+
         seed_mod.enroll_production_reference_data(
             "org-acme-prod",
+            catalog_skus=[{
+                "sku_id": "SKU-VALVE-204",
+                "vendor_id": "VND-SHARMA",
+                "name": "Industrial Brass Valve 2-inch",
+                "aliases": ["2-inch brass gate valve", "Brass Valve 2in", "IBV-204"],
+                "base_unit": "case",
+                "pack_conversions": {"pallet": "24", "case": "1", "half_pallet": "12"},
+                "contract_unit_price_minor": 438750,
+            }],
             vendors=[{
                 "vendor_id": "VND-SHARMA",
                 "legal_name": "Sharma Industrial Supplies Pvt. Ltd.",
@@ -1858,8 +1885,547 @@ def test_internal_worker_crash_probe_token_and_global_demo_cap(monkeypatch):
                 ("org-cap-bypass", str(uuid.uuid4()), sha_201, "operated", "custom", False, True, raw_201, "a" * 32, "sha", "v1", str(uuid.uuid4()), 0.0, now_ns, now_ns),
             )
             conn.commit()
+
+            # Crash probe must fail closed with queue limit error when global demo queue cap is full.
+            import payproof.crash_probe as cp_mod
+            monkeypatch.setattr(cp_mod, "db_conn", isolated_conn)
+            with pytest.raises(RuntimeError, match="limit exceeded"):
+                import asyncio
+                asyncio.run(cp_mod.run_crash_recovery_probe("org-cap-bypass"))
     finally:
         db_mod.db_conn, seed_mod.db_conn = orig_conns
+        with db_conn() as conn:
+            conn.execute(sql.SQL("DROP SCHEMA IF EXISTS {} CASCADE").format(sql.Identifier(schema)))
+            conn.commit()
+
+
+def test_r13_tenant_catalog_isolation_and_demo_only_gstin_backfill(monkeypatch):
+    from contextlib import contextmanager
+    import psycopg
+    from psycopg import sql
+    from psycopg.rows import dict_row
+    import main as main_mod
+    from payproof.extraction import extractor as ext_mod, retrieval as ret_mod
+    from payproof.ledger import db as db_mod, seed as seed_mod
+    from payproof.telemetry import otlp as otlp_mod
+    from payproof.verification import kernel as kernel_mod
+
+    schema = f"r13_cat_{uuid.uuid4().hex[:8]}"
+    with db_conn() as conn:
+        conn.execute(sql.SQL("CREATE SCHEMA {}").format(sql.Identifier(schema)))
+        conn.commit()
+
+    @contextmanager
+    def isolated_conn():
+        with psycopg.connect(db_mod.get_dsn(), row_factory=dict_row, options=f"-c search_path={schema},public") as c:
+            yield c
+
+    try:
+        for mod in (db_mod, seed_mod, kernel_mod, otlp_mod, worker, main_mod, ret_mod, ext_mod):
+            monkeypatch.setattr(mod, "db_conn", isolated_conn, raising=False)
+        monkeypatch.setattr(db_mod, "_pg_trgm_available", None)
+        db_mod.init_db()
+        seed_mod.ensure_catalog_seeded()
+
+        seed_mod.provision_production_tenant("org-alpha-cat")
+        seed_mod.provision_production_tenant("org-beta-cat")
+
+        # Unenrolled SKU cannot leak from global catalog_skus into production retrieval or POs.
+        top_empty, _ = ret_mod.retrieve_top_k_skus("Industrial Brass Valve 2-inch", k=5, tenant_id="org-alpha-cat")
+        assert top_empty == []
+        assert ret_mod.fetch_all_catalog_skus(tenant_id="org-alpha-cat") == []
+
+        # Two production orgs can independently own identical sku_id with different pack_conversions and blank GSTINs.
+        seed_mod.enroll_production_reference_data(
+            "org-alpha-cat",
+            catalog_skus=[{
+                "sku_id": "SKU-SHARED-101",
+                "vendor_id": "VND-SHARMA",
+                "name": "Alpha Titanium Fastener Kit",
+                "aliases": ["ALPHA-KIT-101"],
+                "base_unit": "case",
+                "pack_conversions": {"pallet": "10", "case": "1"},
+                "contract_unit_price_minor": 100000,
+            }],
+            vendors=[{
+                "vendor_id": "VND-SHARMA",
+                "legal_name": "Sharma Industrial Supplies Pvt. Ltd.",
+                "verified_bank_account": "409281734201",
+                "verified_ifsc": "HDFC0001428",
+                "verified_bank_label": "HDFC Bank ·•4201",
+                "gstin": "",
+                "active": True,
+            }],
+            purchase_orders=[{"po_id": "PO-A1", "vendor_id": "VND-SHARMA", "currency": "INR", "status": "OPEN"}],
+            po_lines=[{"po_id": "PO-A1", "line_no": 1, "sku_id": "SKU-SHARED-101", "ordered_base_units": 20, "unit_price_minor": 100000}],
+            goods_receipts=[{"grn_id": "GRN-A1", "po_id": "PO-A1", "dock_officer": "A. Officer"}],
+            grn_lines=[{"grn_id": "GRN-A1", "po_id": "PO-A1", "line_no": 1, "sku_id": "SKU-SHARED-101", "received_base_units": 20}],
+        )
+        seed_mod.enroll_production_reference_data(
+            "org-beta-cat",
+            catalog_skus=[{
+                "sku_id": "SKU-SHARED-101",
+                "vendor_id": "VND-SHARMA",
+                "name": "Beta Copper Seal Assembly",
+                "aliases": ["BETA-SEAL-101"],
+                "base_unit": "case",
+                "pack_conversions": {"pallet": "24", "case": "1"},
+                "contract_unit_price_minor": 100000,
+            }],
+            vendors=[{
+                "vendor_id": "VND-SHARMA",
+                "legal_name": "Sharma Industrial Supplies Pvt. Ltd.",
+                "verified_bank_account": "409281734201",
+                "verified_ifsc": "HDFC0001428",
+                "verified_bank_label": "HDFC Bank ·•4201",
+                "gstin": "27AABCS1429B1Z5",
+                "active": True,
+            }],
+            purchase_orders=[{"po_id": "PO-B1", "vendor_id": "VND-SHARMA", "currency": "INR", "status": "OPEN"}],
+            po_lines=[{"po_id": "PO-B1", "line_no": 1, "sku_id": "SKU-SHARED-101", "ordered_base_units": 48, "unit_price_minor": 100000}],
+            goods_receipts=[{"grn_id": "GRN-B1", "po_id": "PO-B1", "dock_officer": "B. Officer"}],
+            grn_lines=[{"grn_id": "GRN-B1", "po_id": "PO-B1", "line_no": 1, "sku_id": "SKU-SHARED-101", "received_base_units": 48}],
+        )
+
+        # Re-enrolling conflicting SKU attributes for the same tenant raises ValueError instead of silent ignore.
+        with pytest.raises(ValueError, match="Conflicting SKU enrollment"):
+            seed_mod.enroll_production_reference_data(
+                "org-alpha-cat",
+                catalog_skus=[{
+                    "sku_id": "SKU-SHARED-101",
+                    "vendor_id": "VND-SHARMA",
+                    "name": "Mutated Name",
+                    "aliases": [],
+                    "base_unit": "case",
+                    "pack_conversions": {"pallet": "99", "case": "1"},
+                    "contract_unit_price_minor": 100000,
+                }],
+                vendors=[], purchase_orders=[], po_lines=[], goods_receipts=[], grn_lines=[],
+            )
+
+        # P0-02: re-running init_db() must NEVER backfill synthetic GSTIN onto production vendors.
+        db_mod.init_db()
+        with isolated_conn() as conn:
+            alpha_gstin = conn.execute(
+                "SELECT gstin FROM vendors WHERE tenant_id = 'org-alpha-cat' AND vendor_id = 'VND-SHARMA'"
+            ).fetchone()["gstin"]
+            assert alpha_gstin == ""
+
+        # Retrieval isolation across tenants and demo catalog.
+        alpha_skus = ret_mod.fetch_all_catalog_skus(tenant_id="org-alpha-cat")
+        beta_top, _ = ret_mod.retrieve_top_k_skus("Brass Valve", k=5, tenant_id="org-beta-cat")
+        assert [s["sku_id"] for s in alpha_skus] == ["SKU-SHARED-101"]
+        assert alpha_skus[0]["name"] == "Alpha Titanium Fastener Kit"
+        assert [s["sku_id"] for s in beta_top] == ["SKU-SHARED-101"]
+        assert beta_top[0]["name"] == "Beta Copper Seal Assembly"
+
+        # Alpha settles 2 pallets = 20 cases (10 cases/pallet); Beta settles 2 pallets = 48 cases (24 cases/pallet).
+        import asyncio
+        for tid, po_id, name, sub, tax, tot in (
+            ("org-alpha-cat", "PO-A1", "Alpha Titanium Fastener Kit", 2000000, 360000, 2360000),
+            ("org-beta-cat", "PO-B1", "Beta Copper Seal Assembly", 4800000, 864000, 5664000),
+        ):
+            edi = json.dumps({
+                "schema": "payproof.edi.invoice.v1",
+                "vendor_id": "VND-SHARMA",
+                "vendor_name": "Sharma Industrial Supplies Pvt. Ltd.",
+                "invoice_no": f"INV-{po_id}",
+                "po_number": po_id,
+                "currency": "INR",
+                "lines": [{
+                    "sku_id": "SKU-SHARED-101",
+                    "description": name,
+                    "billed_qty": "2",
+                    "billed_unit": "pallet",
+                    "unit_price_minor": 100000,
+                }],
+                "subtotal_minor": sub,
+                "tax_minor": tax,
+                "total_minor": tot,
+                "remittance_account": "409281734201",
+                "remittance_ifsc": "HDFC0001428",
+            })
+            jid = str(uuid.uuid4())
+            with isolated_conn() as conn:
+                conn.execute(
+                    "INSERT INTO verification_jobs (job_id, tenant_id, payload_sha256, mode, status, raw_text) "
+                    "VALUES (%s, %s, %s, 'operated', 'QUEUED', %s)",
+                    (jid, tid, hashlib.sha256(edi.encode()).hexdigest(), edi),
+                )
+                conn.commit()
+            claimed = worker.claim_next_job("r13-worker", target_job_id=jid)
+            res = asyncio.run(worker.execute_claimed_job(claimed))
+            assert res["status"] == "AUTHORIZED"
+            assert res["verdict"]["authorized_amount_minor"] == tot
+    finally:
+        with db_conn() as conn:
+            conn.execute(sql.SQL("DROP SCHEMA IF EXISTS {} CASCADE").format(sql.Identifier(schema)))
+            conn.commit()
+
+
+@pytest.mark.parametrize(
+    ("name", "description"),
+    [
+        ("edi_pack_ratio_conflict", "Industrial Brass Valve 2-inch (1 pallet = 30 cases)"),
+        ("edi_qty_conflict", "Industrial Brass Valve 2-inch - 44 cases billed"),
+        ("edi_unknown_rate_unit", "Industrial Brass Valve 2-inch @ INR 4,387.50 per crate"),
+        ("edi_bare_unknown_rate", "Industrial Brass Valve 2-inch 4,387.50 per dozen"),
+        ("edi_pallet_rate_mismatch", "Industrial Brass Valve 2-inch @ INR 4,387.50 per pallet"),
+    ],
+)
+@pytest.mark.asyncio
+async def test_r13_structured_edi_description_quantity_and_rate_parity(name, description):
+    tid = f"sec-r13-edidesc-{uuid.uuid4().hex[:6]}"
+    doc = json.loads(STRUCTURED_EDI_JSON)
+    doc["invoice_no"] = f"INV-{name.upper()}"
+    doc["lines"][0]["description"] = description
+    raw = json.dumps(doc, indent=2)
+    job_id = _enqueue_job(tenant_id=tid, raw_text=raw, preset="custom", mode="operated", simulate_upstream_timeout=False)
+    claimed = worker.claim_next_job("r13-edidesc-worker", target_job_id=job_id)
+    try:
+        res = await worker.execute_claimed_job(claimed)
+        assert res["status"] == "BLOCKED"
+        assert res["verdict"]["reason_code"] == "INSUFFICIENT_EVIDENCE"
+        _assert_zero_disbursement(tid, "PO-7790")
+    finally:
+        with db_conn() as conn:
+            conn.execute("DELETE FROM sandbox_tenants WHERE tenant_id = %s", (tid,))
+            conn.commit()
+
+
+@pytest.mark.asyncio
+async def test_r13_structured_gstin_alias_conflict_and_compact_json_partition():
+    tids: list[str] = []
+    try:
+        # Conflicting vendor_gstin vs gstin aliases must block even when one matches registry.
+        tid_conflict = f"sec-r13-gstin-conf-{uuid.uuid4().hex[:6]}"
+        tids.append(tid_conflict)
+        doc_conf = json.loads(STRUCTURED_EDI_JSON)
+        doc_conf["invoice_no"] = "INV-GSTIN-CONFLICT"
+        doc_conf["vendor_gstin"] = "27AABCS1429B1Z5"
+        doc_conf["gstin"] = "29AABCA8810K1Z2"
+        jid_conf = _enqueue_job(
+            tenant_id=tid_conflict,
+            raw_text=json.dumps(doc_conf),
+            preset="custom",
+            mode="operated",
+            simulate_upstream_timeout=False,
+        )
+        res_conf = await worker.execute_claimed_job(worker.claim_next_job("r13-gstin", target_job_id=jid_conf))
+        assert res_conf["status"] == "BLOCKED"
+        assert res_conf["verdict"]["reason_code"] == "UNKNOWN_SUPPLIER"
+        _assert_zero_disbursement(tid_conflict, "PO-7790")
+
+        # Compact single-line JSON with non-matching buyer_gstin + valid vendor_gstin must partition cleanly and AUTHORIZE.
+        tid_ok = f"sec-r13-gstin-ok-{uuid.uuid4().hex[:6]}"
+        tids.append(tid_ok)
+        doc_ok = json.loads(STRUCTURED_EDI_JSON)
+        doc_ok["invoice_no"] = "INV-COMPACT-BUYER"
+        doc_ok["buyer_gstin"] = "29AABCA8810K1Z2"
+        doc_ok["vendor_gstin"] = "27AABCS1429B1Z5"
+        jid_ok = _enqueue_job(
+            tenant_id=tid_ok,
+            raw_text=json.dumps(doc_ok, separators=(",", ":")),
+            preset="custom",
+            mode="operated",
+            simulate_upstream_timeout=False,
+        )
+        res_ok = await worker.execute_claimed_job(worker.claim_next_job("r13-gstin", target_job_id=jid_ok))
+        assert res_ok["status"] == "AUTHORIZED"
+
+        # Compact single-line JSON with matching buyer_gstin + mismatched vendor_gstin must BLOCK.
+        tid_bad = f"sec-r13-gstin-bad-{uuid.uuid4().hex[:6]}"
+        tids.append(tid_bad)
+        doc_bad = json.loads(STRUCTURED_EDI_JSON)
+        doc_bad["invoice_no"] = "INV-COMPACT-BAD"
+        doc_bad["buyer_gstin"] = "27AABCS1429B1Z5"
+        doc_bad["vendor_gstin"] = "29AABCA8810K1Z2"
+        jid_bad = _enqueue_job(
+            tenant_id=tid_bad,
+            raw_text=json.dumps(doc_bad, separators=(",", ":")),
+            preset="custom",
+            mode="operated",
+            simulate_upstream_timeout=False,
+        )
+        res_bad = await worker.execute_claimed_job(worker.claim_next_job("r13-gstin", target_job_id=jid_bad))
+        assert res_bad["status"] == "BLOCKED"
+        assert res_bad["verdict"]["reason_code"] == "UNKNOWN_SUPPLIER"
+        _assert_zero_disbursement(tid_bad, "PO-7790")
+    finally:
+        with db_conn() as conn:
+            conn.execute("DELETE FROM sandbox_tenants WHERE tenant_id = ANY(%s)", (tids,))
+            conn.commit()
+
+
+def test_r13_terminal_blocked_and_contention_loser_expired_lease_rejection(monkeypatch):
+    from payproof.verification import kernel as kernel_mod
+
+    tid = f"sec-r13-term-lease-{uuid.uuid4().hex[:6]}"
+    job_a = _enqueue_job(tenant_id=tid, raw_text=STRUCTURED_EDI_JSON, preset="custom", mode="operated", simulate_upstream_timeout=False)
+    job_b = _enqueue_job(tenant_id=tid, raw_text=STRUCTURED_EDI_JSON, preset="custom", mode="operated", simulate_upstream_timeout=False)
+    try:
+        # 1) Non-financial BLOCKED verdict must be rejected when lease expires before _persist_job_in_tx.
+        claimed_a = worker.claim_next_job("term-lease-1", target_job_id=job_a)
+        bad_doc = json.loads(STRUCTURED_EDI_JSON)
+        bad_doc["vendor_id"] = "VND-UNKNOWN"
+        bad_raw = json.dumps(bad_doc)
+        scrub_bad = scrub_pii(bad_raw)
+        ext_bad = try_parse_structured_edi(bad_raw, scrub_bad)
+
+        orig_eval = kernel_mod._evaluate_in_tx
+
+        def expire_during_blocked(cur, jid, *args, **kwargs):
+            v = orig_eval(cur, jid, *args, **kwargs)
+            cur.execute("UPDATE verification_jobs SET lease_until = clock_timestamp() - INTERVAL '1 second' WHERE job_id = %s", (jid,))
+            return v
+
+        monkeypatch.setattr(kernel_mod, "_evaluate_in_tx", expire_during_blocked)
+        res_blocked_stale = kernel_mod.evaluate_and_commit(
+            job_id=job_a,
+            tenant_id=tid,
+            fencing_token=claimed_a["fencing_token"],
+            scrub=scrub_bad,
+            extraction=ext_bad,
+            job_update_fields={"commit_sha": "sha-test"},
+        )
+        monkeypatch.setattr(kernel_mod, "_evaluate_in_tx", orig_eval)
+        assert res_blocked_stale.stale_rejected is True
+        with db_conn() as conn:
+            assert conn.execute("SELECT status FROM verification_jobs WHERE job_id = %s", (job_a,)).fetchone()["status"] == "PROCESSING"
+
+        # 2) Duplicate contention loser must fail closed when lease expires before final commit.
+        scrub_good = scrub_pii(STRUCTURED_EDI_JSON)
+        ext_good = try_parse_structured_edi(STRUCTURED_EDI_JSON, scrub_good)
+        # First authorize job_a legitimately (after refreshing lease).
+        with db_conn() as conn:
+            conn.execute("UPDATE verification_jobs SET lease_until = clock_timestamp() + INTERVAL '60 seconds' WHERE job_id = %s", (job_a,))
+            conn.commit()
+        res_first = kernel_mod.evaluate_and_commit(
+            job_id=job_a,
+            tenant_id=tid,
+            fencing_token=claimed_a["fencing_token"],
+            scrub=scrub_good,
+            extraction=ext_good,
+            job_update_fields={"commit_sha": "sha-test"},
+        )
+        assert res_first.status == "AUTHORIZED"
+
+        claimed_b = worker.claim_next_job("term-lease-2", target_job_id=job_b)
+        monkeypatch.setattr(kernel_mod, "_evaluate_in_tx", expire_during_blocked)
+        res_loser_stale = kernel_mod.evaluate_and_commit(
+            job_id=job_b,
+            tenant_id=tid,
+            fencing_token=claimed_b["fencing_token"],
+            scrub=scrub_good,
+            extraction=ext_good,
+            job_update_fields={"commit_sha": "sha-test"},
+        )
+        monkeypatch.setattr(kernel_mod, "_evaluate_in_tx", orig_eval)
+        assert res_loser_stale.stale_rejected is True
+        with db_conn() as conn:
+            assert conn.execute("SELECT status FROM verification_jobs WHERE job_id = %s", (job_b,)).fetchone()["status"] == "PROCESSING"
+    finally:
+        with db_conn() as conn:
+            conn.execute("DELETE FROM sandbox_tenants WHERE tenant_id = %s", (tid,))
+            conn.commit()
+
+
+def test_r13_reserved_production_llm_budget_demo_metrics_and_strict_edi_json(monkeypatch):
+    from contextlib import contextmanager
+    import psycopg
+    from psycopg import sql
+    from psycopg.rows import dict_row
+    from fastapi.testclient import TestClient
+    import main as main_mod
+    from benchmarks import run_ablation
+    from payproof.extraction import extractor as ext_mod
+    from payproof.ledger import db as db_mod, seed as seed_mod
+    from payproof.telemetry import otlp as otlp_mod
+    from payproof.verification import kernel as kernel_mod
+
+    # P1-06: escaped malformed EDI & strict duplicate-key provider output parsing.
+    escaped_malformed = '{"\\u0073chema": "\\u0070ayproof.edi.invoice.v1", "broken": }'
+    scrub_esc = scrub_pii(escaped_malformed)
+    import asyncio
+    for mode in ("operated", "reference"):
+        out_esc = asyncio.run(
+            ext_mod.extract_invoice("t-esc", hashlib.sha256(escaped_malformed.encode()).hexdigest(), scrub_esc, mode=mode)
+        )
+        assert out_esc.parsed_format == "malformed_edi_json"
+        assert out_esc.provider_attempts == 0
+
+    dup_resp = httpx.Response(
+        200,
+        json={
+            "choices": [{
+                "message": {
+                    "content": '{"lines":[{"sku_id":"SKU-VALVE-204","billed_qty":"2","billed_unit":"pallet","unit_price_minor":438750}],"subtotal_minor":1,"tax_minor":1,"total_minor":2,"total_minor":999}'
+                }
+            }]
+        },
+    )
+    assert ext_mod._parse_provider_invoice(dup_resp) is None
+
+    schema = f"r13_ops_{uuid.uuid4().hex[:8]}"
+    with db_conn() as conn:
+        conn.execute(sql.SQL("CREATE SCHEMA {}").format(sql.Identifier(schema)))
+        conn.commit()
+
+    @contextmanager
+    def isolated_conn():
+        with psycopg.connect(db_mod.get_dsn(), row_factory=dict_row, options=f"-c search_path={schema},public") as c:
+            yield c
+
+    try:
+        for mod in (db_mod, seed_mod, kernel_mod, otlp_mod, worker, main_mod):
+            monkeypatch.setattr(mod, "db_conn", isolated_conn, raising=False)
+        monkeypatch.setattr(db_mod, "_pg_trgm_available", None)
+        db_mod.init_db()
+        seed_mod.ensure_catalog_seeded()
+
+        monkeypatch.setenv("SKIP_DB_INIT", "true")
+        monkeypatch.setenv("RUN_SYNC_IN_TEST", "true")
+        monkeypatch.setenv("DISABLE_REMOTE_OTLP", "true")
+        monkeypatch.setenv("PAYPROOF_TENANT_KEYS_JSON", json.dumps({"prod-r13-k": "org-r13-ops"}))
+
+        seed_mod.provision_production_tenant("org-r13-ops")
+        seed_mod.enroll_production_reference_data(
+            "org-r13-ops",
+            catalog_skus=[{
+                "sku_id": "SKU-VALVE-204",
+                "vendor_id": "VND-SHARMA",
+                "name": "Industrial Brass Valve 2-inch",
+                "aliases": ["2-inch brass gate valve", "IBV-204"],
+                "base_unit": "case",
+                "pack_conversions": {"pallet": "24", "case": "1", "half_pallet": "12"},
+                "contract_unit_price_minor": 438750,
+            }],
+            vendors=[{
+                "vendor_id": "VND-SHARMA",
+                "legal_name": "Sharma Industrial Supplies Pvt. Ltd.",
+                "verified_bank_account": "409281734201",
+                "verified_ifsc": "HDFC0001428",
+                "verified_bank_label": "HDFC Bank ·•4201",
+                "gstin": "27AABCS1429B1Z5",
+                "active": True,
+            }],
+            purchase_orders=[{"po_id": "PO-7790", "vendor_id": "VND-SHARMA", "currency": "INR", "status": "OPEN"}],
+            po_lines=[{"po_id": "PO-7790", "line_no": 1, "sku_id": "SKU-VALVE-204", "ordered_base_units": 48, "unit_price_minor": 438750}],
+            goods_receipts=[{"grn_id": "GRN-4099", "po_id": "PO-7790", "dock_officer": "K. Nair"}],
+            grn_lines=[{"grn_id": "GRN-4099", "po_id": "PO-7790", "line_no": 1, "sku_id": "SKU-VALVE-204", "received_base_units": 48}],
+        )
+
+        with TestClient(main_mod.app) as client:
+            before_metrics = client.get("/api/operate/metrics").json()
+            assert before_metrics["metrics_scope"] == "demo_only"
+
+            r_prod = client.post(
+                "/api/runs",
+                headers={"Authorization": "Bearer prod-r13-k"},
+                json={"preset": "structured_fastpath", "mode": "operated", "wait_ms": 5000},
+            )
+            assert r_prod.status_code == 200 and r_prod.json()["status"] == "AUTHORIZED"
+
+            # P1-03: Public /api/operate/metrics must exclude production org-* jobs and tokens.
+            after_prod_metrics = client.get("/api/operate/metrics").json()
+            assert after_prod_metrics["live_stats"] == before_metrics["live_stats"]
+
+            # P1-04: Exhaust MAX_DEMO_LLM_CALLS while reserving production capacity.
+            monkeypatch.setenv("RUN_SYNC_IN_TEST", "false")
+            monkeypatch.setattr(worker, "MAX_GLOBAL_LLM_CALLS", 10)
+            monkeypatch.setattr(worker, "MAX_DEMO_LLM_CALLS", 1)
+            r_demo = client.post(
+                "/api/runs",
+                headers={"X-Sandbox-Run-Id": "demo-budget-1"},
+                json={"preset": "custom", "mode": "operated", "raw_text": "demo sample invoice", "wait_ms": 0},
+            )
+            assert r_demo.status_code == 200
+            c_demo = worker.claim_next_job("r13-cap", target_job_id=r_demo.json()["job_id"])
+            assert worker._reserve_provider_attempt(str(c_demo["job_id"]), int(c_demo["fencing_token"])) is True
+
+            r_demo2 = client.post(
+                "/api/runs",
+                headers={"X-Sandbox-Run-Id": "demo-budget-2"},
+                json={"preset": "custom", "mode": "operated", "raw_text": "demo sample invoice 2", "wait_ms": 0},
+            )
+            assert r_demo2.status_code == 200
+            c_demo2 = worker.claim_next_job("r13-cap", target_job_id=r_demo2.json()["job_id"])
+            assert worker._reserve_provider_attempt(str(c_demo2["job_id"]), int(c_demo2["fencing_token"])) is False
+
+            # Production org-* still reserves an attempt from reserved global headroom!
+            r_prod2 = client.post(
+                "/api/runs",
+                headers={"Authorization": "Bearer prod-r13-k"},
+                json={"preset": "custom", "mode": "operated", "raw_text": "prod invoice sample", "wait_ms": 0},
+            )
+            assert r_prod2.status_code == 200
+            c_prod2 = worker.claim_next_job("r13-cap", target_job_id=r_prod2.json()["job_id"])
+            assert worker._reserve_provider_attempt(str(c_prod2["job_id"]), int(c_prod2["fencing_token"])) is True
+
+        # P1-02: Per-SKU debit delta verification in _reconcile_database catches tampered paid_base_units.
+        tid_rec = "demo-reconcile-r13"
+        jid_rec = str(uuid.uuid4())
+        seed_mod.ensure_tenant_seeded(tid_rec)
+        with isolated_conn() as conn:
+            conn.execute(
+                "INSERT INTO verification_jobs (job_id, tenant_id, payload_sha256, mode, status, raw_text) "
+                "VALUES (%s, %s, %s, 'operated', 'QUEUED', %s)",
+                (jid_rec, tid_rec, hashlib.sha256(STRUCTURED_EDI_JSON.encode()).hexdigest(), STRUCTURED_EDI_JSON),
+            )
+            conn.commit()
+        claimed_rec = worker.claim_next_job("r13-reconcile", target_job_id=jid_rec)
+        res_rec = asyncio.run(worker.execute_claimed_job(claimed_rec))
+        assert res_rec["status"] == "AUTHORIZED"
+
+        reconcile_workload = [{
+            "name": "structured_edi_po-7790_0",
+            "expected": "AUTHORIZED",
+            "expected_amount_minor": 24850800,
+            "expected_po_id": "PO-7790",
+            "expected_sku_id": "SKU-VALVE-204",
+            "expected_debit_base_units": "48",
+            "expected_currency": "INR",
+            "expected_ifsc": "HDFC0001428",
+            "expected_bank_last4": "4201",
+        }]
+        arm = {
+            "mode": "operated",
+            "items": [{
+                "name": "structured_edi_po-7790_0",
+                "expected": "AUTHORIZED",
+                "expected_po_id": "PO-7790",
+                "expected_sku_id": "SKU-VALVE-204",
+                "expected_debit_base_units": "48",
+                "expected_currency": "INR",
+                "expected_ifsc": "HDFC0001428",
+                "expected_bank_last4": "4201",
+                "attempt_records": [{
+                    "tenant_id": tid_rec,
+                    "job_id": jid_rec,
+                    "status": "AUTHORIZED",
+                    "authorized_amount_minor": 24850800,
+                }],
+            }],
+        }
+        from urllib.parse import quote
+        opt = quote(f"-c search_path={schema},public")
+        schema_dsn = db_mod.get_dsn() + (f"&options={opt}" if "?" in db_mod.get_dsn() else f"?options={opt}")
+        rec_ok = run_ablation._reconcile_database(schema_dsn, [arm], reconcile_workload)
+        assert rec_ok["reconciled"] is True
+        assert rec_ok["beneficiary_and_currency_verified"] is True
+        assert rec_ok["expected_paid_base_units"] == 48.0
+        assert rec_ok["total_paid_base_units"] == 48.0
+
+        with isolated_conn() as conn:
+            conn.execute(
+                "UPDATE po_lines SET paid_base_units = 99 WHERE tenant_id = %s AND po_id = 'PO-7790' AND sku_id = 'SKU-VALVE-204'",
+                (tid_rec,),
+            )
+            conn.commit()
+        rec_bad = run_ablation._reconcile_database(schema_dsn, [arm], reconcile_workload)
+        assert rec_bad["reconciled"] is False
+        assert any("entitlement debit mismatch" in d for d in rec_bad["discrepancies"])
+    finally:
         with db_conn() as conn:
             conn.execute(sql.SQL("DROP SCHEMA IF EXISTS {} CASCADE").format(sql.Identifier(schema)))
             conn.commit()

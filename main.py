@@ -30,6 +30,7 @@ from payproof.ledger.db import close_pool, db_conn, has_pg_trgm, init_db
 from payproof.ledger.seed import ensure_catalog_seeded
 from payproof.worker import (
     CRASH_PROBE_PRESET,
+    MAX_DEMO_LLM_CALLS,
     MAX_GLOBAL_LLM_CALLS,
     MAX_TENANT_LLM_CALLS,
     claim_next_job,
@@ -494,6 +495,7 @@ async def capabilities():
         "policy_version": POLICY_VERSION,
         "auth_mode": os.getenv("PAYPROOF_AUTH_MODE", "demo_sandbox").strip().lower(),
         "max_tenant_llm_calls": MAX_TENANT_LLM_CALLS,
+        "max_demo_llm_calls": MAX_DEMO_LLM_CALLS,
         "max_global_llm_calls": MAX_GLOBAL_LLM_CALLS,
     }
 
@@ -764,7 +766,8 @@ async def _execute_crash_recovery_probe(x_sandbox_run_id: str | None, *, authori
         try:
             return await run_crash_recovery_probe(tenant_prefix)
         except Exception as exc:
-            raise HTTPException(status_code=500, detail=str(exc)) from exc
+            status_code = 429 if "limit exceeded" in str(exc).lower() else 500
+            raise HTTPException(status_code=status_code, detail=str(exc)) from exc
 
     worker_base = os.getenv("WORKER_INTERNAL_URL", "http://verify-worker:8001").rstrip("/")
     internal_headers = {}
@@ -800,6 +803,7 @@ def get_operate_metrics():
             ablation = None
 
     return {
+        "metrics_scope": "demo_only",
         "live_stats": {
             "total_jobs": int(live_stats["total_jobs"]),
             "authorized_jobs": int(live_stats["authorized_jobs"]),

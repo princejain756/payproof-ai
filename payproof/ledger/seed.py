@@ -172,19 +172,46 @@ def enroll_production_reference_data(
                 for sku in catalog_skus:
                     aliases = list(sku.get("aliases") or [])
                     search_text = sku.get("search_text") or f"{sku['sku_id']} {sku['name']} {' '.join(aliases)}"
+                    pack_conv = {str(k): str(v) for k, v in dict(sku["pack_conversions"]).items()}
+                    unit_price_minor = int(sku["contract_unit_price_minor"])
+                    tax_bps = int(sku.get("tax_bps", 1800))
+                    tolerance_bps = int(sku.get("tolerance_bps", 50))
                     cur.execute(
                         """
-                        INSERT INTO catalog_skus (
-                            sku_id, vendor_id, name, aliases, search_text, base_unit,
+                        SELECT vendor_id, name, aliases, base_unit, pack_conversions,
+                               contract_unit_price_minor, tax_bps, tolerance_bps
+                        FROM tenant_catalog_skus
+                        WHERE tenant_id = %s AND sku_id = %s
+                        """,
+                        (clean, sku["sku_id"]),
+                    )
+                    existing_sku = cur.fetchone()
+                    if existing_sku is not None:
+                        existing_pack = {str(k): str(v) for k, v in dict(existing_sku["pack_conversions"] or {}).items()}
+                        if (
+                            existing_sku["vendor_id"] != sku["vendor_id"]
+                            or existing_sku["name"] != sku["name"]
+                            or list(existing_sku["aliases"] or []) != aliases
+                            or existing_sku["base_unit"] != sku["base_unit"]
+                            or existing_pack != pack_conv
+                            or int(existing_sku["contract_unit_price_minor"]) != unit_price_minor
+                            or int(existing_sku["tax_bps"]) != tax_bps
+                            or int(existing_sku["tolerance_bps"]) != tolerance_bps
+                        ):
+                            conn.rollback()
+                            raise ValueError(f"Conflicting SKU enrollment for {clean}/{sku['sku_id']}")
+                        continue
+                    cur.execute(
+                        """
+                        INSERT INTO tenant_catalog_skus (
+                            tenant_id, sku_id, vendor_id, name, aliases, search_text, base_unit,
                             pack_conversions, contract_unit_price_minor, tax_bps, tolerance_bps
-                        ) VALUES (%s, %s, %s, %s, %s, %s, %s::jsonb, %s, %s, %s)
-                        ON CONFLICT (sku_id) DO NOTHING
+                        ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s::jsonb, %s, %s, %s)
                         """,
                         (
-                            sku["sku_id"], sku["vendor_id"], sku["name"], aliases, search_text,
-                            sku["base_unit"], json.dumps(sku["pack_conversions"]),
-                            int(sku["contract_unit_price_minor"]), int(sku.get("tax_bps", 1800)),
-                            int(sku.get("tolerance_bps", 50)),
+                            clean, sku["sku_id"], sku["vendor_id"], sku["name"], aliases, search_text,
+                            sku["base_unit"], json.dumps(pack_conv),
+                            unit_price_minor, tax_bps, tolerance_bps,
                         ),
                     )
             for v in vendors:

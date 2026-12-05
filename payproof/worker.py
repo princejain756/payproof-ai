@@ -30,6 +30,7 @@ HEARTBEAT_SECONDS = 15
 MAX_JOB_ATTEMPTS = 3
 CRASH_PROBE_PRESET = "crash_recovery_test"
 MAX_GLOBAL_LLM_CALLS = int(os.getenv("MAX_GLOBAL_LLM_CALLS", "2500"))
+MAX_DEMO_LLM_CALLS = int(os.getenv("MAX_DEMO_LLM_CALLS", "1750"))
 MAX_TENANT_LLM_CALLS = int(os.getenv("MAX_TENANT_LLM_CALLS", "120"))
 _WORKER_ERROR_VERDICT = {
     "status": "BLOCKED",
@@ -81,7 +82,10 @@ class HealthHandler(BaseHTTPRequestHandler):
             result = asyncio.run(run_crash_recovery_probe(prefix))
             self._send_json(200, result)
         except Exception as exc:
-            self._send_json(500, {"detail": f"Crash recovery probe failed: {type(exc).__name__}"})
+            if "limit exceeded" in str(exc).lower():
+                self._send_json(429, {"detail": str(exc)})
+            else:
+                self._send_json(500, {"detail": f"Crash recovery probe failed: {type(exc).__name__}"})
         finally:
             _crash_probe_sem.release()
 
@@ -115,7 +119,13 @@ def claim_next_job(worker_id: str, lease_seconds: int = LEASE_SECONDS, target_jo
                 (scope_value, MAX_JOB_ATTEMPTS),
             )
             for expired in cur.fetchall():
-                _persist_worker_failure(cur, expired["job_id"], expired["fencing_token"], expired)
+                _persist_worker_failure(
+                    cur,
+                    expired["job_id"],
+                    expired["fencing_token"],
+                    expired,
+                    require_active_lease=False,
+                )
 
             cur.execute(
                 f"""
@@ -218,6 +228,17 @@ def recent_provider_attempts(cur) -> int:
     return int(cur.fetchone()["attempts"])
 
 
+def recent_demo_provider_attempts(cur) -> int:
+    cur.execute("""
+        SELECT COUNT(*) AS attempts
+        FROM provider_usage_ledger pul
+        JOIN sandbox_tenants st ON st.tenant_id = pul.tenant_id
+        WHERE st.is_demo IS TRUE
+          AND pul.recorded_at > clock_timestamp() - INTERVAL '24 hours'
+    """)
+    return int(cur.fetchone()["attempts"])
+
+
 def recent_tenant_provider_attempts(cur, tenant_id: str) -> int:
     cur.execute(
         """
@@ -231,15 +252,17 @@ def recent_tenant_provider_attempts(cur, tenant_id: str) -> int:
 
 
 def _reserve_provider_attempt(job_id: str, fencing_token: int) -> bool:
-    # Serialize the global and per-tenant budget check across workers and record usage permanently before sending.
+    # Serialize global, reserved-production-headroom, and per-tenant quotas before sending.
     with db_conn() as conn:
         with conn.cursor() as cur:
             cur.execute("SELECT pg_advisory_xact_lock(794102)")
             cur.execute(
                 """
-                SELECT tenant_id FROM verification_jobs
-                WHERE job_id = %s AND fencing_token = %s AND status = 'PROCESSING'
-                  AND lease_until IS NOT NULL AND lease_until > clock_timestamp()
+                SELECT vj.tenant_id, st.is_demo
+                FROM verification_jobs vj
+                JOIN sandbox_tenants st ON st.tenant_id = vj.tenant_id
+                WHERE vj.job_id = %s AND vj.fencing_token = %s AND vj.status = 'PROCESSING'
+                  AND vj.lease_until IS NOT NULL AND vj.lease_until > clock_timestamp()
                 """,
                 (job_id, fencing_token),
             )
@@ -249,6 +272,7 @@ def _reserve_provider_attempt(job_id: str, fencing_token: int) -> bool:
             if (
                 recent_provider_attempts(cur) >= MAX_GLOBAL_LLM_CALLS
                 or recent_tenant_provider_attempts(cur, row["tenant_id"]) >= MAX_TENANT_LLM_CALLS
+                or (row["is_demo"] is True and recent_demo_provider_attempts(cur) >= MAX_DEMO_LLM_CALLS)
             ):
                 return False
             cur.execute(
@@ -302,7 +326,11 @@ def _worker_failure(job: dict) -> bool | None:
             ):
                 return None
             if current["attempt_count"] >= MAX_JOB_ATTEMPTS:
-                _persist_worker_failure(cur, job["job_id"], job["fencing_token"], current)
+                if not _persist_worker_failure(
+                    cur, job["job_id"], job["fencing_token"], current, require_active_lease=True
+                ):
+                    conn.rollback()
+                    return None
                 return True
             cur.execute(
                 """
@@ -314,14 +342,15 @@ def _worker_failure(job: dict) -> bool | None:
             return False
 
 
-def _persist_worker_failure(cur, job_id, fencing_token, usage):
-    _persist_job_in_tx(
+def _persist_worker_failure(cur, job_id, fencing_token, usage, *, require_active_lease: bool = True) -> bool:
+    return _persist_job_in_tx(
         cur, job_id, fencing_token, "BLOCKED", _WORKER_ERROR_VERDICT,
         {
             "commit_sha": GIT_SHA,
             "policy_version": POLICY_VERSION,
             "estimated_tariff_usd": compute_tariff_usd(usage["prompt_tokens"], usage["completion_tokens"]),
         },
+        require_active_lease=require_active_lease,
     )
 
 
@@ -492,7 +521,11 @@ def _persist_worker_result(job_id, fencing_token, verdict, fields):
             )
             if cur.fetchone() is None:
                 return False
-            _persist_job_in_tx(cur, job_id, fencing_token, verdict["status"], verdict, fields)
+            if not _persist_job_in_tx(
+                cur, job_id, fencing_token, verdict["status"], verdict, fields, require_active_lease=True
+            ):
+                conn.rollback()
+                return False
             return True
 
 

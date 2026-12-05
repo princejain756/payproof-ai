@@ -72,12 +72,27 @@ def _no_duplicate_keys(pairs: list[tuple[str, object]]) -> dict:
 
 
 _EDI_SCHEMA_ID_RE = re.compile(r'"schema"\s*:\s*"payproof\.edi\.invoice\.v1"')
+_EDI_GSTIN_VALUE_RE = re.compile(r"\b([0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z])\b")
+
+
+def _unescape_json_unicode(raw_text: str) -> str:
+    def _repl(match: re.Match[str]) -> str:
+        code = int(match.group(1), 16)
+        return chr(code) if not (0xD800 <= code <= 0xDFFF) else match.group(0)
+
+    return re.sub(r"\\u([0-9a-fA-F]{4})", _repl, raw_text)
 
 
 def _edi_payload(raw_text: str) -> dict | None:
     if not raw_text.lstrip().startswith("{"):
         return None
-    looks_like_edi = bool(_EDI_SCHEMA_ID_RE.search(raw_text) or "payproof.edi.invoice.v1" in raw_text)
+    unescaped = _unescape_json_unicode(raw_text) if "\\u" in raw_text else raw_text
+    looks_like_edi = bool(
+        _EDI_SCHEMA_ID_RE.search(raw_text)
+        or "payproof.edi.invoice.v1" in raw_text
+        or _EDI_SCHEMA_ID_RE.search(unescaped)
+        or "payproof.edi.invoice.v1" in unescaped
+    )
     try:
         payload = json.loads(raw_text, object_pairs_hook=_no_duplicate_keys)
     except (ValueError, RecursionError) as exc:
@@ -211,12 +226,32 @@ def _parse_edi_fields(payload: dict) -> dict | None:
     for key in ("vendor_id", "vendor_name", "invoice_no", "po_number", "currency"):
         if not isinstance(payload.get(key), str) or not payload[key].strip():
             return None
-    for key in ("remittance_account", "remittance_ifsc", "buyer_gstin"):
+    for key in ("remittance_account", "remittance_ifsc", "buyer_gstin", "vendor_gstin", "gstin"):
         if key in payload and payload[key] is not None and not isinstance(payload[key], str):
             return None
-    gstin_val = payload.get("vendor_gstin", payload.get("gstin"))
-    if gstin_val is not None and not isinstance(gstin_val, str):
-        return None
+    vg = (payload.get("vendor_gstin") or "").strip().upper()
+    gg = (payload.get("gstin") or "").strip().upper()
+    edi_gstin_conflict = bool(vg and gg and vg != gg)
+    gstin_val = vg or gg or None
+    buyer_gstin = (payload.get("buyer_gstin") or "").strip().upper() or None
+    supplier_gstins: list[str] = []
+    for raw_g in (vg, gg):
+        if raw_g and raw_g not in supplier_gstins:
+            supplier_gstins.append(raw_g)
+    for text_val in (
+        str(payload.get("vendor_name") or ""),
+        str(payload.get("invoice_no") or ""),
+        str(payload.get("po_number") or ""),
+        *(
+            f"{item.get('sku_id') or ''} {item.get('description') or ''}"
+            for item in (payload.get("lines") or [])
+            if isinstance(item, dict)
+        ),
+    ):
+        for m in _EDI_GSTIN_VALUE_RE.finditer(text_val.upper()):
+            tok = m.group(1)
+            if tok not in supplier_gstins:
+                supplier_gstins.append(tok)
     if not _valid_invoice_lines(payload.get("lines")):
         return None
     if any(type(payload.get(key)) is not int for key in ("subtotal_minor", "tax_minor", "total_minor")):
@@ -274,6 +309,9 @@ def _parse_edi_fields(payload: dict) -> dict | None:
         "vendor_id": str(payload["vendor_id"]),
         "vendor_name": payload["vendor_name"],
         "vendor_gstin": str(gstin_val).strip().upper() if isinstance(gstin_val, str) and gstin_val.strip() else None,
+        "buyer_gstin": buyer_gstin,
+        "supplier_gstins": supplier_gstins,
+        "edi_gstin_conflict": edi_gstin_conflict,
         "invoice_no": str(payload["invoice_no"]),
         "po_number": str(payload["po_number"]),
         "currency": payload["currency"],
@@ -399,9 +437,9 @@ async def extract_invoice(
         )
 
     if use_top5:
-        candidates, ret_engine = retrieve_top_k_skus(scrub.tokenized_text, k=5)
+        candidates, ret_engine = retrieve_top_k_skus(scrub.tokenized_text, k=5, tenant_id=tenant_id)
     else:
-        candidates = fetch_all_catalog_skus()
+        candidates = fetch_all_catalog_skus(tenant_id=tenant_id)
         ret_engine = "full_catalog_250"
 
     sku_lines = "\n".join(
@@ -572,7 +610,7 @@ def _parse_provider_invoice(response: httpx.Response) -> dict | None:
         if not clean.startswith("{"):
             match = re.search(r"\{.*\}", clean, re.S)
             clean = match.group() if match else ""
-        parsed = json.loads(clean)
+        parsed = json.loads(clean, object_pairs_hook=_no_duplicate_keys)
     except (KeyError, IndexError, ValueError, TypeError, RecursionError):
         return None
     if (

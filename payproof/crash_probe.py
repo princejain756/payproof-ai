@@ -21,6 +21,44 @@ async def run_crash_recovery_probe(tenant_prefix: str) -> dict:
     """Spawn a disposable worker, kill mid-flight, reclaim lease, settle atomically, and check stale token rejection."""
     tid = f"diag-crash-{uuid.uuid4().hex[:8]}"
     t0 = time.perf_counter()
+    with db_conn() as conn:
+        with conn.cursor() as cur:
+            cur.execute("SELECT pg_advisory_xact_lock(794104, 0)")
+            cur.execute(
+                """
+                SELECT
+                    COUNT(*) FILTER (WHERE vj.tenant_id LIKE 'diag-crash-%%') AS diag_inflight,
+                    COUNT(*) AS global_demo_inflight
+                FROM verification_jobs vj
+                JOIN sandbox_tenants st ON st.tenant_id = vj.tenant_id
+                WHERE st.is_demo IS TRUE
+                  AND vj.status IN ('QUEUED', 'PROCESSING')
+                """
+            )
+            q_counts = cur.fetchone()
+            if int(q_counts["diag_inflight"]) >= 10:
+                raise RuntimeError("Diagnostic crash probe queue limit exceeded")
+            if int(q_counts["global_demo_inflight"]) >= 200:
+                raise RuntimeError("Global demo queue limit exceeded")
+            cur.execute(
+                """
+                SELECT COUNT(*) AS demo_tenants
+                FROM sandbox_tenants
+                WHERE is_demo IS TRUE
+                  AND (expires_at IS NULL OR expires_at > clock_timestamp())
+                """
+            )
+            if int(cur.fetchone()["demo_tenants"]) >= 2000:
+                raise RuntimeError("Global demo tenant limit exceeded")
+            cur.execute(
+                """
+                INSERT INTO sandbox_tenants (tenant_id, is_demo, expires_at)
+                VALUES (%s, TRUE, clock_timestamp() + INTERVAL '1 hour')
+                ON CONFLICT (tenant_id) DO NOTHING
+                """,
+                (tid,),
+            )
+            conn.commit()
     ensure_tenant_seeded(tid)
     job_id = str(uuid.uuid4())
     trace_id = uuid.uuid4().hex
@@ -28,6 +66,23 @@ async def run_crash_recovery_probe(tenant_prefix: str) -> dict:
     started_ns = time.time_ns()
     with db_conn() as conn:
         with conn.cursor() as cur:
+            cur.execute("SELECT pg_advisory_xact_lock(794104, 0)")
+            cur.execute(
+                """
+                SELECT
+                    COUNT(*) FILTER (WHERE vj.tenant_id LIKE 'diag-crash-%%') AS diag_inflight,
+                    COUNT(*) AS global_demo_inflight
+                FROM verification_jobs vj
+                JOIN sandbox_tenants st ON st.tenant_id = vj.tenant_id
+                WHERE st.is_demo IS TRUE
+                  AND vj.status IN ('QUEUED', 'PROCESSING')
+                """
+            )
+            q_counts = cur.fetchone()
+            if int(q_counts["diag_inflight"]) >= 10:
+                raise RuntimeError("Diagnostic crash probe queue limit exceeded")
+            if int(q_counts["global_demo_inflight"]) >= 200:
+                raise RuntimeError("Global demo queue limit exceeded")
             cur.execute(
                 """
                 INSERT INTO verification_jobs (

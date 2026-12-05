@@ -21,6 +21,21 @@ CREATE TABLE IF NOT EXISTS catalog_skus (
     tolerance_bps INT NOT NULL DEFAULT 50
 );
 
+CREATE TABLE IF NOT EXISTS tenant_catalog_skus (
+    tenant_id TEXT NOT NULL REFERENCES sandbox_tenants(tenant_id) ON DELETE CASCADE,
+    sku_id TEXT NOT NULL,
+    vendor_id TEXT NOT NULL,
+    name TEXT NOT NULL,
+    aliases TEXT[] NOT NULL DEFAULT '{}',
+    search_text TEXT NOT NULL DEFAULT '',
+    base_unit TEXT NOT NULL,
+    pack_conversions JSONB NOT NULL,
+    contract_unit_price_minor BIGINT NOT NULL,
+    tax_bps INT NOT NULL DEFAULT 1800,
+    tolerance_bps INT NOT NULL DEFAULT 50,
+    PRIMARY KEY (tenant_id, sku_id)
+);
+
 CREATE TABLE IF NOT EXISTS vendors (
     tenant_id TEXT NOT NULL REFERENCES sandbox_tenants(tenant_id) ON DELETE CASCADE,
     vendor_id TEXT NOT NULL,
@@ -47,7 +62,7 @@ CREATE TABLE IF NOT EXISTS po_lines (
     tenant_id TEXT NOT NULL,
     po_id TEXT NOT NULL,
     line_no INT NOT NULL,
-    sku_id TEXT NOT NULL REFERENCES catalog_skus(sku_id),
+    sku_id TEXT NOT NULL,
     ordered_base_units NUMERIC(18, 6) NOT NULL,
     unit_price_minor BIGINT NOT NULL,
     tax_bps INT NOT NULL DEFAULT 1800,
@@ -72,7 +87,7 @@ CREATE TABLE IF NOT EXISTS grn_lines (
     grn_id TEXT NOT NULL,
     po_id TEXT NOT NULL,
     line_no INT NOT NULL,
-    sku_id TEXT NOT NULL REFERENCES catalog_skus(sku_id),
+    sku_id TEXT NOT NULL,
     received_base_units NUMERIC(18, 6) NOT NULL,
     PRIMARY KEY (tenant_id, grn_id, line_no),
     FOREIGN KEY (tenant_id, grn_id) REFERENCES goods_receipts(tenant_id, grn_id) ON DELETE CASCADE

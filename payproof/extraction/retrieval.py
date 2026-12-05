@@ -31,28 +31,90 @@ def _py_similarity(a: str, b: str) -> float:
     return len(ta & tb) / len(ta | tb)
 
 
-def fetch_all_catalog_skus() -> list[dict]:
-    """Return full 250-SKU catalog (names, IDs, aliases only — zero contract prices or PO qty)."""
+def _is_production_tenant(cur, tenant_id: str | None) -> bool:
+    clean = (tenant_id or "").strip()
+    if not clean:
+        return False
+    if clean.lower().startswith("org-"):
+        return True
+    cur.execute("SELECT is_demo FROM sandbox_tenants WHERE tenant_id = %s", (clean,))
+    row = cur.fetchone()
+    return row is not None and row["is_demo"] is False
+
+
+def fetch_all_catalog_skus(tenant_id: str | None = None) -> list[dict]:
+    """Return catalog SKUs (names, IDs, aliases only), strictly isolated for production tenants."""
+    clean = (tenant_id or "").strip() or None
     with db_conn() as conn:
         with conn.cursor() as cur:
-            cur.execute(
-                """
-                SELECT sku_id, vendor_id, name, aliases, base_unit
-                FROM catalog_skus
-                ORDER BY sku_id
-                """
-            )
+            if _is_production_tenant(cur, clean):
+                cur.execute(
+                    """
+                    SELECT sku_id, vendor_id, name, aliases, base_unit
+                    FROM tenant_catalog_skus
+                    WHERE tenant_id = %s
+                    ORDER BY sku_id
+                    """,
+                    (clean,),
+                )
+            else:
+                cur.execute(
+                    """
+                    SELECT sku_id, vendor_id, name, aliases, base_unit
+                    FROM catalog_skus
+                    ORDER BY sku_id
+                    """
+                )
             return list(cur.fetchall())
 
 
-def retrieve_top_k_skus(tokenized_text: str, k: int = 5) -> tuple[list[dict], str]:
-    """Return top-k SKU candidates using pg_trgm similarity() or Python trigram fallback."""
+def retrieve_top_k_skus(tokenized_text: str, k: int = 5, tenant_id: str | None = None) -> tuple[list[dict], str]:
+    """Return top-k SKU candidates using pg_trgm similarity() or Python trigram fallback, tenant-isolated."""
     query = _extract_item_query_text(tokenized_text)
+    clean = (tenant_id or "").strip() or None
     if has_pg_trgm():
         try:
             with db_conn() as conn:
                 with conn.cursor() as cur:
+                    is_prod = _is_production_tenant(cur, clean)
                     cur.execute("SET LOCAL pg_trgm.similarity_threshold = 0.05")
+                    if is_prod:
+                        cur.execute(
+                            """
+                            SELECT
+                                sku_id,
+                                vendor_id,
+                                name,
+                                aliases,
+                                base_unit,
+                                GREATEST(
+                                    word_similarity(%s, name),
+                                    similarity(%s, search_text)
+                                ) AS score
+                            FROM tenant_catalog_skus
+                            WHERE tenant_id = %s
+                              AND search_text %% %s
+                            ORDER BY score DESC, sku_id ASC
+                            LIMIT %s
+                            """,
+                            (query, query, clean, query, k),
+                        )
+                        rows = list(cur.fetchall())
+                        if len(rows) < k:
+                            seen = [r["sku_id"] for r in rows]
+                            cur.execute(
+                                """
+                                SELECT sku_id, vendor_id, name, aliases, base_unit, 0.0 AS score
+                                FROM tenant_catalog_skus
+                                WHERE tenant_id = %s
+                                  AND NOT (sku_id = ANY(%s))
+                                ORDER BY sku_id ASC
+                                LIMIT %s
+                                """,
+                                (clean, seen, k - len(rows)),
+                            )
+                            rows.extend(cur.fetchall())
+                        return rows[:k], "pg_trgm"
                     cur.execute(
                         """
                         SELECT
@@ -91,7 +153,7 @@ def retrieve_top_k_skus(tokenized_text: str, k: int = 5) -> tuple[list[dict], st
         except Exception:
             pass
 
-    all_skus = fetch_all_catalog_skus()
+    all_skus = fetch_all_catalog_skus(tenant_id=clean)
     scored = []
     for row in all_skus:
         haystack = f"{row['sku_id']} {row['name']} {' '.join(row.get('aliases') or [])}"

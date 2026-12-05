@@ -104,12 +104,26 @@ def init_db() -> bool:
                             CHECK (status <> 'PROCESSING' OR lease_until IS NOT NULL) NOT VALID;
                     END IF;
                 END $$;
+                ALTER TABLE po_lines DROP CONSTRAINT IF EXISTS po_lines_sku_id_fkey;
+                ALTER TABLE grn_lines DROP CONSTRAINT IF EXISTS grn_lines_sku_id_fkey;
                 ALTER TABLE catalog_skus ADD COLUMN IF NOT EXISTS search_text TEXT NOT NULL DEFAULT '';
                 UPDATE catalog_skus
                 SET search_text = sku_id || ' ' || name || ' ' || array_to_string(aliases, ' ')
                 WHERE search_text = '';
-                UPDATE vendors SET gstin = '27AABCS1429B1Z5' WHERE vendor_id = 'VND-SHARMA' AND gstin = '';
-                UPDATE vendors SET gstin = '29AABCA8810K1Z2' WHERE vendor_id = 'VND-APEX' AND gstin = '';
+                UPDATE vendors v
+                SET gstin = '27AABCS1429B1Z5'
+                FROM sandbox_tenants st
+                WHERE st.tenant_id = v.tenant_id
+                  AND st.is_demo IS TRUE
+                  AND v.vendor_id = 'VND-SHARMA'
+                  AND v.gstin = '';
+                UPDATE vendors v
+                SET gstin = '29AABCA8810K1Z2'
+                FROM sandbox_tenants st
+                WHERE st.tenant_id = v.tenant_id
+                  AND st.is_demo IS TRUE
+                  AND v.vendor_id = 'VND-APEX'
+                  AND v.gstin = '';
                 UPDATE ops_trace_spans
                 SET end_time_ns = COALESCE(end_time_ns, (EXTRACT(EPOCH FROM created_at) * 1000000000)::bigint),
                     start_time_ns = COALESCE(start_time_ns,
@@ -432,18 +446,48 @@ def init_db() -> bool:
                             SELECT COUNT(*) FROM {sch}.worker_heartbeats
                             WHERE last_seen_at > NOW() - INTERVAL '20 seconds'
                         ),
-                        'total_jobs', (SELECT COUNT(*) FROM {sch}.verification_jobs),
+                        'total_jobs', (
+                            SELECT COUNT(*) FROM {sch}.verification_jobs vj
+                            JOIN {sch}.sandbox_tenants st ON st.tenant_id = vj.tenant_id
+                            WHERE st.is_demo IS TRUE
+                        ),
                         'authorized_jobs', (
                             SELECT COUNT(*) FROM {sch}.verification_jobs vj
-                            WHERE vj.status = 'AUTHORIZED'
+                            JOIN {sch}.sandbox_tenants st ON st.tenant_id = vj.tenant_id
+                            WHERE st.is_demo IS TRUE
+                              AND vj.status = 'AUTHORIZED'
                               AND EXISTS (SELECT 1 FROM {sch}.payment_authorizations pa WHERE pa.job_id = vj.job_id)
                         ),
-                        'blocked_jobs', (SELECT COUNT(*) FROM {sch}.verification_jobs WHERE status = 'BLOCKED'),
-                        'degraded_jobs', (SELECT COUNT(*) FROM {sch}.verification_jobs WHERE status = 'HELD_UPSTREAM_DEGRADED'),
-                        'total_prompt_tokens', (SELECT COALESCE(SUM(prompt_tokens), 0) FROM {sch}.verification_jobs),
-                        'total_completion_tokens', (SELECT COALESCE(SUM(completion_tokens), 0) FROM {sch}.verification_jobs),
-                        'total_billed_usd', (SELECT COALESCE(SUM(billed_usd), 0) FROM {sch}.verification_jobs),
-                        'total_tariff_usd', (SELECT COALESCE(SUM(estimated_tariff_usd), 0) FROM {sch}.verification_jobs)
+                        'blocked_jobs', (
+                            SELECT COUNT(*) FROM {sch}.verification_jobs vj
+                            JOIN {sch}.sandbox_tenants st ON st.tenant_id = vj.tenant_id
+                            WHERE st.is_demo IS TRUE AND vj.status = 'BLOCKED'
+                        ),
+                        'degraded_jobs', (
+                            SELECT COUNT(*) FROM {sch}.verification_jobs vj
+                            JOIN {sch}.sandbox_tenants st ON st.tenant_id = vj.tenant_id
+                            WHERE st.is_demo IS TRUE AND vj.status = 'HELD_UPSTREAM_DEGRADED'
+                        ),
+                        'total_prompt_tokens', (
+                            SELECT COALESCE(SUM(vj.prompt_tokens), 0) FROM {sch}.verification_jobs vj
+                            JOIN {sch}.sandbox_tenants st ON st.tenant_id = vj.tenant_id
+                            WHERE st.is_demo IS TRUE
+                        ),
+                        'total_completion_tokens', (
+                            SELECT COALESCE(SUM(vj.completion_tokens), 0) FROM {sch}.verification_jobs vj
+                            JOIN {sch}.sandbox_tenants st ON st.tenant_id = vj.tenant_id
+                            WHERE st.is_demo IS TRUE
+                        ),
+                        'total_billed_usd', (
+                            SELECT COALESCE(SUM(vj.billed_usd), 0) FROM {sch}.verification_jobs vj
+                            JOIN {sch}.sandbox_tenants st ON st.tenant_id = vj.tenant_id
+                            WHERE st.is_demo IS TRUE
+                        ),
+                        'total_tariff_usd', (
+                            SELECT COALESCE(SUM(vj.estimated_tariff_usd), 0) FROM {sch}.verification_jobs vj
+                            JOIN {sch}.sandbox_tenants st ON st.tenant_id = vj.tenant_id
+                            WHERE st.is_demo IS TRUE
+                        )
                     );
                     $fn$;
 
@@ -498,6 +542,47 @@ def init_db() -> bool:
                     CREATE TRIGGER trg_prevent_production_tenant_delete
                         BEFORE UPDATE OR DELETE ON {sch}.sandbox_tenants
                         FOR EACH ROW EXECUTE FUNCTION {sch}.prevent_production_tenant_delete();
+
+                    CREATE OR REPLACE FUNCTION {sch}.enforce_sku_tenant_ownership()
+                    RETURNS TRIGGER
+                    LANGUAGE plpgsql
+                    SET search_path = pg_catalog, {sch}, pg_temp
+                    AS $fn$
+                    DECLARE
+                        v_is_demo BOOLEAN;
+                    BEGIN
+                        SELECT is_demo INTO v_is_demo
+                        FROM {sch}.sandbox_tenants
+                        WHERE tenant_id = NEW.tenant_id;
+
+                        IF EXISTS (
+                            SELECT 1 FROM {sch}.tenant_catalog_skus
+                            WHERE tenant_id = NEW.tenant_id AND sku_id = NEW.sku_id
+                        ) THEN
+                            RETURN NEW;
+                        END IF;
+
+                        IF v_is_demo IS TRUE AND EXISTS (
+                            SELECT 1 FROM {sch}.catalog_skus
+                            WHERE sku_id = NEW.sku_id
+                        ) THEN
+                            RETURN NEW;
+                        END IF;
+
+                        RAISE EXCEPTION 'SKU % is not enrolled for tenant %', NEW.sku_id, NEW.tenant_id
+                            USING ERRCODE = '23503';
+                    END;
+                    $fn$;
+
+                    DROP TRIGGER IF EXISTS trg_enforce_po_lines_sku_ownership ON {sch}.po_lines;
+                    CREATE TRIGGER trg_enforce_po_lines_sku_ownership
+                        BEFORE INSERT OR UPDATE OF tenant_id, sku_id ON {sch}.po_lines
+                        FOR EACH ROW EXECUTE FUNCTION {sch}.enforce_sku_tenant_ownership();
+
+                    DROP TRIGGER IF EXISTS trg_enforce_grn_lines_sku_ownership ON {sch}.grn_lines;
+                    CREATE TRIGGER trg_enforce_grn_lines_sku_ownership
+                        BEFORE INSERT OR UPDATE OF tenant_id, sku_id ON {sch}.grn_lines
+                        FOR EACH ROW EXECUTE FUNCTION {sch}.enforce_sku_tenant_ownership();
                     """).format(sch=sch_id)
                 )
                 cur.execute(
@@ -532,6 +617,8 @@ def init_db() -> bool:
                 cur.execute("CREATE EXTENSION IF NOT EXISTS pg_trgm")
                 cur.execute("CREATE INDEX IF NOT EXISTS idx_catalog_skus_name_trgm ON catalog_skus USING gin (name gin_trgm_ops)")
                 cur.execute("CREATE INDEX IF NOT EXISTS idx_catalog_skus_search_trgm ON catalog_skus USING gin (search_text gin_trgm_ops)")
+                cur.execute("CREATE INDEX IF NOT EXISTS idx_tenant_catalog_skus_name_trgm ON tenant_catalog_skus USING gin (name gin_trgm_ops)")
+                cur.execute("CREATE INDEX IF NOT EXISTS idx_tenant_catalog_skus_search_trgm ON tenant_catalog_skus USING gin (search_text gin_trgm_ops)")
                 conn.commit()
                 _pg_trgm_available = True
             except Exception:
