@@ -77,6 +77,7 @@ def init_db() -> bool:
                 CREATE INDEX IF NOT EXISTS idx_provider_usage_tenant_recorded ON provider_usage_ledger (tenant_id, recorded_at);
                 CREATE INDEX IF NOT EXISTS idx_provider_usage_demo_recorded ON provider_usage_ledger (is_demo, recorded_at);
                 CREATE UNIQUE INDEX IF NOT EXISTS uq_po_lines_sku ON po_lines (tenant_id, po_id, sku_id);
+                CREATE UNIQUE INDEX IF NOT EXISTS uq_po_tenant_canonical_id ON purchase_orders (tenant_id, UPPER(po_id));
                 UPDATE provider_usage_ledger pul
                 SET is_demo = FALSE
                 FROM sandbox_tenants st
@@ -127,8 +128,16 @@ def init_db() -> bool:
                     IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'fk_po_vendor' AND conrelid = 'purchase_orders'::regclass) THEN
                         ALTER TABLE purchase_orders ADD CONSTRAINT fk_po_vendor FOREIGN KEY (tenant_id, vendor_id) REFERENCES vendors(tenant_id, vendor_id) ON DELETE CASCADE NOT VALID;
                     END IF;
+                    IF EXISTS (
+                        SELECT 1 FROM pg_constraint
+                        WHERE conname = 'chk_po_id_format'
+                          AND conrelid = 'purchase_orders'::regclass
+                          AND pg_get_constraintdef(oid) ~ 'A-Za-z'
+                    ) THEN
+                        ALTER TABLE purchase_orders DROP CONSTRAINT chk_po_id_format;
+                    END IF;
                     IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'chk_po_id_format' AND conrelid = 'purchase_orders'::regclass) THEN
-                        ALTER TABLE purchase_orders ADD CONSTRAINT chk_po_id_format CHECK (po_id ~ '^[A-Za-z0-9][A-Za-z0-9/_-]{0,63}$') NOT VALID;
+                        ALTER TABLE purchase_orders ADD CONSTRAINT chk_po_id_format CHECK (po_id ~ '^[A-Z0-9](?:[A-Z0-9/_-]{0,62}[A-Z0-9])?$') NOT VALID;
                     END IF;
                     IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'chk_po_currency' AND conrelid = 'purchase_orders'::regclass) THEN
                         ALTER TABLE purchase_orders ADD CONSTRAINT chk_po_currency CHECK (currency ~ '^[A-Z]{3}$') NOT VALID;
@@ -979,36 +988,70 @@ def _assert_runtime_privileges(cur, schema_name: str) -> None:
             if has_priv is not (priv in allowed):
                 raise RuntimeError(f"payproof_worker privilege mismatch for {priv} on {qname}: {has_priv}")
 
-    cur.execute(
-        """
-        SELECT column_name
-        FROM information_schema.columns
-        WHERE table_schema = %s AND table_name = 'po_lines'
-        ORDER BY ordinal_position
-        """,
-        (schema_name,),
-    )
-    po_cols = [str(r["column_name"]) for r in cur.fetchall()]
-    if not po_cols:
-        raise RuntimeError("po_lines columns missing during column privilege check")
-    po_qname = f"{schema_name}.po_lines"
-    for col_name in po_cols:
-        cur.execute(
-            "SELECT has_column_privilege('payproof_worker', %s, %s, 'UPDATE') AS ok",
-            (po_qname, col_name),
-        )
-        can_upd = bool(cur.fetchone()["ok"])
-        if can_upd is not (col_name == "paid_base_units"):
-            raise RuntimeError(f"payproof_worker po_lines.{col_name} UPDATE privilege mismatch: {can_upd}")
-
-    allowed_api_rpcs = {
-        "enqueue_sandbox_verification",
-        "get_sandbox_job_bundle",
-        "get_api_health_and_metrics",
+    expected_worker_update_cols: dict[str, set[str] | None] = {
+        "sandbox_tenants": None,
+        "verification_jobs": None,
+        "ops_trace_spans": None,
+        "worker_heartbeats": None,
+        "po_lines": {"paid_base_units"},
     }
     cur.execute(
         """
-        SELECT p.oid::regprocedure::text AS sig, p.proname
+        SELECT table_name, column_name
+        FROM information_schema.columns
+        WHERE table_schema = %s
+          AND table_name = ANY(%s)
+        ORDER BY table_name, ordinal_position
+        """,
+        (schema_name, all_tables),
+    )
+    cols_by_table: dict[str, list[str]] = {}
+    for row in cur.fetchall():
+        cols_by_table.setdefault(str(row["table_name"]), []).append(str(row["column_name"]))
+    for tbl in all_tables:
+        tbl_cols = cols_by_table.get(tbl, [])
+        if not tbl_cols:
+            raise RuntimeError(f"Columns missing for table {tbl} during privilege check")
+        qname = f"{schema_name}.{tbl}"
+        worker_privs = expected_worker_privs.get(tbl, set())
+        allowed_upd_cols = expected_worker_update_cols.get(tbl, set())
+        for col_name in tbl_cols:
+            for col_priv in ("SELECT", "INSERT", "UPDATE", "REFERENCES"):
+                cur.execute(
+                    "SELECT has_column_privilege('payproof_api', %s, %s, %s) AS ok",
+                    (qname, col_name, col_priv),
+                )
+                if cur.fetchone()["ok"]:
+                    raise RuntimeError(f"payproof_api unexpectedly holds {col_priv} on {qname}.{col_name}")
+
+                cur.execute(
+                    "SELECT has_column_privilege('payproof_worker', %s, %s, %s) AS ok",
+                    (qname, col_name, col_priv),
+                )
+                has_col_priv = bool(cur.fetchone()["ok"])
+                if col_priv in ("SELECT", "INSERT"):
+                    expected_col_priv = col_priv in worker_privs
+                elif col_priv == "UPDATE":
+                    expected_col_priv = (
+                        True if allowed_upd_cols is None else col_name in allowed_upd_cols
+                    )
+                else:
+                    expected_col_priv = False
+                if has_col_priv is not expected_col_priv:
+                    raise RuntimeError(
+                        f"payproof_worker {tbl}.{col_name} {col_priv} privilege mismatch: {has_col_priv}"
+                    )
+
+    expected_api_sigs = {
+        "enqueue_sandbox_verification(text, uuid, text, text, text, boolean, boolean, text, text, text, text, uuid, double precision, bigint, bigint)",
+        "get_sandbox_job_bundle(text, uuid)",
+        "get_api_health_and_metrics()",
+    }
+    cur.execute(
+        """
+        SELECT
+            p.oid::regprocedure::text AS sig,
+            p.proname || '(' || oidvectortypes(p.proargtypes) || ')' AS canon_sig
         FROM pg_proc p
         JOIN pg_namespace n ON n.oid = p.pronamespace
         WHERE n.nspname = %s
@@ -1017,21 +1060,21 @@ def _assert_runtime_privileges(cur, schema_name: str) -> None:
               SELECT 1 FROM pg_depend d
               WHERE d.objid = p.oid AND d.deptype = 'e'
           )
-        ORDER BY p.proname
+        ORDER BY p.proname, canon_sig
         """,
         (schema_name,),
     )
     funcs = cur.fetchall()
-    seen_rpcs: set[str] = set()
+    seen_sigs: set[str] = set()
     for fn in funcs:
         sig = str(fn["sig"])
-        proname = str(fn["proname"])
+        canon_sig = str(fn["canon_sig"])
         cur.execute("SELECT has_function_privilege('payproof_api', %s, 'EXECUTE') AS ok", (sig,))
         has_exec = bool(cur.fetchone()["ok"])
-        expected_exec = proname in allowed_api_rpcs
+        expected_exec = canon_sig in expected_api_sigs
         if has_exec is not expected_exec:
-            raise RuntimeError(f"payproof_api EXECUTE privilege mismatch on {sig}: {has_exec}")
+            raise RuntimeError(f"payproof_api EXECUTE privilege mismatch on {sig} ({canon_sig}): {has_exec}")
         if expected_exec:
-            seen_rpcs.add(proname)
-    if seen_rpcs != allowed_api_rpcs:
-        raise RuntimeError(f"Missing expected API RPCs: {allowed_api_rpcs - seen_rpcs}")
+            seen_sigs.add(canon_sig)
+    if seen_sigs != expected_api_sigs:
+        raise RuntimeError(f"Missing expected API RPCs: {expected_api_sigs - seen_sigs}")

@@ -2,6 +2,7 @@
 
 from decimal import Decimal
 import json
+import re
 from payproof.ledger.db import db_conn
 
 _CORE_SKUS = [
@@ -251,31 +252,43 @@ def enroll_production_reference_data(
                             unit_price_minor, tax_bps, tolerance_bps,
                         ),
                     )
+            def _canonical_po_id(raw_po_id: object) -> str:
+                po_val = str(raw_po_id or "").strip()
+                if not re.fullmatch(r"[A-Z0-9](?:[A-Z0-9/_-]{0,62}[A-Z0-9])?", po_val):
+                    conn.rollback()
+                    raise ValueError(
+                        f"PO ID '{po_val}' must be canonical uppercase alphanumeric (optional internal / _ - separators, 1 to 64 chars)"
+                    )
+                return po_val
+
             for po in purchase_orders:
+                po_id_val = _canonical_po_id(po["po_id"])
                 cur_val = po.get("currency", "INR")
                 status_val = po.get("status", "OPEN")
                 cur.execute(
-                    "SELECT vendor_id, currency, status FROM purchase_orders WHERE tenant_id = %s AND po_id = %s",
-                    (clean, po["po_id"]),
+                    "SELECT po_id, vendor_id, currency, status FROM purchase_orders WHERE tenant_id = %s AND UPPER(po_id) = UPPER(%s)",
+                    (clean, po_id_val),
                 )
                 existing_po = cur.fetchone()
                 if existing_po is not None:
                     if (
-                        existing_po["vendor_id"] != po["vendor_id"]
+                        existing_po["po_id"] != po_id_val
+                        or existing_po["vendor_id"] != po["vendor_id"]
                         or existing_po["currency"] != cur_val
                         or existing_po["status"] != status_val
                     ):
                         conn.rollback()
-                        raise ValueError(f"Conflicting PO enrollment for {clean}/{po['po_id']}")
+                        raise ValueError(f"Conflicting PO enrollment for {clean}/{po_id_val}")
                     continue
                 cur.execute(
                     """
                     INSERT INTO purchase_orders (tenant_id, po_id, vendor_id, currency, status)
                     VALUES (%s, %s, %s, %s, %s)
                     """,
-                    (clean, po["po_id"], po["vendor_id"], cur_val, status_val),
+                    (clean, po_id_val, po["vendor_id"], cur_val, status_val),
                 )
             for pl in po_lines:
+                po_id_val = _canonical_po_id(pl["po_id"])
                 line_no = int(pl["line_no"])
                 ordered_qty = Decimal(str(pl["ordered_base_units"]))
                 unit_price_minor = int(pl["unit_price_minor"])
@@ -286,7 +299,7 @@ def enroll_production_reference_data(
                     SELECT sku_id, ordered_base_units, unit_price_minor, tax_bps, tolerance_bps
                     FROM po_lines WHERE tenant_id = %s AND po_id = %s AND line_no = %s
                     """,
-                    (clean, pl["po_id"], line_no),
+                    (clean, po_id_val, line_no),
                 )
                 existing_pl = cur.fetchone()
                 if existing_pl is not None:
@@ -298,7 +311,7 @@ def enroll_production_reference_data(
                         or int(existing_pl["tolerance_bps"]) != tolerance_bps
                     ):
                         conn.rollback()
-                        raise ValueError(f"Conflicting PO line enrollment for {clean}/{pl['po_id']}#{line_no}")
+                        raise ValueError(f"Conflicting PO line enrollment for {clean}/{po_id_val}#{line_no}")
                     continue
                 cur.execute(
                     """
@@ -308,18 +321,19 @@ def enroll_production_reference_data(
                     ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
                     """,
                     (
-                        clean, pl["po_id"], line_no, pl["sku_id"], ordered_qty,
+                        clean, po_id_val, line_no, pl["sku_id"], ordered_qty,
                         unit_price_minor, tax_bps, tolerance_bps,
                     ),
                 )
             for grn in goods_receipts:
+                po_id_val = _canonical_po_id(grn["po_id"])
                 cur.execute(
                     "SELECT po_id, dock_officer FROM goods_receipts WHERE tenant_id = %s AND grn_id = %s",
                     (clean, grn["grn_id"]),
                 )
                 existing_grn = cur.fetchone()
                 if existing_grn is not None:
-                    if existing_grn["po_id"] != grn["po_id"] or existing_grn["dock_officer"] != grn["dock_officer"]:
+                    if existing_grn["po_id"] != po_id_val or existing_grn["dock_officer"] != grn["dock_officer"]:
                         conn.rollback()
                         raise ValueError(f"Conflicting GRN enrollment for {clean}/{grn['grn_id']}")
                     continue
@@ -328,9 +342,10 @@ def enroll_production_reference_data(
                     INSERT INTO goods_receipts (tenant_id, grn_id, po_id, dock_officer)
                     VALUES (%s, %s, %s, %s)
                     """,
-                    (clean, grn["grn_id"], grn["po_id"], grn["dock_officer"]),
+                    (clean, grn["grn_id"], po_id_val, grn["dock_officer"]),
                 )
             for gl in grn_lines:
+                po_id_val = _canonical_po_id(gl["po_id"])
                 line_no = int(gl["line_no"])
                 rec_qty = Decimal(str(gl["received_base_units"]))
                 cur.execute(
@@ -343,7 +358,7 @@ def enroll_production_reference_data(
                 existing_gl = cur.fetchone()
                 if existing_gl is not None:
                     if (
-                        existing_gl["po_id"] != gl["po_id"]
+                        existing_gl["po_id"] != po_id_val
                         or existing_gl["sku_id"] != gl["sku_id"]
                         or Decimal(str(existing_gl["received_base_units"])) != rec_qty
                     ):
@@ -355,7 +370,7 @@ def enroll_production_reference_data(
                     INSERT INTO grn_lines (tenant_id, grn_id, po_id, line_no, sku_id, received_base_units)
                     VALUES (%s, %s, %s, %s, %s, %s)
                     """,
-                    (clean, gl["grn_id"], gl["po_id"], line_no, gl["sku_id"], rec_qty),
+                    (clean, gl["grn_id"], po_id_val, line_no, gl["sku_id"], rec_qty),
                 )
             conn.commit()
 

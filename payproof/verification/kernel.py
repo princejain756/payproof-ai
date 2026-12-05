@@ -1314,8 +1314,7 @@ def _classify_freetext_row(
                     continue
                 has_unrecognized_or_unexempt_col = True
         if has_suspicious_col or (
-            not in_buyer_block
-            and pos_numeric_cells >= 1
+            pos_numeric_cells >= 1
             and (has_unrecognized_or_unexempt_col or pos_numeric_cells >= 2)
         ):
             return "ITEM", True
@@ -1491,11 +1490,12 @@ def _ground_line_item_rows(
             if buyer_lines_skipped >= 10:
                 in_buyer_block = False
 
-        if _is_table_header_row(stripped) and not in_buyer_block:
+        if _is_table_header_row(stripped):
+            in_buyer_block = False
+            buyer_lines_skipped = 0
             in_item_table = True
         elif (
-            in_buyer_block
-            or _DOC_SUMMARY_SEGMENT_RE.fullmatch(stripped)
+            _DOC_SUMMARY_SEGMENT_RE.fullmatch(stripped)
             or _PAYABLE_TOTAL_RE.fullmatch(stripped)
             or _TABLE_EXIT_FOOTER_RE.match(stripped)
         ):
@@ -1661,11 +1661,13 @@ def _evaluate_in_tx(cur, job_id, tenant_id, fencing_token, scrub, extraction, co
                 """
                 SELECT v.* FROM purchase_orders po
                 JOIN vendors v ON v.tenant_id = po.tenant_id AND v.vendor_id = po.vendor_id
-                WHERE po.tenant_id = %s AND po.po_id = %s AND v.active = TRUE
+                WHERE po.tenant_id = %s AND UPPER(po.po_id) = %s AND v.active = TRUE
                 """,
                 (tenant_id, po_id),
             )
-            vendor = cur.fetchone()
+            s_po_matches = cur.fetchall()
+            if len(s_po_matches) == 1:
+                vendor = s_po_matches[0]
         if vendor is None and vendor_name_ext:
             cur.execute("SELECT * FROM vendors WHERE tenant_id = %s AND active = TRUE", (tenant_id,))
             matches = [row for row in cur.fetchall() if vendor_name_ext == _supplier_name(row["legal_name"])]
@@ -1719,7 +1721,9 @@ def _evaluate_in_tx(cur, job_id, tenant_id, fencing_token, scrub, extraction, co
             or any(c.isdigit() for c in enrolled_po)
             or any(sep in enrolled_po for sep in "-/_")
         )
-        if has_structured_shape:
+        if enrolled_po.isdigit():
+            standalone_hit = False
+        elif has_structured_shape:
             standalone_hit = bool(re.search(rf"(?<![\w/-]){esc_po}(?![\w/-])", po_scan_text, re.I))
         else:
             standalone_hit = (
@@ -1734,15 +1738,20 @@ def _evaluate_in_tx(cur, job_id, tenant_id, fencing_token, scrub, extraction, co
     edi_po = str(source_edi.get("po_number") or "").strip().upper() if source_edi is not None else ""
     edi_po_mismatch = bool(source_edi is not None and edi_po != po_id)
     cur.execute(
-        "SELECT * FROM purchase_orders WHERE tenant_id = %s AND po_id = %s AND vendor_id = %s AND status = 'OPEN'",
+        "SELECT * FROM purchase_orders WHERE tenant_id = %s AND UPPER(po_id) = %s AND vendor_id = %s AND status = 'OPEN'",
         (tenant_id, po_id, vendor["vendor_id"]),
     )
-    po = cur.fetchone()
-    p_ok = (po is not None) and (len(conflicting_pos) == 0) and (not edi_po_mismatch)
+    po_matches = cur.fetchall()
+    ambiguous_po = len(po_matches) > 1
+    po = po_matches[0] if len(po_matches) == 1 else None
+    db_po_id = str(po["po_id"]) if po is not None else po_id
+    p_ok = (po is not None) and (not ambiguous_po) and (len(conflicting_pos) == 0) and (not edi_po_mismatch)
     if p_ok and source_edi is None and not gstin_matched:
         invariants[-1].detail += " & PO"
     p_detail = (
-        f"Structured EDI PO {edi_po} disagrees with extracted PO {po_id}"
+        f"Ambiguous purchase order matches in ledger for {po_id}"
+        if ambiguous_po
+        else f"Structured EDI PO {edi_po} disagrees with extracted PO {po_id}"
         if edi_po_mismatch
         else f"Conflicting PO references detected in source document ({', '.join(detected_pos)})"
         if conflicting_pos
@@ -1756,7 +1765,7 @@ def _evaluate_in_tx(cur, job_id, tenant_id, fencing_token, scrub, extraction, co
     ))
     if not p_ok:
         return _blocked_verdict(
-            "CONFLICTING_PO_REFERENCES" if conflicting_pos else "MISSING_PO",
+            "CONFLICTING_PO_REFERENCES" if (conflicting_pos or ambiguous_po) else "MISSING_PO",
             p_detail,
             invariants,
             verified_spans,
@@ -1786,7 +1795,7 @@ def _evaluate_in_tx(cur, job_id, tenant_id, fencing_token, scrub, extraction, co
         ORDER BY pl.line_no
         {lock_sql}
         """,
-        (tenant_id, po_id),
+        (tenant_id, db_po_id),
     )
     po_lines = {row["sku_id"]: row for row in cur.fetchall()}
 
@@ -1800,7 +1809,7 @@ def _evaluate_in_tx(cur, job_id, tenant_id, fencing_token, scrub, extraction, co
         GROUP BY g.grn_id, g.dock_officer, gl.sku_id
         ORDER BY g.grn_id, gl.sku_id
         """,
-        (tenant_id, po_id),
+        (tenant_id, db_po_id),
     )
     grn_rows = cur.fetchall()
     grn_by_sku: dict[str, Fraction] = {}
@@ -2196,7 +2205,7 @@ def _evaluate_in_tx(cur, job_id, tenant_id, fencing_token, scrub, extraction, co
             RETURNING auth_id
             """,
             (
-                uuid.uuid4(), tenant_id, vendor["vendor_id"], norm_inv, po_id,
+                uuid.uuid4(), tenant_id, vendor["vendor_id"], norm_inv, db_po_id,
                 int(computed_grand_total), po["currency"], _mask_acct(trusted_acct),
                 trusted_ifsc, trusted_registry_hash, job_id, fencing_token,
             ),
@@ -2228,7 +2237,7 @@ def _evaluate_in_tx(cur, job_id, tenant_id, fencing_token, scrub, extraction, co
                     UPDATE po_lines SET paid_base_units = paid_base_units + %s
                     WHERE tenant_id = %s AND po_id = %s AND sku_id = %s
                     """,
-                    (Decimal(delta_base.numerator) / delta_base.denominator, tenant_id, po_id, sku_id),
+                    (Decimal(delta_base.numerator) / delta_base.denominator, tenant_id, db_po_id, sku_id),
                 )
 
     invariants.append(InvariantResult(

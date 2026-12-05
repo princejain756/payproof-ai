@@ -61,10 +61,12 @@ CREATE TABLE IF NOT EXISTS purchase_orders (
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     PRIMARY KEY (tenant_id, po_id),
     CONSTRAINT fk_po_vendor FOREIGN KEY (tenant_id, vendor_id) REFERENCES vendors(tenant_id, vendor_id) ON DELETE CASCADE,
-    CONSTRAINT chk_po_id_format CHECK (po_id ~ '^[A-Za-z0-9][A-Za-z0-9/_-]{0,63}$'),
+    CONSTRAINT chk_po_id_format CHECK (po_id ~ '^[A-Z0-9](?:[A-Z0-9/_-]{0,62}[A-Z0-9])?$'),
     CONSTRAINT chk_po_currency CHECK (currency ~ '^[A-Z]{3}$'),
     CONSTRAINT chk_po_status CHECK (status IN ('OPEN', 'CLOSED', 'CANCELLED'))
 );
+
+CREATE UNIQUE INDEX IF NOT EXISTS uq_po_tenant_canonical_id ON purchase_orders (tenant_id, UPPER(po_id));
 
 CREATE TABLE IF NOT EXISTS po_lines (
     tenant_id TEXT NOT NULL,

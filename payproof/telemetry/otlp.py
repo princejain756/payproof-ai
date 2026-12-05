@@ -9,24 +9,11 @@ import uuid
 import httpx
 from psycopg.types.json import Jsonb
 
+from payproof.extraction.scrubber import redact_sensitive_text
 from payproof.ledger.db import db_conn
 
 logger = logging.getLogger(__name__)
 
-_SENSITIVE_DIGIT_RE = re.compile(r"\b\d{9,18}\b")
-_SENSITIVE_DIGIT_SEP_RE = re.compile(r"\b\d{2,6}(?:[\s-]\d{2,6}){1,5}\b")
-_SENSITIVE_IFSC_RE = re.compile(r"\b[A-Z]{4}0[A-Z0-9]{6}\b", re.I)
-_SENSITIVE_IFSC_SEP_RE = re.compile(r"\b[A-Z](?:[\s-]?[A-Z]){3}[\s-]?0(?:[\s-]?[A-Z0-9]){6}\b", re.I)
-_IFSC_SPACE_PROSE_WORDS = frozenset({
-    "CASE", "ITEM", "UNIT", "LINE", "DATE", "CODE", "PAGE", "PART", "STEP", "LOTS",
-    "BAGS", "PACK", "TERM", "DAYS", "YEAR", "FORM", "NOTE", "BILL", "SHIP", "FROM",
-    "PAID", "ZERO", "TIME", "RATE", "AREA", "ZONE", "SITE", "PORT", "TYPE", "SIZE",
-})
-_SENSITIVE_EMAIL_RE = re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b")
-_SENSITIVE_GSTIN_RE = re.compile(r"\b\d{2}[A-Z]{5}\d{4}[A-Z][1-9A-Z]Z[0-9A-Z]\b", re.I)
-_SENSITIVE_IBAN_RE = re.compile(r"\b[A-Z]{2}\d{2}[A-Z0-9]{10,26}\b", re.I)
-_SENSITIVE_IBAN_SEP_RE = re.compile(r"\b[A-Z]{2}\d{2}(?:[\s-]?[A-Z0-9]{2,4}){3,7}(?:[\s-]?[A-Z0-9]{1,4})?\b", re.I)
-_SENSITIVE_PHONE_RE = re.compile(r"(?<!\d)(?:\+91[-\s]?\d{10}|\b[6-9]\d{9}\b)")
 _SENSITIVE_KEY_RE = re.compile(
     r"(?:raw_text|tokenized_text|account|bank|ifsc|iban|gstin|email|phone|secret|password|authorization)",
     re.I,
@@ -37,32 +24,7 @@ def sanitize_value(val, *, key_name: str | None = None):
     if key_name and _SENSITIVE_KEY_RE.search(key_name):
         return "[REDACTED]"
     if isinstance(val, str):
-        s = _SENSITIVE_EMAIL_RE.sub("[REDACTED_EMAIL]", val)
-        s = _SENSITIVE_GSTIN_RE.sub("[REDACTED_GSTIN]", s)
-        s = _SENSITIVE_IBAN_RE.sub("[REDACTED_IBAN]", s)
-        s = _SENSITIVE_IBAN_SEP_RE.sub(
-            lambda m: "[REDACTED_IBAN]" if 14 <= len(re.sub(r"[\s-]+", "", m.group(0))) <= 34 else m.group(0),
-            s,
-        )
-        s = _SENSITIVE_IFSC_RE.sub("[REDACTED_IFSC]", s)
-        s = _SENSITIVE_IFSC_SEP_RE.sub(
-            lambda m: (
-                m.group(0)
-                if (
-                    not _SENSITIVE_IFSC_RE.fullmatch(re.sub(r"[\s-]+", "", m.group(0)))
-                    or (len(m.group(0)) > 4 and m.group(0)[4] == " " and m.group(0)[:4].upper() in _IFSC_SPACE_PROSE_WORDS)
-                )
-                else "[REDACTED_IFSC]"
-            ),
-            s,
-        )
-        s = _SENSITIVE_DIGIT_RE.sub("[REDACTED_ACCT]", s)
-        s = _SENSITIVE_DIGIT_SEP_RE.sub(
-            lambda m: "[REDACTED_ACCT]" if 9 <= len(re.sub(r"[\s-]+", "", m.group(0))) <= 18 else m.group(0),
-            s,
-        )
-        s = _SENSITIVE_PHONE_RE.sub("[REDACTED_PHONE]", s)
-        return s
+        return redact_sensitive_text(val)
     if isinstance(val, dict):
         return {k: sanitize_value(v, key_name=str(k)) for k, v in val.items()}
     if isinstance(val, list):

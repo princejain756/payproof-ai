@@ -8,7 +8,8 @@ from dataclasses import dataclass, field
 _IFSC_RE = re.compile(r"\b([A-Z]{4}0[A-Z0-9]{6})\b", re.I)
 _IFSC_SEP_RE = re.compile(r"\b([A-Z](?:[\s-]?[A-Z]){3}[\s-]?0(?:[\s-]?[A-Z0-9]){6})\b", re.I)
 _IBAN_RE = re.compile(r"\b([A-Z]{2}\d{2}[A-Z0-9]{10,26})\b", re.I)
-_IBAN_SEP_RE = re.compile(r"\b([A-Z]{2}\d{2}(?:[\s-]?[A-Z0-9]{2,4}){3,7}(?:[\s-]?[A-Z0-9]{1,4})?)\b", re.I)
+_IBAN_SEP_RE = re.compile(r"\b([A-Z](?:[\s-]?[A-Z])(?:[\s-]?\d){2}(?:[\s-]?[A-Z0-9]){10,30})\b", re.I)
+_UUID_RE = re.compile(r"\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b", re.I)
 _ACCT_RE = re.compile(r"\b(\d{9,18})\b")
 _ACCT_SEP_RE = re.compile(r"\b(\d{2,6}(?:[\s-]\d{2,6}){1,5})\b")
 _NON_BANK_ID_PREFIX_RE = re.compile(
@@ -60,15 +61,15 @@ _BANK_FIELD_PLACEHOLDERS = frozenset({
 _EMAIL_RE = re.compile(r"\b([A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,})\b")
 _PHONE_RE = re.compile(r"(?<!\d)(\+91[-\s]?\d{10}|\b[6-9]\d{9}\b)")
 _GSTIN_RE = re.compile(r"\b(\d{2}[A-Z]{5}\d{4}[A-Z][1-9A-Z]Z[0-9A-Z])\b", re.I)
-_PO_RE = re.compile(r"(?<![A-Z0-9/_-])(PO-(?=[A-Z0-9/_-]*\d)[A-Z0-9/_-]{0,30}[A-Z0-9])(?![\w/-])", re.I)
+_PO_RE = re.compile(r"(?<![A-Z0-9/_-])(PO-(?=[A-Z0-9/_-]*\d)[A-Z0-9/_-]{0,60}[A-Z0-9])(?![\w/-])", re.I)
 _LABELED_PO_DELIM_RE = re.compile(
     r"\b(?:purchase\s+order|p\.?\s*o\.?)(?:\s+(?:ref(?:erence)?|no\.?|number|id))?\s*[:#]\s*"
-    r"([A-Z0-9](?:[A-Z0-9/_-]{0,30}[A-Z0-9])?)\b",
+    r"([A-Z0-9](?:[A-Z0-9/_-]{0,62}[A-Z0-9])?)\b",
     re.I,
 )
 _LABELED_PO_KEYWORD_RE = re.compile(
     r"\b(?:purchase\s+order|p\.?\s*o\.?)\s+(?:ref(?:erence)?|no\.?|number|id|#)\s*[:#\-]?\s*"
-    r"((?=[A-Z0-9/_-]*\d)[A-Z0-9](?:[A-Z0-9/_-]{0,30}[A-Z0-9])?)\b",
+    r"((?=[A-Z0-9/_-]*\d)[A-Z0-9](?:[A-Z0-9/_-]{0,62}[A-Z0-9])?)\b",
     re.I,
 )
 _PO_STOP_WORDS = frozenset({
@@ -475,9 +476,10 @@ def _iter_edi_json_string_values(raw_text: str) -> list[tuple[str | None, int, i
 
 
 def _collect_pii_and_directive_spans(
-    text: str, *, force_bank_context: bool = False
+    text: str, *, force_bank_context: bool = False, include_unlabeled_acct_sep: bool = False
 ) -> tuple[list[tuple[int, int, str, str, str]], list[tuple[int, int, str, str, str]]]:
     """Return (pii_candidates, directive_candidates) with tuples (start, end, kind, raw_val, canonical_val)."""
+    uuid_spans = [(m.start(), m.end()) for m in _UUID_RE.finditer(text)]
     pii_candidates: list[tuple[int, int, str, str, str]] = []
     for kind, pattern in (
         ("GSTIN", _GSTIN_RE),
@@ -492,19 +494,23 @@ def _collect_pii_and_directive_spans(
     ):
         for m in pattern.finditer(text):
             s, e, val = m.start(1), m.end(1), m.group(1)
+            if kind in ("IFSC", "IFSC_SEP", "IBAN", "IBAN_SEP", "ACCT", "ACCT_SEP") and any(
+                not (e <= us or s >= ue) for us, ue in uuid_spans
+            ):
+                continue
             prefix, line_text = _line_bounds_and_prefix(text, s, e)
             has_bank_ctx = force_bank_context or bool(_BANK_LINE_CONTEXT_RE.search(line_text))
             if kind == "IFSC_SEP":
                 norm = normalize_bank_ref(val)
                 if not _IFSC_RE.fullmatch(norm):
                     continue
-                is_prose_prefix = len(val) > 4 and val[4] == " " and val[:4].upper() in _IFSC_SPACE_PROSE_WORDS
+                prose_head = re.sub(r"[\s-]+", "", val)[:4].upper()
+                is_prose_prefix = len(val) > 4 and bool(re.search(r"[\s-]", val[:5])) and prose_head in _IFSC_SPACE_PROSE_WORDS
                 digit_tail = sum(c.isdigit() for c in norm[5:])
                 if not has_bank_ctx and (
                     _NON_BANK_ID_PREFIX_RE.search(prefix)
                     or is_prose_prefix
                     or digit_tail < 3
-                    or not re.match(r"^[A-Z]{4}[\s-]?0", val, re.I)
                 ):
                     continue
                 pii_candidates.append((s, e, "IFSC", val, norm))
@@ -526,7 +532,7 @@ def _collect_pii_and_directive_spans(
                 pii_candidates.append((s, e, "ACCT", val, normalize_bank_ref(val)))
                 continue
             if kind == "ACCT_SEP":
-                if not has_bank_ctx:
+                if not has_bank_ctx and not include_unlabeled_acct_sep:
                     continue
                 digits = normalize_bank_ref(val)
                 if not (9 <= len(digits) <= 18):
@@ -566,6 +572,25 @@ def _collect_pii_and_directive_spans(
             if val:
                 directive_candidates.append((m.start(), m.end(), "DIRECTIVE", m.group(0), m.group(0)))
     return pii_candidates, directive_candidates
+
+
+def redact_sensitive_text(text: str) -> str:
+    """Redact bank accounts, IFSC, IBAN, GSTIN, emails, and phones in telemetry text using canonical scrubber rules."""
+    if not text:
+        return text
+    pii_candidates, _ = _collect_pii_and_directive_spans(text, include_unlabeled_acct_sep=True)
+    kind_priority = {"GSTIN": 0, "IFSC": 1, "IBAN": 2, "ACCT": 3, "EMAIL": 4, "PHONE": 5}
+    pii_candidates.sort(key=lambda item: (item[0], -(item[1] - item[0]), kind_priority.get(item[2], 9)))
+    out: list[str] = []
+    cursor = 0
+    for start, end, kind, _, _ in pii_candidates:
+        if start < cursor:
+            continue
+        out.append(text[cursor:start])
+        out.append(f"[REDACTED_{kind}]")
+        cursor = end
+    out.append(text[cursor:])
+    return "".join(out)
 
 
 _CURRENCY_SYMBOL_MAP = {

@@ -318,6 +318,30 @@ def test_assert_runtime_privileges_catches_unexpected_drift():
                 _assert_runtime_privileges(cur, sch)
             conn.rollback()
 
+            cur.execute(f"GRANT SELECT (verified_bank_account) ON {sch}.vendors TO payproof_api")
+            with pytest.raises(RuntimeError, match="payproof_api unexpectedly holds SELECT"):
+                _assert_runtime_privileges(cur, sch)
+            conn.rollback()
+
+            cur.execute(f"GRANT UPDATE (po_id) ON {sch}.po_lines TO payproof_worker")
+            with pytest.raises(RuntimeError, match="po_lines.po_id UPDATE privilege mismatch"):
+                _assert_runtime_privileges(cur, sch)
+            conn.rollback()
+
+            cur.execute(f"GRANT UPDATE (vendor_id) ON {sch}.vendors TO payproof_worker")
+            with pytest.raises(RuntimeError, match="vendors.vendor_id UPDATE privilege mismatch"):
+                _assert_runtime_privileges(cur, sch)
+            conn.rollback()
+
+            cur.execute(
+                f"CREATE FUNCTION {sch}.get_sandbox_job_bundle(p_tenant_id TEXT) RETURNS JSONB "
+                "LANGUAGE sql SECURITY DEFINER AS $$ SELECT '{}'::jsonb $$"
+            )
+            cur.execute(f"GRANT EXECUTE ON FUNCTION {sch}.get_sandbox_job_bundle(TEXT) TO payproof_api")
+            with pytest.raises(RuntimeError, match="EXECUTE privilege mismatch"):
+                _assert_runtime_privileges(cur, sch)
+            conn.rollback()
+
             cur.execute(f"GRANT CREATE ON SCHEMA {sch} TO payproof_worker")
             with pytest.raises(RuntimeError, match="CREATE"):
                 _assert_runtime_privileges(cur, sch)
