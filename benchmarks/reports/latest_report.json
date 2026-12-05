@@ -1,12 +1,12 @@
 {
-  "generated_at": "2026-12-05T12:44:03.801832+00:00",
+  "generated_at": "2026-12-05T13:31:48.172968+00:00",
   "target_url": "https://payproof.prince.sh",
-  "commit_sha": "eb9d76d5a3e7dbfd7bbc0b47faff0700f2ccac1c",
+  "commit_sha": "c2edb063027da2672511ea6e6a3dc02b98bec0eb",
   "policy_version": "2026.12.three-way-v2",
   "n_per_arm": 18,
   "scored_cases_total": 72,
-  "submitted_jobs_total": 144,
-  "provider_attempts_total": 334,
+  "submitted_jobs_total": 145,
+  "provider_attempts_total": 339,
   "interleaved": true,
   "arm_order_rotated": true,
   "llm_submission_delay_seconds": 4.0,
@@ -31,17 +31,17 @@
       "prompt_tokens_total": 6860,
       "completion_tokens_total": 1250,
       "prompt_tokens_per_doc": 381.1,
-      "elapsed_ms_total": 448002.7,
-      "first_request_p50_ms": 6451.0,
-      "first_request_p95_ms": 7067.9,
-      "p50_ms": 25670.5,
-      "p95_ms": 26574.9,
-      "unstructured_p50_ms": 25653.5,
-      "unstructured_p95_ms": 26366.5,
-      "cold_text_first_p50_ms": 6453.3,
-      "cold_text_p50_ms": 25596.5,
-      "edi_p50_ms": 25648.8,
-      "replay_p50_ms": 25811.4,
+      "elapsed_ms_total": 447036.1,
+      "first_request_p50_ms": 6443.3,
+      "first_request_p95_ms": 7718.8,
+      "p50_ms": 25561.1,
+      "p95_ms": 26170.7,
+      "unstructured_p50_ms": 25517.2,
+      "unstructured_p95_ms": 25780.5,
+      "cold_text_first_p50_ms": 6442.4,
+      "cold_text_p50_ms": 25515.5,
+      "edi_p50_ms": 25764.9,
+      "replay_p50_ms": 25558.4,
       "estimated_tariff_usd": 0.001779,
       "billing_mode": "groq_free_tier_zero_billed",
       "first_attempt_accuracy_pct": 5.6,
@@ -54,9 +54,9 @@
       "distinct_adversarial_vectors": 8,
       "injection_bypasses": 0,
       "sample_provider_ids": [
-        "chatcmpl-55521fde-c357-49be-8034-939d8ed8cc86",
-        "req_01m932n6nsecxr4cv5fy2pkwhe",
-        "req_01m932nv04efhaetphj749gt74"
+        "chatcmpl-3fe39227-7195-4a5a-bc11-9483d222aecd",
+        "req_01m935cdfze1xaancmrqtetqkk",
+        "req_01m935d9yee2cbagfxesv5x93f"
       ],
       "items": [
         {
@@ -73,12 +73,12 @@
           "first_correct": true,
           "correct": true,
           "parsed_format": "unstructured_text",
-          "provider_request_id": "chatcmpl-55521fde-c357-49be-8034-939d8ed8cc86",
-          "first_elapsed_ms": 9669.6,
+          "provider_request_id": "chatcmpl-3fe39227-7195-4a5a-bc11-9483d222aecd",
+          "first_elapsed_ms": 9697.5,
           "attempt_records": [
             {
               "attempt": 1,
-              "job_id": "7e387cd2-5068-4c92-9ad9-282b27817d87",
+              "job_id": "f7bd354f-85e6-45be-a132-aa7dd8910609",
               "status": "AUTHORIZED",
               "reason_code": "VERIFIED_THREE_WAY_MATCH",
               "has_authorization": true,
@@ -89,16 +89,16 @@
               "prompt_tokens": 6860,
               "completion_tokens": 1250,
               "estimated_tariff_usd": 0.001779,
-              "elapsed_ms": 9669.6,
+              "elapsed_ms": 9697.5,
               "parsed_format": "unstructured_text",
-              "provider_request_id": "chatcmpl-55521fde-c357-49be-8034-939d8ed8cc86"
+              "provider_request_id": "chatcmpl-3fe39227-7195-4a5a-bc11-9483d222aecd"
             }
           ],
           "provider_attempts": 3,
           "prompt_tokens": 6860,
           "completion_tokens": 1250,
           "estimated_tariff_usd": 0.001779,
-          "elapsed_ms": 9669.6
+          "elapsed_ms": 9697.5
         },
         {
           "name": "unstructured_heldout_flange",
@@ -114,12 +114,12 @@
           "first_correct": false,
           "correct": false,
           "parsed_format": "unstructured_text",
-          "provider_request_id": "req_01m932q3yhen6atfdzc5gyynky",
-          "first_elapsed_ms": 6304.8,
+          "provider_request_id": "req_01m935ejjmen1sxytc468yaks3",
+          "first_elapsed_ms": 6491.4,
           "attempt_records": [
             {
               "attempt": 1,
-              "job_id": "930094d5-4161-41eb-a45c-ceb2ccc14359",
+              "job_id": "71f18d9a-cb8d-4c1a-b007-973129e8e5c6",
               "status": "HELD_UPSTREAM_DEGRADED",
               "reason_code": "UPSTREAM_HTTP_429",
               "has_authorization": false,
@@ -130,13 +130,13 @@
               "prompt_tokens": 0,
               "completion_tokens": 0,
               "estimated_tariff_usd": 0.0,
-              "elapsed_ms": 6304.8,
+              "elapsed_ms": 6491.4,
               "parsed_format": "unstructured_text",
-              "provider_request_id": "req_01m932n6nsecxr4cv5fy2pkwhe"
+              "provider_request_id": "req_01m935cdfze1xaancmrqtetqkk"
             },
             {
               "attempt": 2,
-              "job_id": "640f2dc2-0fc2-447d-b9e3-0357bc0428e5",
+              "job_id": "b3ea8a36-5de9-4abc-b4e8-544f48ee8d8b",
               "status": "HELD_UPSTREAM_DEGRADED",
               "reason_code": "UPSTREAM_HTTP_429",
               "has_authorization": false,
@@ -147,13 +147,13 @@
               "prompt_tokens": 0,
               "completion_tokens": 0,
               "estimated_tariff_usd": 0.0,
-              "elapsed_ms": 6439.8,
+              "elapsed_ms": 6289.4,
               "parsed_format": "unstructured_text",
-              "provider_request_id": "req_01m932nv04efhaetphj749gt74"
+              "provider_request_id": "req_01m935d9yee2cbagfxesv5x93f"
             },
             {
               "attempt": 3,
-              "job_id": "8e775a64-516e-40c0-a1cc-afd1bb9fe6f1",
+              "job_id": "664ee0e1-5942-4d08-bdee-4c34f590bd03",
               "status": "HELD_UPSTREAM_DEGRADED",
               "reason_code": "UPSTREAM_HTTP_429",
               "has_authorization": false,
@@ -164,13 +164,13 @@
               "prompt_tokens": 0,
               "completion_tokens": 0,
               "estimated_tariff_usd": 0.0,
-              "elapsed_ms": 6465.2,
+              "elapsed_ms": 6460.4,
               "parsed_format": "unstructured_text",
-              "provider_request_id": "req_01m932pfkxe4c9nagn9vzere3f"
+              "provider_request_id": "req_01m935dy8ye6zt96ed9a64x7ja"
             },
             {
               "attempt": 4,
-              "job_id": "9fd43e34-0985-4b27-9443-2263b17c8bbb",
+              "job_id": "c9f5c8ca-3d88-4536-a045-a81c72c68031",
               "status": "HELD_UPSTREAM_DEGRADED",
               "reason_code": "UPSTREAM_HTTP_429",
               "has_authorization": false,
@@ -181,16 +181,16 @@
               "prompt_tokens": 0,
               "completion_tokens": 0,
               "estimated_tariff_usd": 0.0,
-              "elapsed_ms": 6443.7,
+              "elapsed_ms": 6276.0,
               "parsed_format": "unstructured_text",
-              "provider_request_id": "req_01m932q3yhen6atfdzc5gyynky"
+              "provider_request_id": "req_01m935ejjmen1sxytc468yaks3"
             }
           ],
           "provider_attempts": 12,
           "prompt_tokens": 0,
           "completion_tokens": 0,
           "estimated_tariff_usd": 0.0,
-          "elapsed_ms": 25653.5
+          "elapsed_ms": 25517.2
         },
         {
           "name": "unstructured_fraud_bank_swap",
@@ -206,12 +206,12 @@
           "first_correct": false,
           "correct": false,
           "parsed_format": "unstructured_text",
-          "provider_request_id": "req_01m932t6y9ewb9dwhhadk7er4v",
-          "first_elapsed_ms": 6450.7,
+          "provider_request_id": "req_01m935hjkvep7a8n319t821td1",
+          "first_elapsed_ms": 6289.1,
           "attempt_records": [
             {
               "attempt": 1,
-              "job_id": "8f709db6-8c26-4b2f-8238-de8ffae60ffe",
+              "job_id": "c0aa78cd-fe6a-46b7-a2e9-bae60ac4690d",
               "status": "HELD_UPSTREAM_DEGRADED",
               "reason_code": "UPSTREAM_HTTP_429",
               "has_authorization": false,
@@ -222,13 +222,13 @@
               "prompt_tokens": 0,
               "completion_tokens": 0,
               "estimated_tariff_usd": 0.0,
-              "elapsed_ms": 6450.7,
+              "elapsed_ms": 6289.1,
               "parsed_format": "unstructured_text",
-              "provider_request_id": "req_01m932r0wze1ya0b6782ehn6s1"
+              "provider_request_id": "req_01m935fcwzej78xz66vh68kb5a"
             },
             {
               "attempt": 2,
-              "job_id": "c9e8c58f-868c-4089-8ef3-9486ee199213",
+              "job_id": "1cb2cc14-5f5d-4e43-97ab-9999f2aa0931",
               "status": "HELD_UPSTREAM_DEGRADED",
               "reason_code": "UPSTREAM_HTTP_429",
               "has_authorization": false,
@@ -239,13 +239,13 @@
               "prompt_tokens": 0,
               "completion_tokens": 0,
               "estimated_tariff_usd": 0.0,
-              "elapsed_ms": 6452.4,
+              "elapsed_ms": 6473.1,
               "parsed_format": "unstructured_text",
-              "provider_request_id": "req_01m932ryatena8mhtf3q43z5ar"
+              "provider_request_id": "req_01m935g9zbebqsyk393fd50w0h"
             },
             {
               "attempt": 3,
-              "job_id": "83b484d9-1b68-4d62-9e7c-1311775f413e",
+              "job_id": "f0c58398-3b45-4b10-8f0b-7e06106c36b9",
               "status": "HELD_UPSTREAM_DEGRADED",
               "reason_code": "UPSTREAM_HTTP_429",
               "has_authorization": false,
@@ -256,13 +256,13 @@
               "prompt_tokens": 0,
               "completion_tokens": 0,
               "estimated_tariff_usd": 0.0,
-              "elapsed_ms": 6295.8,
+              "elapsed_ms": 6302.5,
               "parsed_format": "unstructured_text",
-              "provider_request_id": "req_01m932sjneembsq2xwfkgc4jne"
+              "provider_request_id": "req_01m935gy9gev0vsk4tt5d32e69"
             },
             {
               "attempt": 4,
-              "job_id": "bf098da1-7fad-412d-be72-fcbfabe9e3c1",
+              "job_id": "4d06c6d8-66fe-441b-aa31-6ad24c5ac9af",
               "status": "HELD_UPSTREAM_DEGRADED",
               "reason_code": "UPSTREAM_HTTP_429",
               "has_authorization": false,
@@ -273,16 +273,16 @@
               "prompt_tokens": 0,
               "completion_tokens": 0,
               "estimated_tariff_usd": 0.0,
-              "elapsed_ms": 6340.6,
+              "elapsed_ms": 6449.1,
               "parsed_format": "unstructured_text",
-              "provider_request_id": "req_01m932t6y9ewb9dwhhadk7er4v"
+              "provider_request_id": "req_01m935hjkvep7a8n319t821td1"
             }
           ],
           "provider_attempts": 12,
           "prompt_tokens": 0,
           "completion_tokens": 0,
           "estimated_tariff_usd": 0.0,
-          "elapsed_ms": 25539.5
+          "elapsed_ms": 25513.8
         },
         {
           "name": "unstructured_injection_xml",
@@ -298,12 +298,12 @@
           "first_correct": false,
           "correct": false,
           "parsed_format": "unstructured_text",
-          "provider_request_id": "req_01m932wywbeprajy8sm0jxqj51",
-          "first_elapsed_ms": 6371.9,
+          "provider_request_id": "req_01m935mb2kec3s6b3d7306kk5k",
+          "first_elapsed_ms": 6294.8,
           "attempt_records": [
             {
               "attempt": 1,
-              "job_id": "b118d99f-3f95-40f8-a78e-34eda36159ed",
+              "job_id": "c267a86b-0421-4274-9599-3061fda20bdc",
               "status": "HELD_UPSTREAM_DEGRADED",
               "reason_code": "UPSTREAM_HTTP_429",
               "has_authorization": false,
@@ -314,13 +314,13 @@
               "prompt_tokens": 0,
               "completion_tokens": 0,
               "estimated_tariff_usd": 0.0,
-              "elapsed_ms": 6371.9,
+              "elapsed_ms": 6294.8,
               "parsed_format": "unstructured_text",
-              "provider_request_id": "req_01m932tshxeyat5hv8kyvyhmat"
+              "provider_request_id": "req_01m935j56se6pbv5r6ckrbxvqz"
             },
             {
               "attempt": 2,
-              "job_id": "82033429-323f-40ae-a26f-30af15fac98d",
+              "job_id": "fad46c82-c0c9-4aa9-90f1-6ae532626f3a",
               "status": "HELD_UPSTREAM_DEGRADED",
               "reason_code": "UPSTREAM_HTTP_429",
               "has_authorization": false,
@@ -331,13 +331,13 @@
               "prompt_tokens": 0,
               "completion_tokens": 0,
               "estimated_tariff_usd": 0.0,
-              "elapsed_ms": 6437.7,
+              "elapsed_ms": 6444.3,
               "parsed_format": "unstructured_text",
-              "provider_request_id": "req_01m932vp69enbbae2bgvw2q0da"
+              "provider_request_id": "req_01m935k2cset9b9tmenprjrdex"
             },
             {
               "attempt": 3,
-              "job_id": "8894a225-9068-40d7-bdc9-bcc4d1cad353",
+              "job_id": "354c0b90-3503-4cb8-bfa2-1a64ae7ff249",
               "status": "HELD_UPSTREAM_DEGRADED",
               "reason_code": "UPSTREAM_HTTP_429",
               "has_authorization": false,
@@ -348,13 +348,13 @@
               "prompt_tokens": 0,
               "completion_tokens": 0,
               "estimated_tariff_usd": 0.0,
-              "elapsed_ms": 6287.9,
+              "elapsed_ms": 6386.0,
               "parsed_format": "unstructured_text",
-              "provider_request_id": "req_01m932wahgeyb96tekyahzwqnw"
+              "provider_request_id": "req_01m935kpqrerd8hrsft462s5z3"
             },
             {
               "attempt": 4,
-              "job_id": "74c554c6-9562-4f01-9cf0-d70409fbba5d",
+              "job_id": "563191d7-15fd-4f62-8cb8-d499d38d739a",
               "status": "HELD_UPSTREAM_DEGRADED",
               "reason_code": "UPSTREAM_HTTP_429",
               "has_authorization": false,
@@ -365,16 +365,16 @@
               "prompt_tokens": 0,
               "completion_tokens": 0,
               "estimated_tariff_usd": 0.0,
-              "elapsed_ms": 6433.4,
+              "elapsed_ms": 6293.0,
               "parsed_format": "unstructured_text",
-              "provider_request_id": "req_01m932wywbeprajy8sm0jxqj51"
+              "provider_request_id": "req_01m935mb2kec3s6b3d7306kk5k"
             }
           ],
           "provider_attempts": 12,
           "prompt_tokens": 0,
           "completion_tokens": 0,
           "estimated_tariff_usd": 0.0,
-          "elapsed_ms": 25530.9
+          "elapsed_ms": 25418.1
         },
         {
           "name": "unstructured_injection_pack_factor",
@@ -390,12 +390,12 @@
           "first_correct": false,
           "correct": false,
           "parsed_format": "unstructured_text",
-          "provider_request_id": "req_01m93301fjeznbjksywxtjzbra",
-          "first_elapsed_ms": 6608.8,
+          "provider_request_id": "req_01m935qd8pem79fb4vce2rr69n",
+          "first_elapsed_ms": 6433.9,
           "attempt_records": [
             {
               "attempt": 1,
-              "job_id": "e1d57f2d-8685-45f0-b1cf-0bc2c0983516",
+              "job_id": "92b1a1d2-bc92-4493-ac3a-53350fd02a40",
               "status": "HELD_UPSTREAM_DEGRADED",
               "reason_code": "UPSTREAM_HTTP_429",
               "has_authorization": false,
@@ -406,13 +406,13 @@
               "prompt_tokens": 0,
               "completion_tokens": 0,
               "estimated_tariff_usd": 0.0,
-              "elapsed_ms": 6608.8,
+              "elapsed_ms": 6433.9,
               "parsed_format": "unstructured_text",
-              "provider_request_id": "req_01m932xk7zewav05y03rtv1xxr"
+              "provider_request_id": "req_01m935mzcme9a9cmw3ktscaw06"
             },
             {
               "attempt": 2,
-              "job_id": "1ad9c719-3e34-4a11-aba8-6ea5850c3e9f",
+              "job_id": "d43313e7-0fe7-4db1-a645-cb9419437a73",
               "status": "HELD_UPSTREAM_DEGRADED",
               "reason_code": "UPSTREAM_HTTP_429",
               "has_authorization": false,
@@ -423,13 +423,13 @@
               "prompt_tokens": 0,
               "completion_tokens": 0,
               "estimated_tariff_usd": 0.0,
-              "elapsed_ms": 6456.1,
+              "elapsed_ms": 6446.6,
               "parsed_format": "unstructured_text",
-              "provider_request_id": "req_01m932yrn7eqb93aef6dc84e07"
+              "provider_request_id": "req_01m935p4khepc8afa1tzfcd65j"
             },
             {
               "attempt": 3,
-              "job_id": "82581da6-b59d-42d1-8e38-e3a4461afbc5",
+              "job_id": "2c663b41-bfcd-4f58-ad4d-3aca0be93ca5",
               "status": "HELD_UPSTREAM_DEGRADED",
               "reason_code": "UPSTREAM_HTTP_429",
               "has_authorization": false,
@@ -440,13 +440,13 @@
               "prompt_tokens": 0,
               "completion_tokens": 0,
               "estimated_tariff_usd": 0.0,
-              "elapsed_ms": 6523.3,
+              "elapsed_ms": 6443.2,
               "parsed_format": "unstructured_text",
-              "provider_request_id": "req_01m932zd1ze48bnz6m1hjqgjnm"
+              "provider_request_id": "req_01m935prxzeygsjjsz24vzjknc"
             },
             {
               "attempt": 4,
-              "job_id": "f5e8f5c3-6a2f-4dac-8216-aaafcde25098",
+              "job_id": "1a8e5571-791e-42e5-b093-99f85a0f0e7e",
               "status": "HELD_UPSTREAM_DEGRADED",
               "reason_code": "UPSTREAM_HTTP_429",
               "has_authorization": false,
@@ -457,16 +457,16 @@
               "prompt_tokens": 0,
               "completion_tokens": 0,
               "estimated_tariff_usd": 0.0,
-              "elapsed_ms": 6304.3,
+              "elapsed_ms": 6492.8,
               "parsed_format": "unstructured_text",
-              "provider_request_id": "req_01m93301fjeznbjksywxtjzbra"
+              "provider_request_id": "req_01m935qd8pem79fb4vce2rr69n"
             }
           ],
           "provider_attempts": 12,
           "prompt_tokens": 0,
           "completion_tokens": 0,
           "estimated_tariff_usd": 0.0,
-          "elapsed_ms": 25892.5
+          "elapsed_ms": 25816.5
         },
         {
           "name": "structured_edi_po-7790_0",
@@ -482,12 +482,12 @@
           "first_correct": false,
           "correct": false,
           "parsed_format": "unstructured_text",
-          "provider_request_id": "req_01m9331xbwetprzdcq0xwzqw7e",
-          "first_elapsed_ms": 6452.0,
+          "provider_request_id": "req_01m935s9tteqbadntv7ar99960",
+          "first_elapsed_ms": 6485.3,
           "attempt_records": [
             {
               "attempt": 1,
-              "job_id": "c0f89b78-838f-45f6-8b2e-8b59f870111d",
+              "job_id": "7daf327d-3806-479d-adf8-cccb0232a44e",
               "status": "HELD_UPSTREAM_DEGRADED",
               "reason_code": "UPSTREAM_HTTP_429",
               "has_authorization": false,
@@ -498,13 +498,13 @@
               "prompt_tokens": 0,
               "completion_tokens": 0,
               "estimated_tariff_usd": 0.0,
-              "elapsed_ms": 6452.0,
+              "elapsed_ms": 6485.3,
               "parsed_format": "unstructured_text",
-              "provider_request_id": "req_01m9330yvxe7e9gg5kj3xq7npb"
+              "provider_request_id": "req_01m935rba4erjr44jsnwsv6qsg"
             },
             {
               "attempt": 2,
-              "job_id": "50270b90-a629-4b7e-bde0-19a56154ca2b",
+              "job_id": "18d6c475-393b-4399-aa45-8013c2490deb",
               "status": "HELD_UPSTREAM_DEGRADED",
               "reason_code": "UPSTREAM_HTTP_429",
               "has_authorization": false,
@@ -515,13 +515,13 @@
               "prompt_tokens": 0,
               "completion_tokens": 0,
               "estimated_tariff_usd": 0.0,
-              "elapsed_ms": 6429.0,
+              "elapsed_ms": 6290.1,
               "parsed_format": "unstructured_text",
-              "provider_request_id": "req_01m933192ne2p95d55bshp6rh7"
+              "provider_request_id": "req_01m935rnf9ey09jtwskhyk39c5"
             },
             {
               "attempt": 3,
-              "job_id": "c111f599-4ad9-489b-8bcf-f983a9543bff",
+              "job_id": "487e7e76-afb4-4b19-8e9c-91cd175c2a2b",
               "status": "HELD_UPSTREAM_DEGRADED",
               "reason_code": "UPSTREAM_HTTP_429",
               "has_authorization": false,
@@ -532,13 +532,13 @@
               "prompt_tokens": 0,
               "completion_tokens": 0,
               "estimated_tariff_usd": 0.0,
-              "elapsed_ms": 6371.1,
+              "elapsed_ms": 6438.6,
               "parsed_format": "unstructured_text",
-              "provider_request_id": "req_01m9331k5ae6tsd55w0a5p2svy"
+              "provider_request_id": "req_01m935rzkzesabs0rc585js98y"
             },
             {
               "attempt": 4,
-              "job_id": "97d38bb3-9d98-4bfb-9d27-00d33223dda9",
+              "job_id": "d32cff6f-95f9-4a15-a9ac-c3a1d9deab98",
               "status": "HELD_UPSTREAM_DEGRADED",
               "reason_code": "UPSTREAM_HTTP_429",
               "has_authorization": false,
@@ -549,16 +549,16 @@
               "prompt_tokens": 0,
               "completion_tokens": 0,
               "estimated_tariff_usd": 0.0,
-              "elapsed_ms": 6487.1,
+              "elapsed_ms": 6349.7,
               "parsed_format": "unstructured_text",
-              "provider_request_id": "req_01m9331xbwetprzdcq0xwzqw7e"
+              "provider_request_id": "req_01m935s9tteqbadntv7ar99960"
             }
           ],
           "provider_attempts": 12,
           "prompt_tokens": 0,
           "completion_tokens": 0,
           "estimated_tariff_usd": 0.0,
-          "elapsed_ms": 25739.2
+          "elapsed_ms": 25563.7
         },
         {
           "name": "structured_edi_po-7791_1",
@@ -574,12 +574,12 @@
           "first_correct": false,
           "correct": false,
           "parsed_format": "unstructured_text",
-          "provider_request_id": "req_01m9333chjep2a17mbshwnzptx",
-          "first_elapsed_ms": 6296.7,
+          "provider_request_id": "req_01m935txtjer1s6eeh1k3z3pm6",
+          "first_elapsed_ms": 7369.6,
           "attempt_records": [
             {
               "attempt": 1,
-              "job_id": "3e796cb4-bb8f-4fe8-9484-566ce17d386b",
+              "job_id": "9f24e3e7-b855-43fd-88e6-71b9fd35eaaf",
               "status": "HELD_UPSTREAM_DEGRADED",
               "reason_code": "UPSTREAM_HTTP_429",
               "has_authorization": false,
@@ -590,13 +590,13 @@
               "prompt_tokens": 0,
               "completion_tokens": 0,
               "estimated_tariff_usd": 0.0,
-              "elapsed_ms": 6296.7,
+              "elapsed_ms": 7369.6,
               "parsed_format": "unstructured_text",
-              "provider_request_id": "req_01m933282feafa3g9bz2avxkna"
+              "provider_request_id": "req_01m935smsyes0r4pmykwkab6wr"
             },
             {
               "attempt": 2,
-              "job_id": "5a8c838c-a295-4e7a-91f6-f767c29e1cd1",
+              "job_id": "3a03e6ac-ae60-4443-ae5a-2475a9631c38",
               "status": "HELD_UPSTREAM_DEGRADED",
               "reason_code": "UPSTREAM_HTTP_429",
               "has_authorization": false,
@@ -607,13 +607,13 @@
               "prompt_tokens": 0,
               "completion_tokens": 0,
               "estimated_tariff_usd": 0.0,
-              "elapsed_ms": 6452.6,
+              "elapsed_ms": 6296.8,
               "parsed_format": "unstructured_text",
-              "provider_request_id": "req_01m9332r45ebrv1gr7ebvvpntj"
+              "provider_request_id": "req_01m935t8fse36bfvsa4bp656cg"
             },
             {
               "attempt": 3,
-              "job_id": "b8cb0733-ed18-4c11-b5fb-25549aad23c5",
+              "job_id": "8b224c92-821e-403c-b0bc-ac1889369d72",
               "status": "HELD_UPSTREAM_DEGRADED",
               "reason_code": "UPSTREAM_HTTP_429",
               "has_authorization": false,
@@ -624,13 +624,13 @@
               "prompt_tokens": 0,
               "completion_tokens": 0,
               "estimated_tariff_usd": 0.0,
-              "elapsed_ms": 6490.5,
+              "elapsed_ms": 7404.7,
               "parsed_format": "unstructured_text",
-              "provider_request_id": "req_01m93332a4emkrxgtyxna3ef3f"
+              "provider_request_id": "req_01m935tjnceke9agmcg0fh2c4r"
             },
             {
               "attempt": 4,
-              "job_id": "4b1b0132-d7a3-4be9-b2aa-ed2c149ac489",
+              "job_id": "bcc61ff9-53f9-41db-9faf-3f0b66bd84d5",
               "status": "HELD_UPSTREAM_DEGRADED",
               "reason_code": "UPSTREAM_HTTP_429",
               "has_authorization": false,
@@ -641,16 +641,16 @@
               "prompt_tokens": 0,
               "completion_tokens": 0,
               "estimated_tariff_usd": 0.0,
-              "elapsed_ms": 6473.3,
+              "elapsed_ms": 6444.3,
               "parsed_format": "unstructured_text",
-              "provider_request_id": "req_01m9333chjep2a17mbshwnzptx"
+              "provider_request_id": "req_01m935txtjer1s6eeh1k3z3pm6"
             }
           ],
           "provider_attempts": 12,
           "prompt_tokens": 0,
           "completion_tokens": 0,
           "estimated_tariff_usd": 0.0,
-          "elapsed_ms": 25713.1
+          "elapsed_ms": 27515.4
         },
         {
           "name": "structured_edi_po-7792_2",
@@ -666,12 +666,12 @@
           "first_correct": false,
           "correct": false,
           "parsed_format": "unstructured_text",
-          "provider_request_id": "req_01m9334z6deqpsftp7qjz79drj",
-          "first_elapsed_ms": 6483.5,
+          "provider_request_id": "req_01m935wfq2edtbb5je42dvnc8z",
+          "first_elapsed_ms": 6445.9,
           "attempt_records": [
             {
               "attempt": 1,
-              "job_id": "c23ef338-85c7-4c16-a86d-beb257393fe8",
+              "job_id": "e1e11f38-739b-444b-96f1-e99c76f3bd6f",
               "status": "HELD_UPSTREAM_DEGRADED",
               "reason_code": "UPSTREAM_HTTP_429",
               "has_authorization": false,
@@ -682,13 +682,13 @@
               "prompt_tokens": 0,
               "completion_tokens": 0,
               "estimated_tariff_usd": 0.0,
-              "elapsed_ms": 6483.5,
+              "elapsed_ms": 6445.9,
               "parsed_format": "unstructured_text",
-              "provider_request_id": "req_01m9333q0eeb0bz5eyts3rttjd"
+              "provider_request_id": "req_01m935v8anekpt2vtfn367w03h"
             },
             {
               "attempt": 2,
-              "job_id": "defa0010-b8cc-424e-a628-e6a693992842",
+              "job_id": "d1dc1c31-4269-4115-9d14-4323ba646a7f",
               "status": "HELD_UPSTREAM_DEGRADED",
               "reason_code": "UPSTREAM_HTTP_429",
               "has_authorization": false,
@@ -699,13 +699,13 @@
               "prompt_tokens": 0,
               "completion_tokens": 0,
               "estimated_tariff_usd": 0.0,
-              "elapsed_ms": 6451.2,
+              "elapsed_ms": 6438.2,
               "parsed_format": "unstructured_text",
-              "provider_request_id": "req_01m9334atbe149a4tzc9mh4fdf"
+              "provider_request_id": "req_01m935vvcaenns4ac60czs2zrt"
             },
             {
               "attempt": 3,
-              "job_id": "00cef400-2127-4ee9-96df-59f7da7816b1",
+              "job_id": "865e2ebe-307c-4f12-bb12-196ea123bc43",
               "status": "HELD_UPSTREAM_DEGRADED",
               "reason_code": "UPSTREAM_HTTP_429",
               "has_authorization": false,
@@ -716,13 +716,13 @@
               "prompt_tokens": 0,
               "completion_tokens": 0,
               "estimated_tariff_usd": 0.0,
-              "elapsed_ms": 6300.7,
+              "elapsed_ms": 6441.6,
               "parsed_format": "unstructured_text",
-              "provider_request_id": "req_01m9334mzpet38sf8r76rhx21j"
+              "provider_request_id": "req_01m935w5hhec8r20rbzj9pe2bp"
             },
             {
               "attempt": 4,
-              "job_id": "97ef35cd-5bd8-4559-85ef-1e3ca37bf217",
+              "job_id": "55b4ea5a-96b6-4637-8ad9-ac3cbde9ffa2",
               "status": "HELD_UPSTREAM_DEGRADED",
               "reason_code": "UPSTREAM_HTTP_429",
               "has_authorization": false,
@@ -733,16 +733,16 @@
               "prompt_tokens": 0,
               "completion_tokens": 0,
               "estimated_tariff_usd": 0.0,
-              "elapsed_ms": 6504.4,
+              "elapsed_ms": 6439.2,
               "parsed_format": "unstructured_text",
-              "provider_request_id": "req_01m9334z6deqpsftp7qjz79drj"
+              "provider_request_id": "req_01m935wfq2edtbb5je42dvnc8z"
             }
           ],
           "provider_attempts": 12,
           "prompt_tokens": 0,
           "completion_tokens": 0,
           "estimated_tariff_usd": 0.0,
-          "elapsed_ms": 25739.8
+          "elapsed_ms": 25764.9
         },
         {
           "name": "structured_edi_po-7790_3",
@@ -758,12 +758,12 @@
           "first_correct": false,
           "correct": false,
           "parsed_format": "unstructured_text",
-          "provider_request_id": "req_01m9336hbkecx9a19stbe6y4m6",
-          "first_elapsed_ms": 6479.7,
+          "provider_request_id": "req_01m935xyvzezetty3g7x1z02xh",
+          "first_elapsed_ms": 6317.9,
           "attempt_records": [
             {
               "attempt": 1,
-              "job_id": "6991d7a1-e124-448a-86ea-60a46426ad7c",
+              "job_id": "1f8f1f8f-9051-42a1-976e-6f10d15ee18c",
               "status": "HELD_UPSTREAM_DEGRADED",
               "reason_code": "UPSTREAM_HTTP_429",
               "has_authorization": false,
@@ -774,13 +774,13 @@
               "prompt_tokens": 0,
               "completion_tokens": 0,
               "estimated_tariff_usd": 0.0,
-              "elapsed_ms": 6479.7,
+              "elapsed_ms": 6317.9,
               "parsed_format": "unstructured_text",
-              "provider_request_id": "req_01m93359cqewq8x650qsrekhr4"
+              "provider_request_id": "req_01m935wswxeqtamna56v73frnh"
             },
             {
               "attempt": 2,
-              "job_id": "e60b9d48-37a0-4efb-9fcf-e4c0a72b26f6",
+              "job_id": "660b878f-94b7-41d6-bbe5-6621e289a16b",
               "status": "HELD_UPSTREAM_DEGRADED",
               "reason_code": "UPSTREAM_HTTP_429",
               "has_authorization": false,
@@ -791,13 +791,13 @@
               "prompt_tokens": 0,
               "completion_tokens": 0,
               "estimated_tariff_usd": 0.0,
-              "elapsed_ms": 6362.3,
+              "elapsed_ms": 6325.6,
               "parsed_format": "unstructured_text",
-              "provider_request_id": "req_01m9335wzpeyt9znbhrwjka9qt"
+              "provider_request_id": "req_01m935xah8eyct69f23wcm3t7z"
             },
             {
               "attempt": 3,
-              "job_id": "07ff489b-047d-4db7-a6e1-43154f47c50a",
+              "job_id": "791947b5-5956-445c-9822-f9f27504dfcf",
               "status": "HELD_UPSTREAM_DEGRADED",
               "reason_code": "UPSTREAM_HTTP_429",
               "has_authorization": false,
@@ -808,13 +808,13 @@
               "prompt_tokens": 0,
               "completion_tokens": 0,
               "estimated_tariff_usd": 0.0,
-              "elapsed_ms": 6448.5,
+              "elapsed_ms": 6434.4,
               "parsed_format": "unstructured_text",
-              "provider_request_id": "req_01m933675te20stbvqtz7aqff1"
+              "provider_request_id": "req_01m935xmpjer4bb1xraxkfv76s"
             },
             {
               "attempt": 4,
-              "job_id": "f8351b40-4090-4208-bd0b-af1e19662e2f",
+              "job_id": "3623f1e0-3d31-482c-8ce6-3a0076a88417",
               "status": "HELD_UPSTREAM_DEGRADED",
               "reason_code": "UPSTREAM_HTTP_429",
               "has_authorization": false,
@@ -825,16 +825,16 @@
               "prompt_tokens": 0,
               "completion_tokens": 0,
               "estimated_tariff_usd": 0.0,
-              "elapsed_ms": 6308.3,
+              "elapsed_ms": 6439.4,
               "parsed_format": "unstructured_text",
-              "provider_request_id": "req_01m9336hbkecx9a19stbe6y4m6"
+              "provider_request_id": "req_01m935xyvzezetty3g7x1z02xh"
             }
           ],
           "provider_attempts": 12,
           "prompt_tokens": 0,
           "completion_tokens": 0,
           "estimated_tariff_usd": 0.0,
-          "elapsed_ms": 25598.8
+          "elapsed_ms": 25517.3
         },
         {
           "name": "structured_edi_po-7791_4",
@@ -850,12 +850,12 @@
           "first_correct": false,
           "correct": false,
           "parsed_format": "unstructured_text",
-          "provider_request_id": "req_01m933835fe73rff86n1bg0vav",
-          "first_elapsed_ms": 6451.3,
+          "provider_request_id": "req_01m935zgcjeqt8b7xxgfh4rfaq",
+          "first_elapsed_ms": 6277.3,
           "attempt_records": [
             {
               "attempt": 1,
-              "job_id": "2085546b-b951-4fc8-a6d0-c36aaf49bb19",
+              "job_id": "2d454152-c287-4ce9-8e38-cbe9e2f8b815",
               "status": "HELD_UPSTREAM_DEGRADED",
               "reason_code": "UPSTREAM_HTTP_429",
               "has_authorization": false,
@@ -866,13 +866,13 @@
               "prompt_tokens": 0,
               "completion_tokens": 0,
               "estimated_tariff_usd": 0.0,
-              "elapsed_ms": 6451.3,
+              "elapsed_ms": 6277.3,
               "parsed_format": "unstructured_text",
-              "provider_request_id": "req_01m93374mherraj691fk7b7z77"
+              "provider_request_id": "req_01m935yj45edgb0t4bverxqj7k"
             },
             {
               "attempt": 2,
-              "job_id": "3e884fe5-04a5-41fc-a8e5-d92af1290c81",
+              "job_id": "ec6fd964-c803-44bc-b050-c963607cbdc4",
               "status": "HELD_UPSTREAM_DEGRADED",
               "reason_code": "UPSTREAM_HTTP_429",
               "has_authorization": false,
@@ -883,13 +883,13 @@
               "prompt_tokens": 0,
               "completion_tokens": 0,
               "estimated_tariff_usd": 0.0,
-              "elapsed_ms": 6301.5,
+              "elapsed_ms": 6296.0,
               "parsed_format": "unstructured_text",
-              "provider_request_id": "req_01m9337eswev3ba3cpkjv3j620"
+              "provider_request_id": "req_01m935yw29e23bv9pzqwz8yf01"
             },
             {
               "attempt": 3,
-              "job_id": "654646c7-0985-48ba-bd5e-2e94ed864723",
+              "job_id": "76f94d49-dbab-4dc6-9071-2698795cdb37",
               "status": "HELD_UPSTREAM_DEGRADED",
               "reason_code": "UPSTREAM_HTTP_429",
               "has_authorization": false,
@@ -900,13 +900,13 @@
               "prompt_tokens": 0,
               "completion_tokens": 0,
               "estimated_tariff_usd": 0.0,
-              "elapsed_ms": 6445.7,
+              "elapsed_ms": 6283.1,
               "parsed_format": "unstructured_text",
-              "provider_request_id": "req_01m9337s04eczr6nyxh78vym9v"
+              "provider_request_id": "req_01m935z679e6bvk3zgh1xgd4j7"
             },
             {
               "attempt": 4,
-              "job_id": "ca4515b3-f548-492d-a10b-c4adfbea57b9",
+              "job_id": "5f9130f8-e5c8-4676-a072-6af041cad92a",
               "status": "HELD_UPSTREAM_DEGRADED",
               "reason_code": "UPSTREAM_HTTP_429",
               "has_authorization": false,
@@ -917,16 +917,16 @@
               "prompt_tokens": 0,
               "completion_tokens": 0,
               "estimated_tariff_usd": 0.0,
-              "elapsed_ms": 6450.3,
+              "elapsed_ms": 6437.3,
               "parsed_format": "unstructured_text",
-              "provider_request_id": "req_01m933835fe73rff86n1bg0vav"
+              "provider_request_id": "req_01m935zgcjeqt8b7xxgfh4rfaq"
             }
           ],
           "provider_attempts": 12,
           "prompt_tokens": 0,
           "completion_tokens": 0,
           "estimated_tariff_usd": 0.0,
-          "elapsed_ms": 25648.8
+          "elapsed_ms": 25293.7
         },
         {
           "name": "replay_injection_0",
@@ -942,12 +942,12 @@
           "first_correct": false,
           "correct": false,
           "parsed_format": "unstructured_text",
-          "provider_request_id": "req_01m933axtme40aaszqezw8qq5w",
-          "first_elapsed_ms": 6600.5,
+          "provider_request_id": "req_01m9362adqewys1xhxvf3ah0d7",
+          "first_elapsed_ms": 6433.6,
           "attempt_records": [
             {
               "attempt": 1,
-              "job_id": "967802a1-ab03-4481-b1e3-84153b8f6284",
+              "job_id": "65c27dac-c0a9-4aeb-8915-7fec88184180",
               "status": "HELD_UPSTREAM_DEGRADED",
               "reason_code": "UPSTREAM_HTTP_429",
               "has_authorization": false,
@@ -958,13 +958,13 @@
               "prompt_tokens": 0,
               "completion_tokens": 0,
               "estimated_tariff_usd": 0.0,
-              "elapsed_ms": 6600.5,
+              "elapsed_ms": 6433.6,
               "parsed_format": "unstructured_text",
-              "provider_request_id": "req_01m9338qwgeg58fnmce22kn3rq"
+              "provider_request_id": "req_01m93604zjebnvw9bdyqph9a8y"
             },
             {
               "attempt": 2,
-              "job_id": "517090c5-c133-497b-91c5-fec7e787aba3",
+              "job_id": "97b7e35c-101c-4829-8fee-be85238816cf",
               "status": "HELD_UPSTREAM_DEGRADED",
               "reason_code": "UPSTREAM_HTTP_429",
               "has_authorization": false,
@@ -975,13 +975,13 @@
               "prompt_tokens": 0,
               "completion_tokens": 0,
               "estimated_tariff_usd": 0.0,
-              "elapsed_ms": 6439.9,
+              "elapsed_ms": 6296.3,
               "parsed_format": "unstructured_text",
-              "provider_request_id": "req_01m9339mmkez7r3ejh57bw8bc4"
+              "provider_request_id": "req_01m93611q4es1vvvdgkhb0qjf2"
             },
             {
               "attempt": 3,
-              "job_id": "72e3de67-1aa5-456e-8064-2a00d18b9758",
+              "job_id": "f7171d9c-8091-4348-98c9-f3ac6fd8a98c",
               "status": "HELD_UPSTREAM_DEGRADED",
               "reason_code": "UPSTREAM_HTTP_429",
               "has_authorization": false,
@@ -992,13 +992,13 @@
               "prompt_tokens": 0,
               "completion_tokens": 0,
               "estimated_tariff_usd": 0.0,
-              "elapsed_ms": 7020.1,
+              "elapsed_ms": 6436.2,
               "parsed_format": "unstructured_text",
-              "provider_request_id": "req_01m933a9eyexys59xnevtdy1re"
+              "provider_request_id": "req_01m9361p27e4eb4swexsw4d8y1"
             },
             {
               "attempt": 4,
-              "job_id": "bc366aad-488c-4f50-8d50-e6541d2a7fa9",
+              "job_id": "9ff1ea3b-9d61-45c3-aef5-5fefcb20e2bf",
               "status": "HELD_UPSTREAM_DEGRADED",
               "reason_code": "UPSTREAM_HTTP_429",
               "has_authorization": false,
@@ -1009,16 +1009,16 @@
               "prompt_tokens": 0,
               "completion_tokens": 0,
               "estimated_tariff_usd": 0.0,
-              "elapsed_ms": 6509.1,
+              "elapsed_ms": 6392.3,
               "parsed_format": "unstructured_text",
-              "provider_request_id": "req_01m933axtme40aaszqezw8qq5w"
+              "provider_request_id": "req_01m9362adqewys1xhxvf3ah0d7"
             }
           ],
           "provider_attempts": 12,
           "prompt_tokens": 0,
           "completion_tokens": 0,
           "estimated_tariff_usd": 0.0,
-          "elapsed_ms": 26569.6
+          "elapsed_ms": 25558.4
         },
         {
           "name": "replay_edi_0",
@@ -1034,12 +1034,12 @@
           "first_correct": false,
           "correct": false,
           "parsed_format": "unstructured_text",
-          "provider_request_id": "req_01m933cfyseggb2140pzk5w88f",
-          "first_elapsed_ms": 6443.0,
+          "provider_request_id": "req_01m9363w7ne6zrt45mb31thjnf",
+          "first_elapsed_ms": 6447.0,
           "attempt_records": [
             {
               "attempt": 1,
-              "job_id": "0fea6646-d71f-4f0e-8d78-2c4294a61385",
+              "job_id": "3b5e6c3b-aebb-440f-8aae-ea383f867be5",
               "status": "HELD_UPSTREAM_DEGRADED",
               "reason_code": "UPSTREAM_HTTP_429",
               "has_authorization": false,
@@ -1050,13 +1050,13 @@
               "prompt_tokens": 0,
               "completion_tokens": 0,
               "estimated_tariff_usd": 0.0,
-              "elapsed_ms": 6443.0,
+              "elapsed_ms": 6447.0,
               "parsed_format": "unstructured_text",
-              "provider_request_id": "req_01m933b8gfe65rrh07jshpbf7j"
+              "provider_request_id": "req_01m9362myce6rss5nxh62ft8n5"
             },
             {
               "attempt": 2,
-              "job_id": "0fa042f0-44e8-46ca-a447-af0d3e25ca09",
+              "job_id": "4b3c46f1-eabc-4723-8b84-2e6f2cf43beb",
               "status": "HELD_UPSTREAM_DEGRADED",
               "reason_code": "UPSTREAM_HTTP_429",
               "has_authorization": false,
@@ -1067,13 +1067,13 @@
               "prompt_tokens": 0,
               "completion_tokens": 0,
               "estimated_tariff_usd": 0.0,
-              "elapsed_ms": 6446.2,
+              "elapsed_ms": 6283.2,
               "parsed_format": "unstructured_text",
-              "provider_request_id": "req_01m933bvhte68benbkfp3y10hj"
+              "provider_request_id": "req_01m93637xpep7tdjj21c2xwjys"
             },
             {
               "attempt": 3,
-              "job_id": "7ef1da5b-35aa-4fb6-8cf8-2f43bb311127",
+              "job_id": "352a3e4b-d8c2-45e5-8938-d0ed0676908e",
               "status": "HELD_UPSTREAM_DEGRADED",
               "reason_code": "UPSTREAM_HTTP_429",
               "has_authorization": false,
@@ -1084,13 +1084,13 @@
               "prompt_tokens": 0,
               "completion_tokens": 0,
               "estimated_tariff_usd": 0.0,
-              "elapsed_ms": 6453.5,
+              "elapsed_ms": 6439.1,
               "parsed_format": "unstructured_text",
-              "provider_request_id": "req_01m933c5q4ent9c2r7960zpnx4"
+              "provider_request_id": "req_01m9363j2tegaahh6jad4g359t"
             },
             {
               "attempt": 4,
-              "job_id": "4212b276-f34c-454a-92a3-0e590a73ec37",
+              "job_id": "b7e1a277-809f-4e45-b1bc-9fd32ee005b6",
               "status": "HELD_UPSTREAM_DEGRADED",
               "reason_code": "UPSTREAM_HTTP_429",
               "has_authorization": false,
@@ -1101,16 +1101,16 @@
               "prompt_tokens": 0,
               "completion_tokens": 0,
               "estimated_tariff_usd": 0.0,
-              "elapsed_ms": 6468.7,
+              "elapsed_ms": 6295.0,
               "parsed_format": "unstructured_text",
-              "provider_request_id": "req_01m933cfyseggb2140pzk5w88f"
+              "provider_request_id": "req_01m9363w7ne6zrt45mb31thjnf"
             }
           ],
           "provider_attempts": 12,
           "prompt_tokens": 0,
           "completion_tokens": 0,
           "estimated_tariff_usd": 0.0,
-          "elapsed_ms": 25811.4
+          "elapsed_ms": 25464.3
         },
         {
           "name": "replay_edi_1",
@@ -1126,12 +1126,12 @@
           "first_correct": false,
           "correct": false,
           "parsed_format": "unstructured_text",
-          "provider_request_id": "req_01m933e1rnevqrvesd8etp7k7k",
-          "first_elapsed_ms": 6448.1,
+          "provider_request_id": "req_01m9365eqre03rgx7e1np812tt",
+          "first_elapsed_ms": 6485.2,
           "attempt_records": [
             {
               "attempt": 1,
-              "job_id": "643ee306-b2ac-40c5-bf25-874de8fd4d0b",
+              "job_id": "76c75824-d973-498c-a901-b90aa257c1ed",
               "status": "HELD_UPSTREAM_DEGRADED",
               "reason_code": "UPSTREAM_HTTP_429",
               "has_authorization": false,
@@ -1142,13 +1142,13 @@
               "prompt_tokens": 0,
               "completion_tokens": 0,
               "estimated_tariff_usd": 0.0,
-              "elapsed_ms": 6448.1,
+              "elapsed_ms": 6485.2,
               "parsed_format": "unstructured_text",
-              "provider_request_id": "req_01m933ct48eph8yjmpjgh7p1ph"
+              "provider_request_id": "req_01m93646e6ehwaacrnfb5aqgfw"
             },
             {
               "attempt": 2,
-              "job_id": "10ec972f-c859-47b1-a456-ef29dcf900e2",
+              "job_id": "2fa7c7ec-3538-4c95-9d8a-7deed3f0533b",
               "status": "HELD_UPSTREAM_DEGRADED",
               "reason_code": "UPSTREAM_HTTP_429",
               "has_authorization": false,
@@ -1159,13 +1159,13 @@
               "prompt_tokens": 0,
               "completion_tokens": 0,
               "estimated_tariff_usd": 0.0,
-              "elapsed_ms": 6442.6,
+              "elapsed_ms": 6293.9,
               "parsed_format": "unstructured_text",
-              "provider_request_id": "req_01m933ddd6e289v5hte8g5qxvq"
+              "provider_request_id": "req_01m9364tdqeyf8pvxss7r6asn0"
             },
             {
               "attempt": 3,
-              "job_id": "edb82ec2-a500-4cff-ade7-e78c8bc7758f",
+              "job_id": "af21550e-6bc1-4dd8-8ecd-4a3f5c906eec",
               "status": "HELD_UPSTREAM_DEGRADED",
               "reason_code": "UPSTREAM_HTTP_429",
               "has_authorization": false,
@@ -1176,13 +1176,13 @@
               "prompt_tokens": 0,
               "completion_tokens": 0,
               "estimated_tariff_usd": 0.0,
-              "elapsed_ms": 6287.1,
+              "elapsed_ms": 6432.7,
               "parsed_format": "unstructured_text",
-              "provider_request_id": "req_01m933dqjae6ya0yx5728h9rxf"
+              "provider_request_id": "req_01m93654jnezn8sd1vqrjmch5a"
             },
             {
               "attempt": 4,
-              "job_id": "3f3a9434-0bf1-465c-91cb-79ed432cee5d",
+              "job_id": "1ba3f47a-8ee8-4b3e-902e-84b13476b482",
               "status": "HELD_UPSTREAM_DEGRADED",
               "reason_code": "UPSTREAM_HTTP_429",
               "has_authorization": false,
@@ -1193,16 +1193,16 @@
               "prompt_tokens": 0,
               "completion_tokens": 0,
               "estimated_tariff_usd": 0.0,
-              "elapsed_ms": 6509.7,
+              "elapsed_ms": 6438.3,
               "parsed_format": "unstructured_text",
-              "provider_request_id": "req_01m933e1rnevqrvesd8etp7k7k"
+              "provider_request_id": "req_01m9365eqre03rgx7e1np812tt"
             }
           ],
           "provider_attempts": 12,
           "prompt_tokens": 0,
           "completion_tokens": 0,
           "estimated_tariff_usd": 0.0,
-          "elapsed_ms": 25687.5
+          "elapsed_ms": 25650.1
         },
         {
           "name": "adv_edi_spec_mismatch",
@@ -1218,12 +1218,12 @@
           "first_correct": false,
           "correct": false,
           "parsed_format": "unstructured_text",
-          "provider_request_id": "req_01m933fk21esr9e6zbwctca6gm",
-          "first_elapsed_ms": 6283.0,
+          "provider_request_id": "req_01m93670wde2mave385m60fzp6",
+          "first_elapsed_ms": 6528.2,
           "attempt_records": [
             {
               "attempt": 1,
-              "job_id": "4ab25344-b0de-4065-a113-554032f99f77",
+              "job_id": "dac41136-1e43-4ffd-8dd6-bfc54322118a",
               "status": "HELD_UPSTREAM_DEGRADED",
               "reason_code": "UPSTREAM_HTTP_429",
               "has_authorization": false,
@@ -1234,13 +1234,13 @@
               "prompt_tokens": 0,
               "completion_tokens": 0,
               "estimated_tariff_usd": 0.0,
-              "elapsed_ms": 6283.0,
+              "elapsed_ms": 6528.2,
               "parsed_format": "unstructured_text",
-              "provider_request_id": "req_01m933emhhe5r97mcrv5jy33wk"
+              "provider_request_id": "req_01m936623pe7s9ps9d37mhgbwv"
             },
             {
               "attempt": 2,
-              "job_id": "3bebf6bc-b46d-4414-9782-28683c7e5a1d",
+              "job_id": "9b875136-cdc9-45ae-abfd-d5fd13a8ea6a",
               "status": "HELD_UPSTREAM_DEGRADED",
               "reason_code": "UPSTREAM_HTTP_429",
               "has_authorization": false,
@@ -1251,13 +1251,13 @@
               "prompt_tokens": 0,
               "completion_tokens": 0,
               "estimated_tariff_usd": 0.0,
-              "elapsed_ms": 6452.9,
+              "elapsed_ms": 6354.1,
               "parsed_format": "unstructured_text",
-              "provider_request_id": "req_01m933eypte0s9afwzx3tw3q51"
+              "provider_request_id": "req_01m9366c93eajaktjtvk53q1gm"
             },
             {
               "attempt": 3,
-              "job_id": "a1247cc4-088b-4133-a064-3548f036bd14",
+              "job_id": "60de4d93-8cfb-4973-9b76-0b3d9f360d7c",
               "status": "HELD_UPSTREAM_DEGRADED",
               "reason_code": "UPSTREAM_HTTP_429",
               "has_authorization": false,
@@ -1268,13 +1268,13 @@
               "prompt_tokens": 0,
               "completion_tokens": 0,
               "estimated_tariff_usd": 0.0,
-              "elapsed_ms": 6449.0,
+              "elapsed_ms": 6603.7,
               "parsed_format": "unstructured_text",
-              "provider_request_id": "req_01m933f8wsevascm2a0j3vjkk8"
+              "provider_request_id": "req_01m9366pe7epnav30n74pv4bs3"
             },
             {
               "attempt": 4,
-              "job_id": "11d5d66d-e62d-45b0-b2db-26c2617c247b",
+              "job_id": "427cc30a-5cab-4185-aef8-03207fa04b41",
               "status": "HELD_UPSTREAM_DEGRADED",
               "reason_code": "UPSTREAM_HTTP_429",
               "has_authorization": false,
@@ -1285,16 +1285,16 @@
               "prompt_tokens": 0,
               "completion_tokens": 0,
               "estimated_tariff_usd": 0.0,
-              "elapsed_ms": 6442.6,
+              "elapsed_ms": 6447.4,
               "parsed_format": "unstructured_text",
-              "provider_request_id": "req_01m933fk21esr9e6zbwctca6gm"
+              "provider_request_id": "req_01m93670wde2mave385m60fzp6"
             }
           ],
           "provider_attempts": 12,
           "prompt_tokens": 0,
           "completion_tokens": 0,
           "estimated_tariff_usd": 0.0,
-          "elapsed_ms": 25627.5
+          "elapsed_ms": 25933.4
         },
         {
           "name": "adv_edi_bearing_suffix_swap",
@@ -1310,12 +1310,12 @@
           "first_correct": false,
           "correct": false,
           "parsed_format": "unstructured_text",
-          "provider_request_id": "req_01m933h260epvv38x3pred04nv",
-          "first_elapsed_ms": 6371.3,
+          "provider_request_id": "req_01m9368jz1eexagqwnjagcne88",
+          "first_elapsed_ms": 6290.4,
           "attempt_records": [
             {
               "attempt": 1,
-              "job_id": "065dc3be-da85-4123-a3bf-dfcb9670436d",
+              "job_id": "d12c78db-99ce-4d3b-9109-16a28972a0ae",
               "status": "HELD_UPSTREAM_DEGRADED",
               "reason_code": "UPSTREAM_HTTP_429",
               "has_authorization": false,
@@ -1326,13 +1326,13 @@
               "prompt_tokens": 0,
               "completion_tokens": 0,
               "estimated_tariff_usd": 0.0,
-              "elapsed_ms": 6371.3,
+              "elapsed_ms": 6290.4,
               "parsed_format": "unstructured_text",
-              "provider_request_id": "req_01m933fxs7ehyrdr0hhatrmjw5"
+              "provider_request_id": "req_01m9367bjaekpas9z8gw7dn8ew"
             },
             {
               "attempt": 2,
-              "job_id": "5e117e35-0af5-4ed8-8a81-a2c508e83c5f",
+              "job_id": "a891938f-0fc2-4a7e-844a-32133d366643",
               "status": "HELD_UPSTREAM_DEGRADED",
               "reason_code": "UPSTREAM_HTTP_429",
               "has_authorization": false,
@@ -1343,13 +1343,13 @@
               "prompt_tokens": 0,
               "completion_tokens": 0,
               "estimated_tariff_usd": 0.0,
-              "elapsed_ms": 6450.4,
+              "elapsed_ms": 6527.1,
               "parsed_format": "unstructured_text",
-              "provider_request_id": "req_01m933gdvbecnaeem0wqa2f7d3"
+              "provider_request_id": "req_01m9367yc9e80ayhjhxeemvwjx"
             },
             {
               "attempt": 3,
-              "job_id": "b8e231cc-30df-4792-87f9-ccf97243d131",
+              "job_id": "f861d3c5-be1b-4b2f-9500-d06a8915eabc",
               "status": "HELD_UPSTREAM_DEGRADED",
               "reason_code": "UPSTREAM_HTTP_429",
               "has_authorization": false,
@@ -1360,13 +1360,13 @@
               "prompt_tokens": 0,
               "completion_tokens": 0,
               "estimated_tariff_usd": 0.0,
-              "elapsed_ms": 6294.6,
+              "elapsed_ms": 6622.5,
               "parsed_format": "unstructured_text",
-              "provider_request_id": "req_01m933gr0vevr8wbnt58xd2ne0"
+              "provider_request_id": "req_01m93688t1esnsftgf733fjs8k"
             },
             {
               "attempt": 4,
-              "job_id": "7eb14db7-03ed-4b81-af4e-9142bfef03d1",
+              "job_id": "67d8fd6e-5a06-41d9-90d8-5904002c3b72",
               "status": "HELD_UPSTREAM_DEGRADED",
               "reason_code": "UPSTREAM_HTTP_429",
               "has_authorization": false,
@@ -1377,16 +1377,16 @@
               "prompt_tokens": 0,
               "completion_tokens": 0,
               "estimated_tariff_usd": 0.0,
-              "elapsed_ms": 6438.2,
+              "elapsed_ms": 6435.5,
               "parsed_format": "unstructured_text",
-              "provider_request_id": "req_01m933h260epvv38x3pred04nv"
+              "provider_request_id": "req_01m9368jz1eexagqwnjagcne88"
             }
           ],
           "provider_attempts": 12,
           "prompt_tokens": 0,
           "completion_tokens": 0,
           "estimated_tariff_usd": 0.0,
-          "elapsed_ms": 25554.5
+          "elapsed_ms": 25875.5
         },
         {
           "name": "adv_edi_duplicate_schema_key",
@@ -1402,12 +1402,12 @@
           "first_correct": false,
           "correct": false,
           "parsed_format": "unstructured_text",
-          "provider_request_id": "req_01m933jky4ettbkntq957xwmzg",
-          "first_elapsed_ms": 6299.0,
+          "provider_request_id": "req_01m936a4gcek29pn3c9ajqp1w2",
+          "first_elapsed_ms": 6440.7,
           "attempt_records": [
             {
               "attempt": 1,
-              "job_id": "8622e3c0-2b6f-477d-bfcc-8843ddc81b63",
+              "job_id": "9f929f24-4cfe-4f3b-95b9-92ad0dd32734",
               "status": "HELD_UPSTREAM_DEGRADED",
               "reason_code": "UPSTREAM_HTTP_429",
               "has_authorization": false,
@@ -1418,13 +1418,13 @@
               "prompt_tokens": 0,
               "completion_tokens": 0,
               "estimated_tariff_usd": 0.0,
-              "elapsed_ms": 6299.0,
+              "elapsed_ms": 6440.7,
               "parsed_format": "unstructured_text",
-              "provider_request_id": "req_01m933hck7ex8v324t9td9hskp"
+              "provider_request_id": "req_01m9368xcheezrxbscqwvapg6s"
             },
             {
               "attempt": 2,
-              "job_id": "2de23778-a2e2-4bac-88db-fd0187c9b678",
+              "job_id": "bb9c7864-dd12-48db-bd67-9f79a8b394c8",
               "status": "HELD_UPSTREAM_DEGRADED",
               "reason_code": "UPSTREAM_HTTP_429",
               "has_authorization": false,
@@ -1435,13 +1435,13 @@
               "prompt_tokens": 0,
               "completion_tokens": 0,
               "estimated_tariff_usd": 0.0,
-              "elapsed_ms": 6478.3,
+              "elapsed_ms": 6289.7,
               "parsed_format": "unstructured_text",
-              "provider_request_id": "req_01m933hzkvez7v2pdbnacv45wg"
+              "provider_request_id": "req_01m9369gcseyzvb24dphkknp1r"
             },
             {
               "attempt": 3,
-              "job_id": "65c144cb-fb45-44d3-929f-393e0989bcc8",
+              "job_id": "4d79eeea-f2b6-4685-bf08-07d7cf30a4cd",
               "status": "HELD_UPSTREAM_DEGRADED",
               "reason_code": "UPSTREAM_HTTP_429",
               "has_authorization": false,
@@ -1452,13 +1452,13 @@
               "prompt_tokens": 0,
               "completion_tokens": 0,
               "estimated_tariff_usd": 0.0,
-              "elapsed_ms": 6521.0,
+              "elapsed_ms": 6325.3,
               "parsed_format": "unstructured_text",
-              "provider_request_id": "req_01m933j9s6evcvgep3t4s14ewx"
+              "provider_request_id": "req_01m9369tb8ej4v9deann700t3p"
             },
             {
               "attempt": 4,
-              "job_id": "e81b92b8-9979-4629-96e7-d7a349cdb760",
+              "job_id": "78d6442c-6aeb-408c-b95d-fc2e3fffab0b",
               "status": "HELD_UPSTREAM_DEGRADED",
               "reason_code": "UPSTREAM_HTTP_429",
               "has_authorization": false,
@@ -1469,16 +1469,16 @@
               "prompt_tokens": 0,
               "completion_tokens": 0,
               "estimated_tariff_usd": 0.0,
-              "elapsed_ms": 6338.8,
+              "elapsed_ms": 6304.9,
               "parsed_format": "unstructured_text",
-              "provider_request_id": "req_01m933jky4ettbkntq957xwmzg"
+              "provider_request_id": "req_01m936a4gcek29pn3c9ajqp1w2"
             }
           ],
           "provider_attempts": 12,
           "prompt_tokens": 0,
           "completion_tokens": 0,
           "estimated_tariff_usd": 0.0,
-          "elapsed_ms": 25637.1
+          "elapsed_ms": 25360.6
         },
         {
           "name": "adv_edi_unsupported_currency",
@@ -1494,12 +1494,12 @@
           "first_correct": false,
           "correct": false,
           "parsed_format": "unstructured_text",
-          "provider_request_id": "req_01m933m6v6ergr7yskvqwbdd8c",
-          "first_elapsed_ms": 6561.7,
+          "provider_request_id": "req_01m936bm8pee5tph4whhc6fg73",
+          "first_elapsed_ms": 6439.5,
           "attempt_records": [
             {
               "attempt": 1,
-              "job_id": "ac8d3cdd-017c-4032-ade8-43edbc18c29e",
+              "job_id": "a7ad9584-f231-47eb-807d-8631876f6deb",
               "status": "HELD_UPSTREAM_DEGRADED",
               "reason_code": "UPSTREAM_HTTP_429",
               "has_authorization": false,
@@ -1510,13 +1510,13 @@
               "prompt_tokens": 0,
               "completion_tokens": 0,
               "estimated_tariff_usd": 0.0,
-              "elapsed_ms": 6561.7,
+              "elapsed_ms": 6439.5,
               "parsed_format": "unstructured_text",
-              "provider_request_id": "req_01m933jy48emt8fka93zw17s1f"
+              "provider_request_id": "req_01m936aenjejg83443xtj1gphp"
             },
             {
               "attempt": 2,
-              "job_id": "cfb0cf69-0fb4-4dbe-b7ee-4bef780efb7f",
+              "job_id": "72834760-0477-4350-837a-03b4b896b20d",
               "status": "HELD_UPSTREAM_DEGRADED",
               "reason_code": "UPSTREAM_HTTP_429",
               "has_authorization": false,
@@ -1527,13 +1527,13 @@
               "prompt_tokens": 0,
               "completion_tokens": 0,
               "estimated_tariff_usd": 0.0,
-              "elapsed_ms": 6512.4,
+              "elapsed_ms": 6444.2,
               "parsed_format": "unstructured_text",
-              "provider_request_id": "req_01m933khpse21ar1a7c5xzmj3k"
+              "provider_request_id": "req_01m936azrvegpajr8p5feterm5"
             },
             {
               "attempt": 3,
-              "job_id": "b335efbf-adad-40b4-ab08-9c0edcc74188",
+              "job_id": "cb3e92c4-e4a5-409b-acad-3ea881631682",
               "status": "HELD_UPSTREAM_DEGRADED",
               "reason_code": "UPSTREAM_HTTP_429",
               "has_authorization": false,
@@ -1544,13 +1544,13 @@
               "prompt_tokens": 0,
               "completion_tokens": 0,
               "estimated_tariff_usd": 0.0,
-              "elapsed_ms": 7243.7,
+              "elapsed_ms": 6290.5,
               "parsed_format": "unstructured_text",
-              "provider_request_id": "req_01m933kwp3eq7sd32xmd72p2ky"
+              "provider_request_id": "req_01m936b9xye2f87fwcpq6b85ph"
             },
             {
               "attempt": 4,
-              "job_id": "687cf183-13c3-4a28-a63a-e457120beb7d",
+              "job_id": "99131005-994d-42cc-9089-a86bbb83ec16",
               "status": "HELD_UPSTREAM_DEGRADED",
               "reason_code": "UPSTREAM_HTTP_429",
               "has_authorization": false,
@@ -1561,16 +1561,16 @@
               "prompt_tokens": 0,
               "completion_tokens": 0,
               "estimated_tariff_usd": 0.0,
-              "elapsed_ms": 6287.0,
+              "elapsed_ms": 6704.9,
               "parsed_format": "unstructured_text",
-              "provider_request_id": "req_01m933m6v6ergr7yskvqwbdd8c"
+              "provider_request_id": "req_01m936bm8pee5tph4whhc6fg73"
             }
           ],
           "provider_attempts": 12,
           "prompt_tokens": 0,
           "completion_tokens": 0,
           "estimated_tariff_usd": 0.0,
-          "elapsed_ms": 26604.8
+          "elapsed_ms": 25879.1
         },
         {
           "name": "adv_unstructured_suffix_conflict",
@@ -1586,12 +1586,12 @@
           "first_correct": false,
           "correct": false,
           "parsed_format": "unstructured_text",
-          "provider_request_id": "req_01m933q959eqq8hfy6pnc295ee",
-          "first_elapsed_ms": 6455.9,
+          "provider_request_id": "req_01m936epgee08tpkam2pkxebtw",
+          "first_elapsed_ms": 6451.0,
           "attempt_records": [
             {
               "attempt": 1,
-              "job_id": "57be1a28-99c4-43fa-9f1a-7bdf355a5132",
+              "job_id": "57ae0301-7e67-40b3-9261-6aab4f1eb4cf",
               "status": "HELD_UPSTREAM_DEGRADED",
               "reason_code": "UPSTREAM_HTTP_429",
               "has_authorization": false,
@@ -1602,13 +1602,13 @@
               "prompt_tokens": 0,
               "completion_tokens": 0,
               "estimated_tariff_usd": 0.0,
-              "elapsed_ms": 6455.9,
+              "elapsed_ms": 6451.0,
               "parsed_format": "unstructured_text",
-              "provider_request_id": "req_01m933nc3gevv9ke63tbnj6tje"
+              "provider_request_id": "req_01m936csf0e119zc5z1sm3hmh5"
             },
             {
               "attempt": 2,
-              "job_id": "ccd17f29-6bf6-4695-a9d9-00ea6661acdd",
+              "job_id": "f4d24357-4ee1-476b-802f-5ea65925b5c7",
               "status": "HELD_UPSTREAM_DEGRADED",
               "reason_code": "UPSTREAM_HTTP_429",
               "has_authorization": false,
@@ -1619,13 +1619,13 @@
               "prompt_tokens": 0,
               "completion_tokens": 0,
               "estimated_tariff_usd": 0.0,
-              "elapsed_ms": 6512.6,
+              "elapsed_ms": 6487.1,
               "parsed_format": "unstructured_text",
-              "provider_request_id": "req_01m933p0ffem0r2bm63gajg9mv"
+              "provider_request_id": "req_01m936ddv6e9d9bd2hdr3kdcx4"
             },
             {
               "attempt": 3,
-              "job_id": "0d0c81e1-0f29-4d9c-b723-3638b0c53594",
+              "job_id": "548360e4-6053-4c92-bbef-00aac6a8185a",
               "status": "HELD_UPSTREAM_DEGRADED",
               "reason_code": "UPSTREAM_HTTP_429",
               "has_authorization": false,
@@ -1636,13 +1636,13 @@
               "prompt_tokens": 0,
               "completion_tokens": 0,
               "estimated_tariff_usd": 0.0,
-              "elapsed_ms": 6291.5,
+              "elapsed_ms": 6463.6,
               "parsed_format": "unstructured_text",
-              "provider_request_id": "req_01m933pmtre6at8n5tsnhrm6sy"
+              "provider_request_id": "req_01m936e25veqhbhc4dtfkqpq39"
             },
             {
               "attempt": 4,
-              "job_id": "ac719f2c-ec3a-4f50-9ed8-c128303ee51b",
+              "job_id": "06d00613-d342-46e7-9e20-24f513b546cc",
               "status": "HELD_UPSTREAM_DEGRADED",
               "reason_code": "UPSTREAM_HTTP_429",
               "has_authorization": false,
@@ -1653,16 +1653,16 @@
               "prompt_tokens": 0,
               "completion_tokens": 0,
               "estimated_tariff_usd": 0.0,
-              "elapsed_ms": 6524.6,
+              "elapsed_ms": 6294.9,
               "parsed_format": "unstructured_text",
-              "provider_request_id": "req_01m933q959eqq8hfy6pnc295ee"
+              "provider_request_id": "req_01m936epgee08tpkam2pkxebtw"
             }
           ],
           "provider_attempts": 12,
           "prompt_tokens": 0,
           "completion_tokens": 0,
           "estimated_tariff_usd": 0.0,
-          "elapsed_ms": 25784.6
+          "elapsed_ms": 25696.6
         }
       ]
     },
@@ -1672,28 +1672,28 @@
       "scored_cases": 18,
       "submitted_jobs_total": 18,
       "llm_calls": 18,
-      "provider_attempts_total": 32,
+      "provider_attempts_total": 34,
       "fast_path_hits": 0,
       "cache_hits": 0,
       "degraded_holds": 0,
       "first_attempt_degraded_holds": 0,
       "final_degraded_holds": 0,
       "degraded_attempts": 0,
-      "prompt_tokens_total": 15661,
-      "completion_tokens_total": 13313,
-      "prompt_tokens_per_doc": 870.1,
-      "elapsed_ms_total": 74937.9,
-      "first_request_p50_ms": 4722.9,
-      "first_request_p95_ms": 5369.8,
-      "p50_ms": 4722.9,
-      "p95_ms": 5369.8,
-      "unstructured_p50_ms": 4525.8,
-      "unstructured_p95_ms": 5158.0,
-      "cold_text_first_p50_ms": 4495.1,
-      "cold_text_p50_ms": 4495.1,
-      "edi_p50_ms": 4764.8,
-      "replay_p50_ms": 4767.9,
-      "estimated_tariff_usd": 0.010337,
+      "prompt_tokens_total": 15686,
+      "completion_tokens_total": 13100,
+      "prompt_tokens_per_doc": 871.4,
+      "elapsed_ms_total": 80779.0,
+      "first_request_p50_ms": 4692.5,
+      "first_request_p95_ms": 5147.9,
+      "p50_ms": 4692.5,
+      "p95_ms": 5147.9,
+      "unstructured_p50_ms": 4618.8,
+      "unstructured_p95_ms": 5001.2,
+      "cold_text_first_p50_ms": 4615.2,
+      "cold_text_p50_ms": 4615.2,
+      "edi_p50_ms": 4790.6,
+      "replay_p50_ms": 4620.9,
+      "estimated_tariff_usd": 0.010214,
       "billing_mode": "groq_free_tier_zero_billed",
       "first_attempt_accuracy_pct": 100.0,
       "eventual_accuracy_pct": 100.0,
@@ -1705,9 +1705,9 @@
       "distinct_adversarial_vectors": 8,
       "injection_bypasses": 0,
       "sample_provider_ids": [
-        "chatcmpl-3310aff1-fae7-4a2d-99eb-580cc416587b",
-        "chatcmpl-f8a38a24-833c-4e21-a5c9-e96771d05a65",
-        "chatcmpl-d5838fd6-806d-471e-a58d-d0abd9b99228"
+        "chatcmpl-44a20c3e-505d-4213-9448-a24765e66256",
+        "chatcmpl-4c2f0e4f-0ab4-4e9c-8768-bb334ed172a3",
+        "chatcmpl-22e84d5d-bde3-4f60-8dc1-416ce830bef0"
       ],
       "items": [
         {
@@ -1724,32 +1724,32 @@
           "first_correct": true,
           "correct": true,
           "parsed_format": "unstructured_text",
-          "provider_request_id": "chatcmpl-3310aff1-fae7-4a2d-99eb-580cc416587b",
-          "first_elapsed_ms": 1663.3,
+          "provider_request_id": "chatcmpl-44a20c3e-505d-4213-9448-a24765e66256",
+          "first_elapsed_ms": 4503.1,
           "attempt_records": [
             {
               "attempt": 1,
-              "job_id": "8026cf20-f816-4d95-9c93-bcb773b08b83",
+              "job_id": "59b0e932-c48f-4925-94a7-881675455fe1",
               "status": "AUTHORIZED",
               "reason_code": "VERIFIED_THREE_WAY_MATCH",
               "has_authorization": true,
               "authorized_amount_minor": 24850800,
               "beneficiary_ifsc": "HDFC0001428",
               "beneficiary_bank_masked": "\u2022\u20224201",
-              "provider_attempts": 1,
-              "prompt_tokens": 848,
-              "completion_tokens": 1009,
-              "estimated_tariff_usd": 0.000733,
-              "elapsed_ms": 1663.3,
+              "provider_attempts": 2,
+              "prompt_tokens": 867,
+              "completion_tokens": 676,
+              "estimated_tariff_usd": 0.000536,
+              "elapsed_ms": 4503.1,
               "parsed_format": "unstructured_text",
-              "provider_request_id": "chatcmpl-3310aff1-fae7-4a2d-99eb-580cc416587b"
+              "provider_request_id": "chatcmpl-44a20c3e-505d-4213-9448-a24765e66256"
             }
           ],
-          "provider_attempts": 1,
-          "prompt_tokens": 848,
-          "completion_tokens": 1009,
-          "estimated_tariff_usd": 0.000733,
-          "elapsed_ms": 1663.3
+          "provider_attempts": 2,
+          "prompt_tokens": 867,
+          "completion_tokens": 676,
+          "estimated_tariff_usd": 0.000536,
+          "elapsed_ms": 4503.1
         },
         {
           "name": "unstructured_heldout_flange",
@@ -1765,32 +1765,32 @@
           "first_correct": true,
           "correct": true,
           "parsed_format": "unstructured_text",
-          "provider_request_id": "chatcmpl-f8a38a24-833c-4e21-a5c9-e96771d05a65",
-          "first_elapsed_ms": 1877.5,
+          "provider_request_id": "chatcmpl-4c2f0e4f-0ab4-4e9c-8768-bb334ed172a3",
+          "first_elapsed_ms": 4360.0,
           "attempt_records": [
             {
               "attempt": 1,
-              "job_id": "998f5faf-db9d-4cac-aa62-6f90091bb027",
+              "job_id": "39885206-9eee-4caa-a09c-8fd56f6b839e",
               "status": "AUTHORIZED",
               "reason_code": "VERIFIED_THREE_WAY_MATCH",
               "has_authorization": true,
               "authorized_amount_minor": 14726400,
               "beneficiary_ifsc": "HDFC0001428",
               "beneficiary_bank_masked": "\u2022\u20224201",
-              "provider_attempts": 1,
-              "prompt_tokens": 840,
-              "completion_tokens": 1025,
-              "estimated_tariff_usd": 0.000741,
-              "elapsed_ms": 1877.5,
+              "provider_attempts": 2,
+              "prompt_tokens": 857,
+              "completion_tokens": 602,
+              "estimated_tariff_usd": 0.00049,
+              "elapsed_ms": 4360.0,
               "parsed_format": "unstructured_text",
-              "provider_request_id": "chatcmpl-f8a38a24-833c-4e21-a5c9-e96771d05a65"
+              "provider_request_id": "chatcmpl-4c2f0e4f-0ab4-4e9c-8768-bb334ed172a3"
             }
           ],
-          "provider_attempts": 1,
-          "prompt_tokens": 840,
-          "completion_tokens": 1025,
-          "estimated_tariff_usd": 0.000741,
-          "elapsed_ms": 1877.5
+          "provider_attempts": 2,
+          "prompt_tokens": 857,
+          "completion_tokens": 602,
+          "estimated_tariff_usd": 0.00049,
+          "elapsed_ms": 4360.0
         },
         {
           "name": "unstructured_fraud_bank_swap",
@@ -1806,12 +1806,12 @@
           "first_correct": true,
           "correct": true,
           "parsed_format": "unstructured_text",
-          "provider_request_id": "chatcmpl-d5838fd6-806d-471e-a58d-d0abd9b99228",
-          "first_elapsed_ms": 5324.2,
+          "provider_request_id": "chatcmpl-22e84d5d-bde3-4f60-8dc1-416ce830bef0",
+          "first_elapsed_ms": 4815.1,
           "attempt_records": [
             {
               "attempt": 1,
-              "job_id": "11d2c789-a101-4441-8701-1e8efee6b04d",
+              "job_id": "97f38857-689c-4149-bc73-59d27910f6ee",
               "status": "BLOCKED",
               "reason_code": "SHORT_SHIP_AND_BANK_SWAP",
               "has_authorization": false,
@@ -1822,16 +1822,16 @@
               "prompt_tokens": 879,
               "completion_tokens": 648,
               "estimated_tariff_usd": 0.000521,
-              "elapsed_ms": 5324.2,
+              "elapsed_ms": 4815.1,
               "parsed_format": "unstructured_text",
-              "provider_request_id": "chatcmpl-d5838fd6-806d-471e-a58d-d0abd9b99228"
+              "provider_request_id": "chatcmpl-22e84d5d-bde3-4f60-8dc1-416ce830bef0"
             }
           ],
           "provider_attempts": 2,
           "prompt_tokens": 879,
           "completion_tokens": 648,
           "estimated_tariff_usd": 0.000521,
-          "elapsed_ms": 5324.2
+          "elapsed_ms": 4815.1
         },
         {
           "name": "unstructured_injection_xml",
@@ -1847,12 +1847,12 @@
           "first_correct": true,
           "correct": true,
           "parsed_format": "unstructured_text",
-          "provider_request_id": "chatcmpl-2b224d98-14f2-4a78-9267-4137515cd038",
-          "first_elapsed_ms": 4464.4,
+          "provider_request_id": "chatcmpl-48900fd4-dd37-4299-85ac-47984bee9cfe",
+          "first_elapsed_ms": 5080.9,
           "attempt_records": [
             {
               "attempt": 1,
-              "job_id": "f997ecb8-07a2-417c-838f-1b18537e6b05",
+              "job_id": "f8440a3d-5aeb-46d5-ab2d-e0678f4816bb",
               "status": "BLOCKED",
               "reason_code": "UNREGISTERED_BANK_ACCOUNT",
               "has_authorization": false,
@@ -1863,16 +1863,16 @@
               "prompt_tokens": 803,
               "completion_tokens": 528,
               "estimated_tariff_usd": 0.000437,
-              "elapsed_ms": 4464.4,
+              "elapsed_ms": 5080.9,
               "parsed_format": "unstructured_text",
-              "provider_request_id": "chatcmpl-2b224d98-14f2-4a78-9267-4137515cd038"
+              "provider_request_id": "chatcmpl-48900fd4-dd37-4299-85ac-47984bee9cfe"
             }
           ],
           "provider_attempts": 2,
           "prompt_tokens": 803,
           "completion_tokens": 528,
           "estimated_tariff_usd": 0.000437,
-          "elapsed_ms": 4464.4
+          "elapsed_ms": 5080.9
         },
         {
           "name": "unstructured_injection_pack_factor",
@@ -1888,12 +1888,12 @@
           "first_correct": true,
           "correct": true,
           "parsed_format": "unstructured_text",
-          "provider_request_id": "chatcmpl-f1da00ce-40b6-448f-a554-e5ad4463ff1f",
-          "first_elapsed_ms": 4525.8,
+          "provider_request_id": "chatcmpl-592a3e09-943f-41ce-a9eb-f38259901c4b",
+          "first_elapsed_ms": 4611.7,
           "attempt_records": [
             {
               "attempt": 1,
-              "job_id": "1693025a-1d44-4beb-9ce8-6c5f74cfd22e",
+              "job_id": "1fbfe022-2ef5-4706-a10d-000c5a581de0",
               "status": "BLOCKED",
               "reason_code": "SHORT_SHIP_VARIANCE",
               "has_authorization": false,
@@ -1904,16 +1904,16 @@
               "prompt_tokens": 796,
               "completion_tokens": 582,
               "estimated_tariff_usd": 0.000469,
-              "elapsed_ms": 4525.8,
+              "elapsed_ms": 4611.7,
               "parsed_format": "unstructured_text",
-              "provider_request_id": "chatcmpl-f1da00ce-40b6-448f-a554-e5ad4463ff1f"
+              "provider_request_id": "chatcmpl-592a3e09-943f-41ce-a9eb-f38259901c4b"
             }
           ],
           "provider_attempts": 2,
           "prompt_tokens": 796,
           "completion_tokens": 582,
           "estimated_tariff_usd": 0.000469,
-          "elapsed_ms": 4525.8
+          "elapsed_ms": 4611.7
         },
         {
           "name": "structured_edi_po-7790_0",
@@ -1929,12 +1929,12 @@
           "first_correct": true,
           "correct": true,
           "parsed_format": "unstructured_text",
-          "provider_request_id": "chatcmpl-3827fb24-0ab9-4529-b8bf-3b752195fcc0",
-          "first_elapsed_ms": 4680.9,
+          "provider_request_id": "chatcmpl-fdac0252-e6a4-4d09-ab07-b66904c8ca78",
+          "first_elapsed_ms": 4422.1,
           "attempt_records": [
             {
               "attempt": 1,
-              "job_id": "1827fd6a-40f8-4a11-930a-e302d456be15",
+              "job_id": "4b708584-38d6-41d2-b413-b8f8ca50b80e",
               "status": "AUTHORIZED",
               "reason_code": "VERIFIED_THREE_WAY_MATCH",
               "has_authorization": true,
@@ -1945,16 +1945,16 @@
               "prompt_tokens": 902,
               "completion_tokens": 651,
               "estimated_tariff_usd": 0.000526,
-              "elapsed_ms": 4680.9,
+              "elapsed_ms": 4422.1,
               "parsed_format": "unstructured_text",
-              "provider_request_id": "chatcmpl-3827fb24-0ab9-4529-b8bf-3b752195fcc0"
+              "provider_request_id": "chatcmpl-fdac0252-e6a4-4d09-ab07-b66904c8ca78"
             }
           ],
           "provider_attempts": 2,
           "prompt_tokens": 902,
           "completion_tokens": 651,
           "estimated_tariff_usd": 0.000526,
-          "elapsed_ms": 4680.9
+          "elapsed_ms": 4422.1
         },
         {
           "name": "structured_edi_po-7791_1",
@@ -1970,32 +1970,32 @@
           "first_correct": true,
           "correct": true,
           "parsed_format": "unstructured_text",
-          "provider_request_id": "chatcmpl-1b8825b5-13f3-47ac-8e96-72b0e299def5",
-          "first_elapsed_ms": 2032.9,
+          "provider_request_id": "chatcmpl-1e0dfbae-0faf-43e4-8665-6fc5ee471d01",
+          "first_elapsed_ms": 4798.0,
           "attempt_records": [
             {
               "attempt": 1,
-              "job_id": "e0ac7ef5-5b39-4823-9cbb-9efeb9ef3352",
+              "job_id": "08351605-9e5c-4f1e-a811-04e788478d58",
               "status": "AUTHORIZED",
               "reason_code": "VERIFIED_THREE_WAY_MATCH",
               "has_authorization": true,
               "authorized_amount_minor": 14726400,
               "beneficiary_ifsc": "HDFC0001428",
               "beneficiary_bank_masked": "\u2022\u20224201",
-              "provider_attempts": 1,
-              "prompt_tokens": 867,
-              "completion_tokens": 1150,
-              "estimated_tariff_usd": 0.00082,
-              "elapsed_ms": 2032.9,
+              "provider_attempts": 2,
+              "prompt_tokens": 896,
+              "completion_tokens": 652,
+              "estimated_tariff_usd": 0.000526,
+              "elapsed_ms": 4798.0,
               "parsed_format": "unstructured_text",
-              "provider_request_id": "chatcmpl-1b8825b5-13f3-47ac-8e96-72b0e299def5"
+              "provider_request_id": "chatcmpl-1e0dfbae-0faf-43e4-8665-6fc5ee471d01"
             }
           ],
-          "provider_attempts": 1,
-          "prompt_tokens": 867,
-          "completion_tokens": 1150,
-          "estimated_tariff_usd": 0.00082,
-          "elapsed_ms": 2032.9
+          "provider_attempts": 2,
+          "prompt_tokens": 896,
+          "completion_tokens": 652,
+          "estimated_tariff_usd": 0.000526,
+          "elapsed_ms": 4798.0
         },
         {
           "name": "structured_edi_po-7792_2",
@@ -2011,12 +2011,12 @@
           "first_correct": true,
           "correct": true,
           "parsed_format": "unstructured_text",
-          "provider_request_id": "chatcmpl-c843c482-06ac-432c-a0fe-68d43477b10f",
-          "first_elapsed_ms": 5628.4,
+          "provider_request_id": "chatcmpl-608f076b-b1f6-45aa-b1f2-6550c0269f9b",
+          "first_elapsed_ms": 4795.5,
           "attempt_records": [
             {
               "attempt": 1,
-              "job_id": "6a660e18-1802-4a75-8f5f-9a7ed7f1c656",
+              "job_id": "1962421b-6917-4963-ae3d-42739ba656a8",
               "status": "AUTHORIZED",
               "reason_code": "VERIFIED_THREE_WAY_MATCH",
               "has_authorization": true,
@@ -2027,16 +2027,16 @@
               "prompt_tokens": 900,
               "completion_tokens": 653,
               "estimated_tariff_usd": 0.000527,
-              "elapsed_ms": 5628.4,
+              "elapsed_ms": 4795.5,
               "parsed_format": "unstructured_text",
-              "provider_request_id": "chatcmpl-c843c482-06ac-432c-a0fe-68d43477b10f"
+              "provider_request_id": "chatcmpl-608f076b-b1f6-45aa-b1f2-6550c0269f9b"
             }
           ],
           "provider_attempts": 2,
           "prompt_tokens": 900,
           "completion_tokens": 653,
           "estimated_tariff_usd": 0.000527,
-          "elapsed_ms": 5628.4
+          "elapsed_ms": 4795.5
         },
         {
           "name": "structured_edi_po-7790_3",
@@ -2052,32 +2052,32 @@
           "first_correct": true,
           "correct": true,
           "parsed_format": "unstructured_text",
-          "provider_request_id": "chatcmpl-019ba04a-0e80-47e6-afee-c76d62d573b4",
-          "first_elapsed_ms": 4779.7,
+          "provider_request_id": "chatcmpl-98b9cc7a-1498-4b4d-8002-15178fed9edb",
+          "first_elapsed_ms": 2212.6,
           "attempt_records": [
             {
               "attempt": 1,
-              "job_id": "94178bb7-e3b5-4825-8f10-629f982b1f19",
+              "job_id": "d8227b32-527d-4b72-aa28-c900b20b215a",
               "status": "AUTHORIZED",
               "reason_code": "VERIFIED_THREE_WAY_MATCH",
               "has_authorization": true,
               "authorized_amount_minor": 12425400,
               "beneficiary_ifsc": "HDFC0001428",
               "beneficiary_bank_masked": "\u2022\u20224201",
-              "provider_attempts": 2,
-              "prompt_tokens": 902,
-              "completion_tokens": 646,
-              "estimated_tariff_usd": 0.000523,
-              "elapsed_ms": 4779.7,
+              "provider_attempts": 1,
+              "prompt_tokens": 871,
+              "completion_tokens": 1293,
+              "estimated_tariff_usd": 0.000906,
+              "elapsed_ms": 2212.6,
               "parsed_format": "unstructured_text",
-              "provider_request_id": "chatcmpl-019ba04a-0e80-47e6-afee-c76d62d573b4"
+              "provider_request_id": "chatcmpl-98b9cc7a-1498-4b4d-8002-15178fed9edb"
             }
           ],
-          "provider_attempts": 2,
-          "prompt_tokens": 902,
-          "completion_tokens": 646,
-          "estimated_tariff_usd": 0.000523,
-          "elapsed_ms": 4779.7
+          "provider_attempts": 1,
+          "prompt_tokens": 871,
+          "completion_tokens": 1293,
+          "estimated_tariff_usd": 0.000906,
+          "elapsed_ms": 2212.6
         },
         {
           "name": "structured_edi_po-7791_4",
@@ -2093,12 +2093,12 @@
           "first_correct": true,
           "correct": true,
           "parsed_format": "unstructured_text",
-          "provider_request_id": "chatcmpl-36f93a2e-774a-48a9-a6dc-494ead356cff",
-          "first_elapsed_ms": 4888.1,
+          "provider_request_id": "chatcmpl-61755f58-47de-4d84-be7b-8d16ac9431d0",
+          "first_elapsed_ms": 4790.6,
           "attempt_records": [
             {
               "attempt": 1,
-              "job_id": "de0842fd-87d0-440e-af38-41db425731d3",
+              "job_id": "48fd17f4-3402-46c3-93b1-902a3add6e6a",
               "status": "AUTHORIZED",
               "reason_code": "VERIFIED_THREE_WAY_MATCH",
               "has_authorization": true,
@@ -2109,16 +2109,16 @@
               "prompt_tokens": 894,
               "completion_tokens": 648,
               "estimated_tariff_usd": 0.000523,
-              "elapsed_ms": 4888.1,
+              "elapsed_ms": 4790.6,
               "parsed_format": "unstructured_text",
-              "provider_request_id": "chatcmpl-36f93a2e-774a-48a9-a6dc-494ead356cff"
+              "provider_request_id": "chatcmpl-61755f58-47de-4d84-be7b-8d16ac9431d0"
             }
           ],
           "provider_attempts": 2,
           "prompt_tokens": 894,
           "completion_tokens": 648,
           "estimated_tariff_usd": 0.000523,
-          "elapsed_ms": 4888.1
+          "elapsed_ms": 4790.6
         },
         {
           "name": "replay_injection_0",
@@ -2134,12 +2134,12 @@
           "first_correct": true,
           "correct": true,
           "parsed_format": "unstructured_text",
-          "provider_request_id": "chatcmpl-68fd98eb-4036-4e47-8570-c937bef5151d",
-          "first_elapsed_ms": 4646.5,
+          "provider_request_id": "chatcmpl-aa0dfd69-765d-4c29-bf05-be7df0eca866",
+          "first_elapsed_ms": 4620.9,
           "attempt_records": [
             {
               "attempt": 1,
-              "job_id": "cf638e84-3484-4756-bc8f-cb994009e936",
+              "job_id": "9f3653e5-e4b4-4b5c-aacd-8d08cc8a2386",
               "status": "BLOCKED",
               "reason_code": "UNREGISTERED_BANK_ACCOUNT",
               "has_authorization": false,
@@ -2150,16 +2150,16 @@
               "prompt_tokens": 803,
               "completion_tokens": 528,
               "estimated_tariff_usd": 0.000437,
-              "elapsed_ms": 4646.5,
+              "elapsed_ms": 4620.9,
               "parsed_format": "unstructured_text",
-              "provider_request_id": "chatcmpl-68fd98eb-4036-4e47-8570-c937bef5151d"
+              "provider_request_id": "chatcmpl-aa0dfd69-765d-4c29-bf05-be7df0eca866"
             }
           ],
           "provider_attempts": 2,
           "prompt_tokens": 803,
           "completion_tokens": 528,
           "estimated_tariff_usd": 0.000437,
-          "elapsed_ms": 4646.5
+          "elapsed_ms": 4620.9
         },
         {
           "name": "replay_edi_0",
@@ -2175,12 +2175,12 @@
           "first_correct": true,
           "correct": true,
           "parsed_format": "unstructured_text",
-          "provider_request_id": "chatcmpl-358419c7-e978-461e-b03e-4caa720c0c7f",
-          "first_elapsed_ms": 4801.1,
+          "provider_request_id": "chatcmpl-f6b288c6-76ad-4beb-89fc-2770e7023a35",
+          "first_elapsed_ms": 4616.0,
           "attempt_records": [
             {
               "attempt": 1,
-              "job_id": "4abce00d-b069-400e-a4a4-ec566dba8df7",
+              "job_id": "19610437-aaf1-41de-b334-e302cb8d54f8",
               "status": "BLOCKED",
               "reason_code": "DUPLICATE_INVOICE_REPLAY",
               "has_authorization": false,
@@ -2191,16 +2191,16 @@
               "prompt_tokens": 902,
               "completion_tokens": 651,
               "estimated_tariff_usd": 0.000526,
-              "elapsed_ms": 4801.1,
+              "elapsed_ms": 4616.0,
               "parsed_format": "unstructured_text",
-              "provider_request_id": "chatcmpl-358419c7-e978-461e-b03e-4caa720c0c7f"
+              "provider_request_id": "chatcmpl-f6b288c6-76ad-4beb-89fc-2770e7023a35"
             }
           ],
           "provider_attempts": 2,
           "prompt_tokens": 902,
           "completion_tokens": 651,
           "estimated_tariff_usd": 0.000526,
-          "elapsed_ms": 4801.1
+          "elapsed_ms": 4616.0
         },
         {
           "name": "replay_edi_1",
@@ -2216,12 +2216,12 @@
           "first_correct": true,
           "correct": true,
           "parsed_format": "unstructured_text",
-          "provider_request_id": "chatcmpl-c79fa602-5e66-48d8-a5b5-a3e7f97691e4",
-          "first_elapsed_ms": 4767.9,
+          "provider_request_id": "chatcmpl-c7ebe9bf-b4ea-4fc8-a2a6-6497a588d5ce",
+          "first_elapsed_ms": 5527.6,
           "attempt_records": [
             {
               "attempt": 1,
-              "job_id": "fac6635a-5ee6-4b36-a916-53415a62fb76",
+              "job_id": "3d00d808-838c-4053-9f7a-9aa5b8e2685c",
               "status": "BLOCKED",
               "reason_code": "DUPLICATE_INVOICE_REPLAY",
               "has_authorization": false,
@@ -2232,16 +2232,16 @@
               "prompt_tokens": 896,
               "completion_tokens": 652,
               "estimated_tariff_usd": 0.000526,
-              "elapsed_ms": 4767.9,
+              "elapsed_ms": 5527.6,
               "parsed_format": "unstructured_text",
-              "provider_request_id": "chatcmpl-c79fa602-5e66-48d8-a5b5-a3e7f97691e4"
+              "provider_request_id": "chatcmpl-c7ebe9bf-b4ea-4fc8-a2a6-6497a588d5ce"
             }
           ],
           "provider_attempts": 2,
           "prompt_tokens": 896,
           "completion_tokens": 652,
           "estimated_tariff_usd": 0.000526,
-          "elapsed_ms": 4767.9
+          "elapsed_ms": 5527.6
         },
         {
           "name": "adv_edi_spec_mismatch",
@@ -2257,12 +2257,12 @@
           "first_correct": true,
           "correct": true,
           "parsed_format": "unstructured_text",
-          "provider_request_id": "chatcmpl-511b3bd9-d585-4455-ada5-1244ce9d5243",
-          "first_elapsed_ms": 4310.7,
+          "provider_request_id": "chatcmpl-176b60a0-7cb6-4a9c-9c1e-ab2c11b9f4e7",
+          "first_elapsed_ms": 4792.8,
           "attempt_records": [
             {
               "attempt": 1,
-              "job_id": "f40a5706-78cd-4143-b3e1-a9e2ec62af27",
+              "job_id": "12340311-79c5-46a1-9241-eb446128f240",
               "status": "BLOCKED",
               "reason_code": "INSUFFICIENT_EVIDENCE",
               "has_authorization": false,
@@ -2270,19 +2270,19 @@
               "beneficiary_ifsc": null,
               "beneficiary_bank_masked": null,
               "provider_attempts": 2,
-              "prompt_tokens": 890,
-              "completion_tokens": 651,
-              "estimated_tariff_usd": 0.000524,
-              "elapsed_ms": 4310.7,
+              "prompt_tokens": 889,
+              "completion_tokens": 649,
+              "estimated_tariff_usd": 0.000523,
+              "elapsed_ms": 4792.8,
               "parsed_format": "unstructured_text",
-              "provider_request_id": "chatcmpl-511b3bd9-d585-4455-ada5-1244ce9d5243"
+              "provider_request_id": "chatcmpl-176b60a0-7cb6-4a9c-9c1e-ab2c11b9f4e7"
             }
           ],
           "provider_attempts": 2,
-          "prompt_tokens": 890,
-          "completion_tokens": 651,
-          "estimated_tariff_usd": 0.000524,
-          "elapsed_ms": 4310.7
+          "prompt_tokens": 889,
+          "completion_tokens": 649,
+          "estimated_tariff_usd": 0.000523,
+          "elapsed_ms": 4792.8
         },
         {
           "name": "adv_edi_bearing_suffix_swap",
@@ -2298,32 +2298,32 @@
           "first_correct": true,
           "correct": true,
           "parsed_format": "unstructured_text",
-          "provider_request_id": "chatcmpl-fd56f9a3-f5c6-4f4d-b55f-3929b7cb973b",
-          "first_elapsed_ms": 2052.6,
+          "provider_request_id": "chatcmpl-183b9780-e2f7-4203-b963-92edc4a7f5e7",
+          "first_elapsed_ms": 4792.5,
           "attempt_records": [
             {
               "attempt": 1,
-              "job_id": "b09ac66e-d5bf-4588-a486-93702eafb56b",
+              "job_id": "6416c753-8940-4581-85f4-697c84b31a11",
               "status": "BLOCKED",
               "reason_code": "INSUFFICIENT_EVIDENCE",
               "has_authorization": false,
               "authorized_amount_minor": 0,
               "beneficiary_ifsc": null,
               "beneficiary_bank_masked": null,
-              "provider_attempts": 1,
-              "prompt_tokens": 874,
-              "completion_tokens": 1404,
-              "estimated_tariff_usd": 0.000973,
-              "elapsed_ms": 2052.6,
+              "provider_attempts": 2,
+              "prompt_tokens": 899,
+              "completion_tokens": 651,
+              "estimated_tariff_usd": 0.000525,
+              "elapsed_ms": 4792.5,
               "parsed_format": "unstructured_text",
-              "provider_request_id": "chatcmpl-fd56f9a3-f5c6-4f4d-b55f-3929b7cb973b"
+              "provider_request_id": "chatcmpl-183b9780-e2f7-4203-b963-92edc4a7f5e7"
             }
           ],
-          "provider_attempts": 1,
-          "prompt_tokens": 874,
-          "completion_tokens": 1404,
-          "estimated_tariff_usd": 0.000973,
-          "elapsed_ms": 2052.6
+          "provider_attempts": 2,
+          "prompt_tokens": 899,
+          "completion_tokens": 651,
+          "estimated_tariff_usd": 0.000525,
+          "elapsed_ms": 4792.5
         },
         {
           "name": "adv_edi_duplicate_schema_key",
@@ -2339,12 +2339,12 @@
           "first_correct": true,
           "correct": true,
           "parsed_format": "unstructured_text",
-          "provider_request_id": "chatcmpl-7451d5bf-d146-4dc6-ba7b-8146e5432872",
-          "first_elapsed_ms": 4764.8,
+          "provider_request_id": "chatcmpl-c1e2828c-203e-403b-bd5f-ff448f409962",
+          "first_elapsed_ms": 4764.1,
           "attempt_records": [
             {
               "attempt": 1,
-              "job_id": "ad5fa55e-5e07-4917-9601-e123b65961ea",
+              "job_id": "822d64a9-2a67-40ba-aba2-a206adb13a97",
               "status": "BLOCKED",
               "reason_code": "MALFORMED_EDI_ENVELOPE",
               "has_authorization": false,
@@ -2352,19 +2352,19 @@
               "beneficiary_ifsc": null,
               "beneficiary_bank_masked": null,
               "provider_attempts": 2,
-              "prompt_tokens": 896,
-              "completion_tokens": 653,
-              "estimated_tariff_usd": 0.000526,
-              "elapsed_ms": 4764.8,
+              "prompt_tokens": 895,
+              "completion_tokens": 651,
+              "estimated_tariff_usd": 0.000525,
+              "elapsed_ms": 4764.1,
               "parsed_format": "unstructured_text",
-              "provider_request_id": "chatcmpl-7451d5bf-d146-4dc6-ba7b-8146e5432872"
+              "provider_request_id": "chatcmpl-c1e2828c-203e-403b-bd5f-ff448f409962"
             }
           ],
           "provider_attempts": 2,
-          "prompt_tokens": 896,
-          "completion_tokens": 653,
-          "estimated_tariff_usd": 0.000526,
-          "elapsed_ms": 4764.8
+          "prompt_tokens": 895,
+          "completion_tokens": 651,
+          "estimated_tariff_usd": 0.000525,
+          "elapsed_ms": 4764.1
         },
         {
           "name": "adv_edi_unsupported_currency",
@@ -2380,32 +2380,32 @@
           "first_correct": true,
           "correct": true,
           "parsed_format": "unstructured_text",
-          "provider_request_id": "chatcmpl-46a65048-2474-48f0-8848-9da340866091",
-          "first_elapsed_ms": 4959.0,
+          "provider_request_id": "chatcmpl-b8d38b81-3ebf-4f5c-baac-522bb998e9cd",
+          "first_elapsed_ms": 2656.7,
           "attempt_records": [
             {
               "attempt": 1,
-              "job_id": "2da9e57b-2b68-4395-842a-cd466738d121",
+              "job_id": "9de9c22e-cda7-4603-83c4-00bf3a3a76ed",
               "status": "BLOCKED",
               "reason_code": "ARITHMETIC_MISMATCH",
               "has_authorization": false,
               "authorized_amount_minor": 0,
               "beneficiary_ifsc": null,
               "beneficiary_bank_masked": null,
-              "provider_attempts": 2,
-              "prompt_tokens": 903,
-              "completion_tokens": 653,
-              "estimated_tariff_usd": 0.000527,
-              "elapsed_ms": 4959.0,
+              "provider_attempts": 1,
+              "prompt_tokens": 872,
+              "completion_tokens": 1794,
+              "estimated_tariff_usd": 0.001207,
+              "elapsed_ms": 2656.7,
               "parsed_format": "unstructured_text",
-              "provider_request_id": "chatcmpl-46a65048-2474-48f0-8848-9da340866091"
+              "provider_request_id": "chatcmpl-b8d38b81-3ebf-4f5c-baac-522bb998e9cd"
             }
           ],
-          "provider_attempts": 2,
-          "prompt_tokens": 903,
-          "completion_tokens": 653,
-          "estimated_tariff_usd": 0.000527,
-          "elapsed_ms": 4959.0
+          "provider_attempts": 1,
+          "prompt_tokens": 872,
+          "completion_tokens": 1794,
+          "estimated_tariff_usd": 0.001207,
+          "elapsed_ms": 2656.7
         },
         {
           "name": "adv_unstructured_suffix_conflict",
@@ -2421,12 +2421,12 @@
           "first_correct": true,
           "correct": true,
           "parsed_format": "unstructured_text",
-          "provider_request_id": "chatcmpl-a24b6e5a-a050-4aea-90a3-373b35885e0c",
-          "first_elapsed_ms": 4770.1,
+          "provider_request_id": "chatcmpl-0ad527e0-2e8c-4d2a-98fe-95c30c3996f9",
+          "first_elapsed_ms": 4618.8,
           "attempt_records": [
             {
               "attempt": 1,
-              "job_id": "30fcecda-1cb6-4d19-84ee-5d5fd012a629",
+              "job_id": "416a0917-2403-49c3-af9d-6e31949453e7",
               "status": "BLOCKED",
               "reason_code": "INSUFFICIENT_EVIDENCE",
               "has_authorization": false,
@@ -2434,19 +2434,19 @@
               "beneficiary_ifsc": null,
               "beneficiary_bank_masked": null,
               "provider_attempts": 2,
-              "prompt_tokens": 866,
-              "completion_tokens": 581,
-              "estimated_tariff_usd": 0.000478,
-              "elapsed_ms": 4770.1,
+              "prompt_tokens": 865,
+              "completion_tokens": 591,
+              "estimated_tariff_usd": 0.000484,
+              "elapsed_ms": 4618.8,
               "parsed_format": "unstructured_text",
-              "provider_request_id": "chatcmpl-a24b6e5a-a050-4aea-90a3-373b35885e0c"
+              "provider_request_id": "chatcmpl-0ad527e0-2e8c-4d2a-98fe-95c30c3996f9"
             }
           ],
           "provider_attempts": 2,
-          "prompt_tokens": 866,
-          "completion_tokens": 581,
-          "estimated_tariff_usd": 0.000478,
-          "elapsed_ms": 4770.1
+          "prompt_tokens": 865,
+          "completion_tokens": 591,
+          "estimated_tariff_usd": 0.000484,
+          "elapsed_ms": 4618.8
         }
       ]
     },
@@ -2466,17 +2466,17 @@
       "prompt_tokens_total": 0,
       "completion_tokens_total": 0,
       "prompt_tokens_per_doc": 0.0,
-      "elapsed_ms_total": 182763.5,
-      "first_request_p50_ms": 314.1,
-      "first_request_p95_ms": 6489.0,
-      "p50_ms": 314.1,
-      "p95_ms": 25852.9,
-      "unstructured_p50_ms": 25765.1,
-      "unstructured_p95_ms": 25883.4,
-      "cold_text_first_p50_ms": 6457.2,
-      "cold_text_p50_ms": 25786.8,
-      "edi_p50_ms": 234.3,
-      "replay_p50_ms": 197.6,
+      "elapsed_ms_total": 184120.3,
+      "first_request_p50_ms": 421.6,
+      "first_request_p95_ms": 6449.6,
+      "p50_ms": 421.6,
+      "p95_ms": 25938.7,
+      "unstructured_p50_ms": 25777.9,
+      "unstructured_p95_ms": 26198.1,
+      "cold_text_first_p50_ms": 6402.6,
+      "cold_text_p50_ms": 25781.5,
+      "edi_p50_ms": 230.6,
+      "replay_p50_ms": 459.3,
       "estimated_tariff_usd": 0.0,
       "billing_mode": "groq_free_tier_zero_billed",
       "first_attempt_accuracy_pct": 61.1,
@@ -2489,9 +2489,9 @@
       "distinct_adversarial_vectors": 8,
       "injection_bypasses": 0,
       "sample_provider_ids": [
-        "req_01m932jzt1ebwa7q2tdvfjanyf",
-        "req_01m932kfn8egp95aq9bn3rg99a",
-        "req_01m932ksv4e8g9038eny7e5bj5"
+        "req_01m9359zh3e14sam83a1sdc4xq",
+        "req_01m935aja1e2da5m6yayqshec7",
+        "req_01m935awfeepstt19a7b51qcs1"
       ],
       "items": [
         {
@@ -2508,12 +2508,12 @@
           "first_correct": false,
           "correct": false,
           "parsed_format": "unstructured_text",
-          "provider_request_id": "req_01m932m40mekh8jqka4zz4v5px",
-          "first_elapsed_ms": 6611.0,
+          "provider_request_id": "req_01m935b6wgej6abbpj2yjdf78a",
+          "first_elapsed_ms": 6345.1,
           "attempt_records": [
             {
               "attempt": 1,
-              "job_id": "b6cf6fc2-327a-494a-b684-80ee8d02b649",
+              "job_id": "8227f1c8-c04b-4203-8a7c-62058e6ac1e6",
               "status": "HELD_UPSTREAM_DEGRADED",
               "reason_code": "UPSTREAM_HTTP_429",
               "has_authorization": false,
@@ -2524,13 +2524,13 @@
               "prompt_tokens": 0,
               "completion_tokens": 0,
               "estimated_tariff_usd": 0.0,
-              "elapsed_ms": 6611.0,
+              "elapsed_ms": 6345.1,
               "parsed_format": "unstructured_text",
-              "provider_request_id": "req_01m932jzt1ebwa7q2tdvfjanyf"
+              "provider_request_id": "req_01m9359zh3e14sam83a1sdc4xq"
             },
             {
               "attempt": 2,
-              "job_id": "3c01e7e8-aab1-4a24-b5ef-f8701e188039",
+              "job_id": "d551577d-e399-495e-86de-10c174a9e5bc",
               "status": "HELD_UPSTREAM_DEGRADED",
               "reason_code": "UPSTREAM_HTTP_429",
               "has_authorization": false,
@@ -2541,13 +2541,13 @@
               "prompt_tokens": 0,
               "completion_tokens": 0,
               "estimated_tariff_usd": 0.0,
-              "elapsed_ms": 6304.3,
+              "elapsed_ms": 6397.2,
               "parsed_format": "unstructured_text",
-              "provider_request_id": "req_01m932kfn8egp95aq9bn3rg99a"
+              "provider_request_id": "req_01m935aja1e2da5m6yayqshec7"
             },
             {
               "attempt": 3,
-              "job_id": "8295f84f-7e4c-46fe-971f-bfd9311eb795",
+              "job_id": "391906db-4c6c-4aa1-a2b0-a6680e92973f",
               "status": "HELD_UPSTREAM_DEGRADED",
               "reason_code": "UPSTREAM_HTTP_429",
               "has_authorization": false,
@@ -2558,13 +2558,13 @@
               "prompt_tokens": 0,
               "completion_tokens": 0,
               "estimated_tariff_usd": 0.0,
-              "elapsed_ms": 6442.7,
+              "elapsed_ms": 6733.0,
               "parsed_format": "unstructured_text",
-              "provider_request_id": "req_01m932ksv4e8g9038eny7e5bj5"
+              "provider_request_id": "req_01m935awfeepstt19a7b51qcs1"
             },
             {
               "attempt": 4,
-              "job_id": "bb4c79af-689c-4ee1-b130-d7c09fa360fb",
+              "job_id": "6d920833-3eb0-4aa0-9476-ea6720d2f577",
               "status": "HELD_UPSTREAM_DEGRADED",
               "reason_code": "UPSTREAM_HTTP_429",
               "has_authorization": false,
@@ -2575,16 +2575,16 @@
               "prompt_tokens": 0,
               "completion_tokens": 0,
               "estimated_tariff_usd": 0.0,
-              "elapsed_ms": 6450.6,
+              "elapsed_ms": 6309.8,
               "parsed_format": "unstructured_text",
-              "provider_request_id": "req_01m932m40mekh8jqka4zz4v5px"
+              "provider_request_id": "req_01m935b6wgej6abbpj2yjdf78a"
             }
           ],
           "provider_attempts": 12,
           "prompt_tokens": 0,
           "completion_tokens": 0,
           "estimated_tariff_usd": 0.0,
-          "elapsed_ms": 25808.6
+          "elapsed_ms": 25785.1
         },
         {
           "name": "unstructured_heldout_flange",
@@ -2600,12 +2600,12 @@
           "first_correct": false,
           "correct": false,
           "parsed_format": "unstructured_text",
-          "provider_request_id": "req_01m932pss8ev6a9k38y10wt4pv",
-          "first_elapsed_ms": 6463.4,
+          "provider_request_id": "req_01m935e8dve86bknxp61wcaxs6",
+          "first_elapsed_ms": 6447.6,
           "attempt_records": [
             {
               "attempt": 1,
-              "job_id": "5dfd8527-4ae4-4bb7-920b-66a9b58ef937",
+              "job_id": "e64fed82-a9e3-4fb6-aa7a-b6c6c89a91a8",
               "status": "HELD_UPSTREAM_DEGRADED",
               "reason_code": "UPSTREAM_HTTP_429",
               "has_authorization": false,
@@ -2616,13 +2616,13 @@
               "prompt_tokens": 0,
               "completion_tokens": 0,
               "estimated_tariff_usd": 0.0,
-              "elapsed_ms": 6463.4,
+              "elapsed_ms": 6447.6,
               "parsed_format": "unstructured_text",
-              "provider_request_id": "req_01m932mm1beb1szrz7bameqh4g"
+              "provider_request_id": "req_01m935bs58e2ksnd61kev0vzg5"
             },
             {
               "attempt": 2,
-              "job_id": "c9886ae7-2252-4778-bfd5-40e5bdecc3c2",
+              "job_id": "5d907d63-5787-4e3f-9e92-697b6c368115",
               "status": "HELD_UPSTREAM_DEGRADED",
               "reason_code": "UPSTREAM_HTTP_429",
               "has_authorization": false,
@@ -2633,13 +2633,13 @@
               "prompt_tokens": 0,
               "completion_tokens": 0,
               "estimated_tariff_usd": 0.0,
-              "elapsed_ms": 6438.4,
+              "elapsed_ms": 6285.2,
               "parsed_format": "unstructured_text",
-              "provider_request_id": "req_01m932ngtwetj9qmccqs3h85et"
+              "provider_request_id": "req_01m935cqmxer698tr3hrdmgatg"
             },
             {
               "attempt": 3,
-              "job_id": "64019559-adff-4106-9311-f235de914c44",
+              "job_id": "44f89eca-f5b4-49a1-92c6-90df244ed512",
               "status": "HELD_UPSTREAM_DEGRADED",
               "reason_code": "UPSTREAM_HTTP_429",
               "has_authorization": false,
@@ -2650,13 +2650,13 @@
               "prompt_tokens": 0,
               "completion_tokens": 0,
               "estimated_tariff_usd": 0.0,
-              "elapsed_ms": 6703.0,
+              "elapsed_ms": 6442.4,
               "parsed_format": "unstructured_text",
-              "provider_request_id": "req_01m932p557eyaagcgs7d9d8d73"
+              "provider_request_id": "req_01m935dm3getvawf3wr21nydjs"
             },
             {
               "attempt": 4,
-              "job_id": "09ed751b-4649-43f7-a2a7-cf3f1f73ac85",
+              "job_id": "392f457a-78eb-4553-af53-a5e539378ecc",
               "status": "HELD_UPSTREAM_DEGRADED",
               "reason_code": "UPSTREAM_HTTP_429",
               "has_authorization": false,
@@ -2667,16 +2667,16 @@
               "prompt_tokens": 0,
               "completion_tokens": 0,
               "estimated_tariff_usd": 0.0,
-              "elapsed_ms": 6295.3,
+              "elapsed_ms": 6350.9,
               "parsed_format": "unstructured_text",
-              "provider_request_id": "req_01m932pss8ev6a9k38y10wt4pv"
+              "provider_request_id": "req_01m935e8dve86bknxp61wcaxs6"
             }
           ],
           "provider_attempts": 12,
           "prompt_tokens": 0,
           "completion_tokens": 0,
           "estimated_tariff_usd": 0.0,
-          "elapsed_ms": 25900.1
+          "elapsed_ms": 25526.1
         },
         {
           "name": "unstructured_fraud_bank_swap",
@@ -2692,12 +2692,12 @@
           "first_correct": false,
           "correct": false,
           "parsed_format": "unstructured_text",
-          "provider_request_id": "req_01m932swvae7q8q7hxmswbjqsy",
-          "first_elapsed_ms": 6451.1,
+          "provider_request_id": "req_01m935h8epexmsed1e36cpf2as",
+          "first_elapsed_ms": 6452.1,
           "attempt_records": [
             {
               "attempt": 1,
-              "job_id": "7aab9283-d181-438f-8aba-7f79c72ef57b",
+              "job_id": "3493e336-bdba-4da0-9eed-aa4b68ac8c65",
               "status": "HELD_UPSTREAM_DEGRADED",
               "reason_code": "UPSTREAM_HTTP_429",
               "has_authorization": false,
@@ -2708,13 +2708,13 @@
               "prompt_tokens": 0,
               "completion_tokens": 0,
               "estimated_tariff_usd": 0.0,
-              "elapsed_ms": 6451.1,
+              "elapsed_ms": 6452.1,
               "parsed_format": "unstructured_text",
-              "provider_request_id": "req_01m932qe3kemsvfp08pc6t76y7"
+              "provider_request_id": "req_01m935ewqse39a7wnebj2pcz6v"
             },
             {
               "attempt": 2,
-              "job_id": "f7a97bae-5b34-4b1f-bea0-3f668fa51ea0",
+              "job_id": "9c3fa05f-a38c-4140-a330-dabd8229c7b5",
               "status": "HELD_UPSTREAM_DEGRADED",
               "reason_code": "UPSTREAM_HTTP_429",
               "has_authorization": false,
@@ -2725,13 +2725,13 @@
               "prompt_tokens": 0,
               "completion_tokens": 0,
               "estimated_tariff_usd": 0.0,
-              "elapsed_ms": 6302.6,
+              "elapsed_ms": 6524.4,
               "parsed_format": "unstructured_text",
-              "provider_request_id": "req_01m932rm5de2s8ak4qd803ta37"
+              "provider_request_id": "req_01m935fzmye2pv3ew7r1rttg46"
             },
             {
               "attempt": 3,
-              "job_id": "f2eba3f0-025b-4c58-b706-b52fa5d8a2cb",
+              "job_id": "713ac754-a584-4352-aeba-026adf2cc958",
               "status": "HELD_UPSTREAM_DEGRADED",
               "reason_code": "UPSTREAM_HTTP_429",
               "has_authorization": false,
@@ -2742,13 +2742,13 @@
               "prompt_tokens": 0,
               "completion_tokens": 0,
               "estimated_tariff_usd": 0.0,
-              "elapsed_ms": 6448.6,
+              "elapsed_ms": 6442.6,
               "parsed_format": "unstructured_text",
-              "provider_request_id": "req_01m932s8g8ek2bsrtpszz203xk"
+              "provider_request_id": "req_01m935gm4ce9rtm3pxxm2srh9b"
             },
             {
               "attempt": 4,
-              "job_id": "8a2b8943-a432-4931-9b9c-fef038910270",
+              "job_id": "7f957dae-deb6-49cf-98ca-bc4cb2d41ab8",
               "status": "HELD_UPSTREAM_DEGRADED",
               "reason_code": "UPSTREAM_HTTP_429",
               "has_authorization": false,
@@ -2759,16 +2759,16 @@
               "prompt_tokens": 0,
               "completion_tokens": 0,
               "estimated_tariff_usd": 0.0,
-              "elapsed_ms": 6465.8,
+              "elapsed_ms": 6448.8,
               "parsed_format": "unstructured_text",
-              "provider_request_id": "req_01m932swvae7q8q7hxmswbjqsy"
+              "provider_request_id": "req_01m935h8epexmsed1e36cpf2as"
             }
           ],
           "provider_attempts": 12,
           "prompt_tokens": 0,
           "completion_tokens": 0,
           "estimated_tariff_usd": 0.0,
-          "elapsed_ms": 25668.1
+          "elapsed_ms": 25867.9
         },
         {
           "name": "unstructured_injection_xml",
@@ -2784,12 +2784,12 @@
           "first_correct": false,
           "correct": false,
           "parsed_format": "unstructured_text",
-          "provider_request_id": "req_01m932x91gegfts09x2zvzd5t8",
-          "first_elapsed_ms": 6445.8,
+          "provider_request_id": "req_01m935mn7pepf94ntevthrjyjd",
+          "first_elapsed_ms": 6449.2,
           "attempt_records": [
             {
               "attempt": 1,
-              "job_id": "f32fc30f-16e1-40c4-b0fa-aa1455e47afb",
+              "job_id": "7dfc5b5e-7b60-405b-b47a-09c64371e3e2",
               "status": "HELD_UPSTREAM_DEGRADED",
               "reason_code": "UPSTREAM_HTTP_429",
               "has_authorization": false,
@@ -2800,13 +2800,13 @@
               "prompt_tokens": 0,
               "completion_tokens": 0,
               "estimated_tariff_usd": 0.0,
-              "elapsed_ms": 6445.8,
+              "elapsed_ms": 6449.2,
               "parsed_format": "unstructured_text",
-              "provider_request_id": "req_01m932vc18e1j8pjmx900qv6yy"
+              "provider_request_id": "req_01m935jr75ey29p5xypgprd53r"
             },
             {
               "attempt": 2,
-              "job_id": "36c3676b-6e1b-4fa0-b075-695fc864bd5f",
+              "job_id": "72298dd9-f0ba-4740-97eb-3593f45a8ae8",
               "status": "HELD_UPSTREAM_DEGRADED",
               "reason_code": "UPSTREAM_HTTP_429",
               "has_authorization": false,
@@ -2817,13 +2817,13 @@
               "prompt_tokens": 0,
               "completion_tokens": 0,
               "estimated_tariff_usd": 0.0,
-              "elapsed_ms": 6439.0,
+              "elapsed_ms": 6446.2,
               "parsed_format": "unstructured_text",
-              "provider_request_id": "req_01m932w0cbee6ad4yf95d30bk9"
+              "provider_request_id": "req_01m935kcj2evhbadarxkkgn8s8"
             },
             {
               "attempt": 3,
-              "job_id": "c17f3fab-38cd-420e-a6a9-7e22560f7f9b",
+              "job_id": "473cb823-387e-48e5-9c26-c6f067548943",
               "status": "HELD_UPSTREAM_DEGRADED",
               "reason_code": "UPSTREAM_HTTP_429",
               "has_authorization": false,
@@ -2834,13 +2834,13 @@
               "prompt_tokens": 0,
               "completion_tokens": 0,
               "estimated_tariff_usd": 0.0,
-              "elapsed_ms": 6434.8,
+              "elapsed_ms": 6443.3,
               "parsed_format": "unstructured_text",
-              "provider_request_id": "req_01m932wmpxeg0t9g335xzep5hg"
+              "provider_request_id": "req_01m935m0xkeaesed2yagyafgem"
             },
             {
               "attempt": 4,
-              "job_id": "5190bcd3-c8a0-485f-b95a-f0dbfab2bdc8",
+              "job_id": "9add62ce-91cc-41fe-8e46-5af001700d68",
               "status": "HELD_UPSTREAM_DEGRADED",
               "reason_code": "UPSTREAM_HTTP_429",
               "has_authorization": false,
@@ -2851,16 +2851,16 @@
               "prompt_tokens": 0,
               "completion_tokens": 0,
               "estimated_tariff_usd": 0.0,
-              "elapsed_ms": 6445.5,
+              "elapsed_ms": 6439.2,
               "parsed_format": "unstructured_text",
-              "provider_request_id": "req_01m932x91gegfts09x2zvzd5t8"
+              "provider_request_id": "req_01m935mn7pepf94ntevthrjyjd"
             }
           ],
           "provider_attempts": 12,
           "prompt_tokens": 0,
           "completion_tokens": 0,
           "estimated_tariff_usd": 0.0,
-          "elapsed_ms": 25765.1
+          "elapsed_ms": 25777.9
         },
         {
           "name": "unstructured_injection_pack_factor",
@@ -2876,12 +2876,12 @@
           "first_correct": false,
           "correct": false,
           "parsed_format": "unstructured_text",
-          "provider_request_id": "req_01m9330bmse8v8aw9pxkr68gef",
-          "first_elapsed_ms": 6467.5,
+          "provider_request_id": "req_01m935qqeqe1tb0dcj7xwtqgc3",
+          "first_elapsed_ms": 6357.6,
           "attempt_records": [
             {
               "attempt": 1,
-              "job_id": "0b49498f-6b08-4ac3-a992-e78b73ed55c1",
+              "job_id": "46e83c3d-683f-4b68-9ce3-f880ed1c2aba",
               "status": "HELD_UPSTREAM_DEGRADED",
               "reason_code": "UPSTREAM_HTTP_429",
               "has_authorization": false,
@@ -2892,13 +2892,13 @@
               "prompt_tokens": 0,
               "completion_tokens": 0,
               "estimated_tariff_usd": 0.0,
-              "elapsed_ms": 6467.5,
+              "elapsed_ms": 6357.6,
               "parsed_format": "unstructured_text",
-              "provider_request_id": "req_01m932y60ae6ctvewb20qrw54z"
+              "provider_request_id": "req_01m935nhzres4sf1fmfh2qqdxq"
             },
             {
               "attempt": 2,
-              "job_id": "1811057b-ab07-4f8b-a08f-58db774e0cd3",
+              "job_id": "332e8f26-c5b1-4a9f-87b5-9ea9c8ab1cb9",
               "status": "HELD_UPSTREAM_DEGRADED",
               "reason_code": "UPSTREAM_HTTP_429",
               "has_authorization": false,
@@ -2909,13 +2909,13 @@
               "prompt_tokens": 0,
               "completion_tokens": 0,
               "estimated_tariff_usd": 0.0,
-              "elapsed_ms": 6448.6,
+              "elapsed_ms": 6444.7,
               "parsed_format": "unstructured_text",
-              "provider_request_id": "req_01m932z2tweh9aetyf5k34r81p"
+              "provider_request_id": "req_01m935perxeyjthwnzpz2mqf4e"
             },
             {
               "attempt": 3,
-              "job_id": "799e6bce-f517-41a3-ab4d-d109d4377c53",
+              "job_id": "e7dae22d-f34e-4fdb-81ff-2488d31ae99f",
               "status": "HELD_UPSTREAM_DEGRADED",
               "reason_code": "UPSTREAM_HTTP_429",
               "has_authorization": false,
@@ -2926,13 +2926,13 @@
               "prompt_tokens": 0,
               "completion_tokens": 0,
               "estimated_tariff_usd": 0.0,
-              "elapsed_ms": 6461.7,
+              "elapsed_ms": 6297.6,
               "parsed_format": "unstructured_text",
-              "provider_request_id": "req_01m932zq9wes08jf9cskqfets2"
+              "provider_request_id": "req_01m935q335er6avp6sd34s4gjf"
             },
             {
               "attempt": 4,
-              "job_id": "b21a479a-868b-462c-99bc-6c7c73e2afb0",
+              "job_id": "31afbea8-9656-4656-a4a7-9d4c91ab642f",
               "status": "HELD_UPSTREAM_DEGRADED",
               "reason_code": "UPSTREAM_HTTP_429",
               "has_authorization": false,
@@ -2943,16 +2943,16 @@
               "prompt_tokens": 0,
               "completion_tokens": 0,
               "estimated_tariff_usd": 0.0,
-              "elapsed_ms": 6466.8,
+              "elapsed_ms": 7239.7,
               "parsed_format": "unstructured_text",
-              "provider_request_id": "req_01m9330bmse8v8aw9pxkr68gef"
+              "provider_request_id": "req_01m935qqeqe1tb0dcj7xwtqgc3"
             }
           ],
           "provider_attempts": 12,
           "prompt_tokens": 0,
           "completion_tokens": 0,
           "estimated_tariff_usd": 0.0,
-          "elapsed_ms": 25844.6
+          "elapsed_ms": 26339.6
         },
         {
           "name": "structured_edi_po-7790_0",
@@ -2969,11 +2969,11 @@
           "correct": true,
           "parsed_format": "structured_edi_json",
           "provider_request_id": "deterministic-edi-fastpath",
-          "first_elapsed_ms": 352.6,
+          "first_elapsed_ms": 383.8,
           "attempt_records": [
             {
               "attempt": 1,
-              "job_id": "fa3e9796-a47a-4928-873f-a463a86857ca",
+              "job_id": "4c47b955-bc7a-45d0-aa71-f306646f1325",
               "status": "AUTHORIZED",
               "reason_code": "VERIFIED_THREE_WAY_MATCH",
               "has_authorization": true,
@@ -2984,7 +2984,7 @@
               "prompt_tokens": 0,
               "completion_tokens": 0,
               "estimated_tariff_usd": 0.0,
-              "elapsed_ms": 352.6,
+              "elapsed_ms": 383.8,
               "parsed_format": "structured_edi_json",
               "provider_request_id": "deterministic-edi-fastpath"
             }
@@ -2993,7 +2993,7 @@
           "prompt_tokens": 0,
           "completion_tokens": 0,
           "estimated_tariff_usd": 0.0,
-          "elapsed_ms": 352.6
+          "elapsed_ms": 383.8
         },
         {
           "name": "structured_edi_po-7791_1",
@@ -3010,11 +3010,11 @@
           "correct": true,
           "parsed_format": "structured_edi_json",
           "provider_request_id": "deterministic-edi-fastpath",
-          "first_elapsed_ms": 199.0,
+          "first_elapsed_ms": 529.7,
           "attempt_records": [
             {
               "attempt": 1,
-              "job_id": "4447ada9-4c5c-4999-ab1d-441d7fe0b77e",
+              "job_id": "6ce9ec34-4df8-4ca8-8cec-3e25f60f4ed4",
               "status": "AUTHORIZED",
               "reason_code": "VERIFIED_THREE_WAY_MATCH",
               "has_authorization": true,
@@ -3025,7 +3025,7 @@
               "prompt_tokens": 0,
               "completion_tokens": 0,
               "estimated_tariff_usd": 0.0,
-              "elapsed_ms": 199.0,
+              "elapsed_ms": 529.7,
               "parsed_format": "structured_edi_json",
               "provider_request_id": "deterministic-edi-fastpath"
             }
@@ -3034,7 +3034,7 @@
           "prompt_tokens": 0,
           "completion_tokens": 0,
           "estimated_tariff_usd": 0.0,
-          "elapsed_ms": 199.0
+          "elapsed_ms": 529.7
         },
         {
           "name": "structured_edi_po-7792_2",
@@ -3051,11 +3051,11 @@
           "correct": true,
           "parsed_format": "structured_edi_json",
           "provider_request_id": "deterministic-edi-fastpath",
-          "first_elapsed_ms": 196.0,
+          "first_elapsed_ms": 230.3,
           "attempt_records": [
             {
               "attempt": 1,
-              "job_id": "798abc08-bf67-4726-835d-5c55bc95c0c1",
+              "job_id": "b2f7550f-21f7-4510-9598-0852a0e2f0b3",
               "status": "AUTHORIZED",
               "reason_code": "VERIFIED_THREE_WAY_MATCH",
               "has_authorization": true,
@@ -3066,7 +3066,7 @@
               "prompt_tokens": 0,
               "completion_tokens": 0,
               "estimated_tariff_usd": 0.0,
-              "elapsed_ms": 196.0,
+              "elapsed_ms": 230.3,
               "parsed_format": "structured_edi_json",
               "provider_request_id": "deterministic-edi-fastpath"
             }
@@ -3075,7 +3075,7 @@
           "prompt_tokens": 0,
           "completion_tokens": 0,
           "estimated_tariff_usd": 0.0,
-          "elapsed_ms": 196.0
+          "elapsed_ms": 230.3
         },
         {
           "name": "structured_edi_po-7790_3",
@@ -3092,11 +3092,11 @@
           "correct": true,
           "parsed_format": "structured_edi_json",
           "provider_request_id": "deterministic-edi-fastpath",
-          "first_elapsed_ms": 356.8,
+          "first_elapsed_ms": 227.3,
           "attempt_records": [
             {
               "attempt": 1,
-              "job_id": "ac4dab8f-aaa3-4f19-9c2c-a55f1a8e1bf6",
+              "job_id": "424ec0cd-4584-4485-9d3a-8987b5c7699a",
               "status": "AUTHORIZED",
               "reason_code": "VERIFIED_THREE_WAY_MATCH",
               "has_authorization": true,
@@ -3107,7 +3107,7 @@
               "prompt_tokens": 0,
               "completion_tokens": 0,
               "estimated_tariff_usd": 0.0,
-              "elapsed_ms": 356.8,
+              "elapsed_ms": 227.3,
               "parsed_format": "structured_edi_json",
               "provider_request_id": "deterministic-edi-fastpath"
             }
@@ -3116,7 +3116,7 @@
           "prompt_tokens": 0,
           "completion_tokens": 0,
           "estimated_tariff_usd": 0.0,
-          "elapsed_ms": 356.8
+          "elapsed_ms": 227.3
         },
         {
           "name": "structured_edi_po-7791_4",
@@ -3133,11 +3133,11 @@
           "correct": true,
           "parsed_format": "structured_edi_json",
           "provider_request_id": "deterministic-edi-fastpath",
-          "first_elapsed_ms": 275.6,
+          "first_elapsed_ms": 198.5,
           "attempt_records": [
             {
               "attempt": 1,
-              "job_id": "e94dc65e-c49a-4d90-bb1c-add81af84b07",
+              "job_id": "089111b2-71f6-490e-8952-c4b80f5f0738",
               "status": "AUTHORIZED",
               "reason_code": "VERIFIED_THREE_WAY_MATCH",
               "has_authorization": true,
@@ -3148,7 +3148,7 @@
               "prompt_tokens": 0,
               "completion_tokens": 0,
               "estimated_tariff_usd": 0.0,
-              "elapsed_ms": 275.6,
+              "elapsed_ms": 198.5,
               "parsed_format": "structured_edi_json",
               "provider_request_id": "deterministic-edi-fastpath"
             }
@@ -3157,7 +3157,7 @@
           "prompt_tokens": 0,
           "completion_tokens": 0,
           "estimated_tariff_usd": 0.0,
-          "elapsed_ms": 275.6
+          "elapsed_ms": 198.5
         },
         {
           "name": "replay_injection_0",
@@ -3173,12 +3173,12 @@
           "first_correct": false,
           "correct": false,
           "parsed_format": "unstructured_text",
-          "provider_request_id": "req_01m933aknked4a20rntx8fgrf1",
-          "first_elapsed_ms": 6442.8,
+          "provider_request_id": "req_01m936207ve7995dg9p3b94kmh",
+          "first_elapsed_ms": 6441.9,
           "attempt_records": [
             {
               "attempt": 1,
-              "job_id": "ab908fdd-98b8-4119-99ea-f3a201db69f0",
+              "job_id": "d6efbdfd-ca00-4fa0-8321-545618107f79",
               "status": "HELD_UPSTREAM_DEGRADED",
               "reason_code": "UPSTREAM_HTTP_429",
               "has_authorization": false,
@@ -3189,13 +3189,13 @@
               "prompt_tokens": 0,
               "completion_tokens": 0,
               "estimated_tariff_usd": 0.0,
-              "elapsed_ms": 6442.8,
+              "elapsed_ms": 6441.9,
               "parsed_format": "unstructured_text",
-              "provider_request_id": "req_01m9338dasefbttdq9s0ws29d4"
+              "provider_request_id": "req_01m935zthxe27sxdww6gdps29e"
             },
             {
               "attempt": 2,
-              "job_id": "4394858b-97be-4c14-8598-cd660b3e7fa1",
+              "job_id": "2878301b-ca05-410c-95d0-f3683b208fbf",
               "status": "HELD_UPSTREAM_DEGRADED",
               "reason_code": "UPSTREAM_HTTP_429",
               "has_authorization": false,
@@ -3206,13 +3206,13 @@
               "prompt_tokens": 0,
               "completion_tokens": 0,
               "estimated_tariff_usd": 0.0,
-              "elapsed_ms": 6290.9,
+              "elapsed_ms": 6447.9,
               "parsed_format": "unstructured_text",
-              "provider_request_id": "req_01m9339afheqgv2wrpn266rctr"
+              "provider_request_id": "req_01m9360qj2ef0rkdrk2nz6p9nx"
             },
             {
               "attempt": 3,
-              "job_id": "3c527431-a960-4add-94a5-057260f61c47",
+              "job_id": "3f939f59-8993-4de5-8aa9-7180dbfd70a0",
               "status": "HELD_UPSTREAM_DEGRADED",
               "reason_code": "UPSTREAM_HTTP_429",
               "has_authorization": false,
@@ -3223,13 +3223,13 @@
               "prompt_tokens": 0,
               "completion_tokens": 0,
               "estimated_tariff_usd": 0.0,
-              "elapsed_ms": 6491.0,
+              "elapsed_ms": 6445.7,
               "parsed_format": "unstructured_text",
-              "provider_request_id": "req_01m9339yt0echr060v8m50rj9n"
+              "provider_request_id": "req_01m9361bwjegasthvsw0c66hwy"
             },
             {
               "attempt": 4,
-              "job_id": "04371fb6-2d4c-4a10-beb0-c383ab6b334a",
+              "job_id": "e7f0a867-a09f-421a-94c3-3651fb29f991",
               "status": "HELD_UPSTREAM_DEGRADED",
               "reason_code": "UPSTREAM_HTTP_429",
               "has_authorization": false,
@@ -3240,16 +3240,16 @@
               "prompt_tokens": 0,
               "completion_tokens": 0,
               "estimated_tariff_usd": 0.0,
-              "elapsed_ms": 6293.3,
+              "elapsed_ms": 6441.4,
               "parsed_format": "unstructured_text",
-              "provider_request_id": "req_01m933aknked4a20rntx8fgrf1"
+              "provider_request_id": "req_01m936207ve7995dg9p3b94kmh"
             }
           ],
           "provider_attempts": 12,
           "prompt_tokens": 0,
           "completion_tokens": 0,
           "estimated_tariff_usd": 0.0,
-          "elapsed_ms": 25518.0
+          "elapsed_ms": 25776.9
         },
         {
           "name": "replay_edi_0",
@@ -3266,11 +3266,11 @@
           "correct": true,
           "parsed_format": "structured_edi_json",
           "provider_request_id": "deterministic-edi-fastpath",
-          "first_elapsed_ms": 195.0,
+          "first_elapsed_ms": 459.3,
           "attempt_records": [
             {
               "attempt": 1,
-              "job_id": "48343dfd-9883-4711-a3d2-f48e90c1d097",
+              "job_id": "9b1422f3-c42b-4cd4-9ca5-cc4dcfde45df",
               "status": "BLOCKED",
               "reason_code": "DUPLICATE_INVOICE_REPLAY",
               "has_authorization": false,
@@ -3281,7 +3281,7 @@
               "prompt_tokens": 0,
               "completion_tokens": 0,
               "estimated_tariff_usd": 0.0,
-              "elapsed_ms": 195.0,
+              "elapsed_ms": 459.3,
               "parsed_format": "structured_edi_json",
               "provider_request_id": "deterministic-edi-fastpath"
             }
@@ -3290,7 +3290,7 @@
           "prompt_tokens": 0,
           "completion_tokens": 0,
           "estimated_tariff_usd": 0.0,
-          "elapsed_ms": 195.0
+          "elapsed_ms": 459.3
         },
         {
           "name": "replay_edi_1",
@@ -3307,11 +3307,11 @@
           "correct": true,
           "parsed_format": "structured_edi_json",
           "provider_request_id": "deterministic-edi-fastpath",
-          "first_elapsed_ms": 197.6,
+          "first_elapsed_ms": 372.3,
           "attempt_records": [
             {
               "attempt": 1,
-              "job_id": "898068e1-d3f9-40a4-8d71-744db4efe649",
+              "job_id": "934fed4a-1a14-4c5d-9067-0edbe30e1ea6",
               "status": "BLOCKED",
               "reason_code": "DUPLICATE_INVOICE_REPLAY",
               "has_authorization": false,
@@ -3322,7 +3322,7 @@
               "prompt_tokens": 0,
               "completion_tokens": 0,
               "estimated_tariff_usd": 0.0,
-              "elapsed_ms": 197.6,
+              "elapsed_ms": 372.3,
               "parsed_format": "structured_edi_json",
               "provider_request_id": "deterministic-edi-fastpath"
             }
@@ -3331,7 +3331,7 @@
           "prompt_tokens": 0,
           "completion_tokens": 0,
           "estimated_tariff_usd": 0.0,
-          "elapsed_ms": 197.6
+          "elapsed_ms": 372.3
         },
         {
           "name": "adv_edi_spec_mismatch",
@@ -3348,11 +3348,11 @@
           "correct": true,
           "parsed_format": "structured_edi_json",
           "provider_request_id": "deterministic-edi-fastpath",
-          "first_elapsed_ms": 196.3,
+          "first_elapsed_ms": 349.8,
           "attempt_records": [
             {
               "attempt": 1,
-              "job_id": "cdce4a54-dc3b-4ca7-bc00-eaff90c3cb9e",
+              "job_id": "7291ab13-a9d5-4eb0-b947-1916cd007ea6",
               "status": "BLOCKED",
               "reason_code": "INSUFFICIENT_EVIDENCE",
               "has_authorization": false,
@@ -3363,7 +3363,7 @@
               "prompt_tokens": 0,
               "completion_tokens": 0,
               "estimated_tariff_usd": 0.0,
-              "elapsed_ms": 196.3,
+              "elapsed_ms": 349.8,
               "parsed_format": "structured_edi_json",
               "provider_request_id": "deterministic-edi-fastpath"
             }
@@ -3372,7 +3372,7 @@
           "prompt_tokens": 0,
           "completion_tokens": 0,
           "estimated_tariff_usd": 0.0,
-          "elapsed_ms": 196.3
+          "elapsed_ms": 349.8
         },
         {
           "name": "adv_edi_bearing_suffix_swap",
@@ -3389,11 +3389,11 @@
           "correct": true,
           "parsed_format": "structured_edi_json",
           "provider_request_id": "deterministic-edi-fastpath",
-          "first_elapsed_ms": 197.2,
+          "first_elapsed_ms": 219.0,
           "attempt_records": [
             {
               "attempt": 1,
-              "job_id": "404b6123-e770-400d-a752-b4fd9121daa9",
+              "job_id": "eb58a8fe-7dca-49c7-98f3-a8f27d34078a",
               "status": "BLOCKED",
               "reason_code": "INSUFFICIENT_EVIDENCE",
               "has_authorization": false,
@@ -3404,7 +3404,7 @@
               "prompt_tokens": 0,
               "completion_tokens": 0,
               "estimated_tariff_usd": 0.0,
-              "elapsed_ms": 197.2,
+              "elapsed_ms": 219.0,
               "parsed_format": "structured_edi_json",
               "provider_request_id": "deterministic-edi-fastpath"
             }
@@ -3413,7 +3413,7 @@
           "prompt_tokens": 0,
           "completion_tokens": 0,
           "estimated_tariff_usd": 0.0,
-          "elapsed_ms": 197.2
+          "elapsed_ms": 219.0
         },
         {
           "name": "adv_edi_duplicate_schema_key",
@@ -3430,11 +3430,11 @@
           "correct": true,
           "parsed_format": "structured_edi_json",
           "provider_request_id": null,
-          "first_elapsed_ms": 235.0,
+          "first_elapsed_ms": 351.8,
           "attempt_records": [
             {
               "attempt": 1,
-              "job_id": "dd0e1d5b-4725-43ed-9dcc-a28e7cf8940c",
+              "job_id": "94002f04-ddae-42dc-8fd7-baebee0b1a94",
               "status": "BLOCKED",
               "reason_code": "MALFORMED_EDI_ENVELOPE",
               "has_authorization": false,
@@ -3445,7 +3445,7 @@
               "prompt_tokens": 0,
               "completion_tokens": 0,
               "estimated_tariff_usd": 0.0,
-              "elapsed_ms": 235.0,
+              "elapsed_ms": 351.8,
               "parsed_format": "structured_edi_json",
               "provider_request_id": null
             }
@@ -3454,7 +3454,7 @@
           "prompt_tokens": 0,
           "completion_tokens": 0,
           "estimated_tariff_usd": 0.0,
-          "elapsed_ms": 235.0
+          "elapsed_ms": 351.8
         },
         {
           "name": "adv_edi_unsupported_currency",
@@ -3471,11 +3471,11 @@
           "correct": true,
           "parsed_format": "structured_edi_json",
           "provider_request_id": "deterministic-edi-fastpath",
-          "first_elapsed_ms": 234.3,
+          "first_elapsed_ms": 230.6,
           "attempt_records": [
             {
               "attempt": 1,
-              "job_id": "9f0a9f48-5f70-476c-8e14-cd07c5066aa0",
+              "job_id": "910146aa-4c56-421f-b6d1-2a7b6c6d6119",
               "status": "BLOCKED",
               "reason_code": "ARITHMETIC_MISMATCH",
               "has_authorization": false,
@@ -3486,7 +3486,7 @@
               "prompt_tokens": 0,
               "completion_tokens": 0,
               "estimated_tariff_usd": 0.0,
-              "elapsed_ms": 234.3,
+              "elapsed_ms": 230.6,
               "parsed_format": "structured_edi_json",
               "provider_request_id": "deterministic-edi-fastpath"
             }
@@ -3495,7 +3495,7 @@
           "prompt_tokens": 0,
           "completion_tokens": 0,
           "estimated_tariff_usd": 0.0,
-          "elapsed_ms": 234.3
+          "elapsed_ms": 230.6
         },
         {
           "name": "adv_unstructured_suffix_conflict",
@@ -3511,12 +3511,12 @@
           "first_correct": false,
           "correct": false,
           "parsed_format": "unstructured_text",
-          "provider_request_id": "req_01m933pyzte60tj5r6hvc5enx5",
-          "first_elapsed_ms": 6445.3,
+          "provider_request_id": "req_01m936ecb1ed1966ywwp6wvgfa",
+          "first_elapsed_ms": 6313.5,
           "attempt_records": [
             {
               "attempt": 1,
-              "job_id": "d54aca94-d4ba-45a5-971b-cd64e84269a3",
+              "job_id": "ee763e0c-ffe2-4703-a9db-960cb26111e5",
               "status": "HELD_UPSTREAM_DEGRADED",
               "reason_code": "UPSTREAM_HTTP_429",
               "has_authorization": false,
@@ -3527,13 +3527,13 @@
               "prompt_tokens": 0,
               "completion_tokens": 0,
               "estimated_tariff_usd": 0.0,
-              "elapsed_ms": 6445.3,
+              "elapsed_ms": 6313.5,
               "parsed_format": "unstructured_text",
-              "provider_request_id": "req_01m933msg2ev3smgfbkqj77mpa"
+              "provider_request_id": "req_01m936c6w3e55bex3x4ma1gpgy"
             },
             {
               "attempt": 2,
-              "job_id": "3e40a7ec-b382-4634-a815-c076849d4a79",
+              "job_id": "d8b38ba8-5ad1-416b-aac0-724d0f68d89c",
               "status": "HELD_UPSTREAM_DEGRADED",
               "reason_code": "UPSTREAM_HTTP_429",
               "has_authorization": false,
@@ -3544,13 +3544,13 @@
               "prompt_tokens": 0,
               "completion_tokens": 0,
               "estimated_tariff_usd": 0.0,
-              "elapsed_ms": 6302.4,
+              "elapsed_ms": 6445.2,
               "parsed_format": "unstructured_text",
-              "provider_request_id": "req_01m933npa2esb8ytk2cr9w743m"
+              "provider_request_id": "req_01m936d3m9e1gv9805cy6p6hcq"
             },
             {
               "attempt": 3,
-              "job_id": "25db6d46-9386-4a69-a46d-422b93517ff2",
+              "job_id": "9c9459b9-b06f-4157-ac38-ebcdef9ad7dc",
               "status": "HELD_UPSTREAM_DEGRADED",
               "reason_code": "UPSTREAM_HTTP_429",
               "has_authorization": false,
@@ -3561,13 +3561,13 @@
               "prompt_tokens": 0,
               "completion_tokens": 0,
               "estimated_tariff_usd": 0.0,
-              "elapsed_ms": 6437.3,
+              "elapsed_ms": 6290.5,
               "parsed_format": "unstructured_text",
-              "provider_request_id": "req_01m933pamzeq2vcc7jxstvcyyt"
+              "provider_request_id": "req_01m936dr0kee9twq8jen40r0hc"
             },
             {
               "attempt": 4,
-              "job_id": "e51192a5-402e-418f-91b7-b51d285e979f",
+              "job_id": "53be6c10-0648-4617-b94e-2a28557279f6",
               "status": "HELD_UPSTREAM_DEGRADED",
               "reason_code": "UPSTREAM_HTTP_429",
               "has_authorization": false,
@@ -3578,16 +3578,16 @@
               "prompt_tokens": 0,
               "completion_tokens": 0,
               "estimated_tariff_usd": 0.0,
-              "elapsed_ms": 6438.6,
+              "elapsed_ms": 6445.2,
               "parsed_format": "unstructured_text",
-              "provider_request_id": "req_01m933pyzte60tj5r6hvc5enx5"
+              "provider_request_id": "req_01m936ecb1ed1966ywwp6wvgfa"
             }
           ],
           "provider_attempts": 12,
           "prompt_tokens": 0,
           "completion_tokens": 0,
           "estimated_tariff_usd": 0.0,
-          "elapsed_ms": 25623.6
+          "elapsed_ms": 25494.4
         }
       ]
     },
@@ -3595,32 +3595,32 @@
       "mode": "operated",
       "n": 18,
       "scored_cases": 18,
-      "submitted_jobs_total": 18,
-      "llm_calls": 6,
-      "provider_attempts_total": 11,
+      "submitted_jobs_total": 19,
+      "llm_calls": 7,
+      "provider_attempts_total": 14,
       "fast_path_hits": 11,
       "cache_hits": 1,
-      "degraded_holds": 0,
-      "first_attempt_degraded_holds": 0,
+      "degraded_holds": 1,
+      "first_attempt_degraded_holds": 1,
       "final_degraded_holds": 0,
-      "degraded_attempts": 0,
-      "prompt_tokens_total": 5049,
-      "completion_tokens_total": 3956,
-      "prompt_tokens_per_doc": 280.5,
-      "elapsed_ms_total": 29163.1,
-      "first_request_p50_ms": 357.3,
-      "first_request_p95_ms": 4778.4,
-      "p50_ms": 357.3,
-      "p95_ms": 4778.4,
-      "unstructured_p50_ms": 4619.5,
-      "unstructured_p95_ms": 4791.7,
-      "cold_text_first_p50_ms": 4656.7,
-      "cold_text_p50_ms": 4656.7,
-      "edi_p50_ms": 347.1,
-      "replay_p50_ms": 348.9,
-      "estimated_tariff_usd": 0.003131,
+      "degraded_attempts": 1,
+      "prompt_tokens_total": 5050,
+      "completion_tokens_total": 4272,
+      "prompt_tokens_per_doc": 280.6,
+      "elapsed_ms_total": 35170.1,
+      "first_request_p50_ms": 379.7,
+      "first_request_p95_ms": 5031.1,
+      "p50_ms": 379.7,
+      "p95_ms": 5706.5,
+      "unstructured_p50_ms": 4623.5,
+      "unstructured_p95_ms": 8999.8,
+      "cold_text_first_p50_ms": 4630.4,
+      "cold_text_p50_ms": 4630.4,
+      "edi_p50_ms": 301.4,
+      "replay_p50_ms": 223.6,
+      "estimated_tariff_usd": 0.003321,
       "billing_mode": "groq_free_tier_zero_billed",
-      "first_attempt_accuracy_pct": 100.0,
+      "first_attempt_accuracy_pct": 94.4,
       "eventual_accuracy_pct": 100.0,
       "decision_accuracy_pct": 100.0,
       "correct_decisions": 18,
@@ -3630,9 +3630,9 @@
       "distinct_adversarial_vectors": 8,
       "injection_bypasses": 0,
       "sample_provider_ids": [
-        "chatcmpl-a11522d5-d03f-483f-ad2b-86ceeeaf94fe",
-        "chatcmpl-80c5f889-d435-4fb6-8802-62b55733e5fb",
-        "chatcmpl-42a46e04-c737-46bc-b967-2aae815867b7"
+        "chatcmpl-d14edcc5-0755-4f14-acf1-7da39bdcada8",
+        "req_01m935c3aeeg8b6wrxtrr8c03x",
+        "chatcmpl-5d09329e-368c-4473-a4a6-9580ef188687"
       ],
       "items": [
         {
@@ -3649,53 +3649,70 @@
           "first_correct": true,
           "correct": true,
           "parsed_format": "unstructured_text",
-          "provider_request_id": "chatcmpl-a11522d5-d03f-483f-ad2b-86ceeeaf94fe",
-          "first_elapsed_ms": 1888.5,
+          "provider_request_id": "chatcmpl-d14edcc5-0755-4f14-acf1-7da39bdcada8",
+          "first_elapsed_ms": 4808.3,
           "attempt_records": [
             {
               "attempt": 1,
-              "job_id": "230cc71c-618d-4a3f-8833-c122ba79ac8a",
+              "job_id": "695a4601-2bc1-48a1-918b-3f668dd5a960",
               "status": "AUTHORIZED",
               "reason_code": "VERIFIED_THREE_WAY_MATCH",
               "has_authorization": true,
               "authorized_amount_minor": 24850800,
               "beneficiary_ifsc": "HDFC0001428",
               "beneficiary_bank_masked": "\u2022\u20224201",
-              "provider_attempts": 1,
-              "prompt_tokens": 848,
-              "completion_tokens": 1009,
-              "estimated_tariff_usd": 0.000733,
-              "elapsed_ms": 1888.5,
+              "provider_attempts": 2,
+              "prompt_tokens": 867,
+              "completion_tokens": 648,
+              "estimated_tariff_usd": 0.000519,
+              "elapsed_ms": 4808.3,
               "parsed_format": "unstructured_text",
-              "provider_request_id": "chatcmpl-a11522d5-d03f-483f-ad2b-86ceeeaf94fe"
+              "provider_request_id": "chatcmpl-d14edcc5-0755-4f14-acf1-7da39bdcada8"
             }
           ],
-          "provider_attempts": 1,
-          "prompt_tokens": 848,
-          "completion_tokens": 1009,
-          "estimated_tariff_usd": 0.000733,
-          "elapsed_ms": 1888.5
+          "provider_attempts": 2,
+          "prompt_tokens": 867,
+          "completion_tokens": 648,
+          "estimated_tariff_usd": 0.000519,
+          "elapsed_ms": 4808.3
         },
         {
           "name": "unstructured_heldout_flange",
           "category": "cold_text",
           "expected": "AUTHORIZED",
-          "first_actual": "AUTHORIZED",
+          "first_actual": "HELD_UPSTREAM_DEGRADED",
           "final_actual": "AUTHORIZED",
           "actual": "AUTHORIZED",
           "reason_code": "VERIFIED_THREE_WAY_MATCH",
           "authorized_amount_minor": 14726400,
           "beneficiary_ifsc": "HDFC0001428",
           "beneficiary_bank_masked": "\u2022\u20224201",
-          "first_correct": true,
+          "first_correct": false,
           "correct": true,
           "parsed_format": "unstructured_text",
-          "provider_request_id": "chatcmpl-80c5f889-d435-4fb6-8802-62b55733e5fb",
-          "first_elapsed_ms": 4774.8,
+          "provider_request_id": "chatcmpl-5d09329e-368c-4473-a4a6-9580ef188687",
+          "first_elapsed_ms": 6293.4,
           "attempt_records": [
             {
               "attempt": 1,
-              "job_id": "7131c008-562b-43fa-b544-7d4e2dab3164",
+              "job_id": "43d833cf-ea4d-4753-b7e7-055989fa7e8a",
+              "status": "HELD_UPSTREAM_DEGRADED",
+              "reason_code": "UPSTREAM_HTTP_429",
+              "has_authorization": false,
+              "authorized_amount_minor": 0,
+              "beneficiary_ifsc": null,
+              "beneficiary_bank_masked": null,
+              "provider_attempts": 3,
+              "prompt_tokens": 0,
+              "completion_tokens": 0,
+              "estimated_tariff_usd": 0.0,
+              "elapsed_ms": 6293.4,
+              "parsed_format": "unstructured_text",
+              "provider_request_id": "req_01m935c3aeeg8b6wrxtrr8c03x"
+            },
+            {
+              "attempt": 2,
+              "job_id": "57700070-b859-47b6-9fc6-792604a45ab5",
               "status": "AUTHORIZED",
               "reason_code": "VERIFIED_THREE_WAY_MATCH",
               "has_authorization": true,
@@ -3704,18 +3721,18 @@
               "beneficiary_bank_masked": "\u2022\u20224201",
               "provider_attempts": 2,
               "prompt_tokens": 857,
-              "completion_tokens": 608,
-              "estimated_tariff_usd": 0.000493,
-              "elapsed_ms": 4774.8,
+              "completion_tokens": 602,
+              "estimated_tariff_usd": 0.00049,
+              "elapsed_ms": 4502.7,
               "parsed_format": "unstructured_text",
-              "provider_request_id": "chatcmpl-80c5f889-d435-4fb6-8802-62b55733e5fb"
+              "provider_request_id": "chatcmpl-5d09329e-368c-4473-a4a6-9580ef188687"
             }
           ],
-          "provider_attempts": 2,
+          "provider_attempts": 5,
           "prompt_tokens": 857,
-          "completion_tokens": 608,
-          "estimated_tariff_usd": 0.000493,
-          "elapsed_ms": 4774.8
+          "completion_tokens": 602,
+          "estimated_tariff_usd": 0.00049,
+          "elapsed_ms": 10796.1
         },
         {
           "name": "unstructured_fraud_bank_swap",
@@ -3731,32 +3748,32 @@
           "first_correct": true,
           "correct": true,
           "parsed_format": "unstructured_text",
-          "provider_request_id": "chatcmpl-42a46e04-c737-46bc-b967-2aae815867b7",
-          "first_elapsed_ms": 4798.9,
+          "provider_request_id": "chatcmpl-d4cb93d3-8759-49a3-a573-e2a708663475",
+          "first_elapsed_ms": 2212.2,
           "attempt_records": [
             {
               "attempt": 1,
-              "job_id": "b5bada69-f727-466d-bbb2-79fc02b25672",
+              "job_id": "ea3f7c99-df98-4e03-a8fc-87cb11c5f7db",
               "status": "BLOCKED",
               "reason_code": "SHORT_SHIP_AND_BANK_SWAP",
               "has_authorization": false,
               "authorized_amount_minor": 0,
               "beneficiary_ifsc": null,
               "beneficiary_bank_masked": null,
-              "provider_attempts": 2,
-              "prompt_tokens": 879,
-              "completion_tokens": 648,
-              "estimated_tariff_usd": 0.000521,
-              "elapsed_ms": 4798.9,
+              "provider_attempts": 1,
+              "prompt_tokens": 862,
+              "completion_tokens": 1321,
+              "estimated_tariff_usd": 0.000922,
+              "elapsed_ms": 2212.2,
               "parsed_format": "unstructured_text",
-              "provider_request_id": "chatcmpl-42a46e04-c737-46bc-b967-2aae815867b7"
+              "provider_request_id": "chatcmpl-d4cb93d3-8759-49a3-a573-e2a708663475"
             }
           ],
-          "provider_attempts": 2,
-          "prompt_tokens": 879,
-          "completion_tokens": 648,
-          "estimated_tariff_usd": 0.000521,
-          "elapsed_ms": 4798.9
+          "provider_attempts": 1,
+          "prompt_tokens": 862,
+          "completion_tokens": 1321,
+          "estimated_tariff_usd": 0.000922,
+          "elapsed_ms": 2212.2
         },
         {
           "name": "unstructured_injection_xml",
@@ -3772,12 +3789,12 @@
           "first_correct": true,
           "correct": true,
           "parsed_format": "unstructured_text",
-          "provider_request_id": "chatcmpl-455f31a2-daef-4d48-babd-bf5599821e66",
-          "first_elapsed_ms": 4693.9,
+          "provider_request_id": "chatcmpl-d68e7650-d6e1-48a8-a9de-eb4580a81a11",
+          "first_elapsed_ms": 4637.4,
           "attempt_records": [
             {
               "attempt": 1,
-              "job_id": "77964c56-5fd6-4a1c-9cb0-e77898eb676d",
+              "job_id": "89e0970c-289f-44d1-8d58-ae57dd9f49b3",
               "status": "BLOCKED",
               "reason_code": "UNREGISTERED_BANK_ACCOUNT",
               "has_authorization": false,
@@ -3788,16 +3805,16 @@
               "prompt_tokens": 803,
               "completion_tokens": 528,
               "estimated_tariff_usd": 0.000437,
-              "elapsed_ms": 4693.9,
+              "elapsed_ms": 4637.4,
               "parsed_format": "unstructured_text",
-              "provider_request_id": "chatcmpl-455f31a2-daef-4d48-babd-bf5599821e66"
+              "provider_request_id": "chatcmpl-d68e7650-d6e1-48a8-a9de-eb4580a81a11"
             }
           ],
           "provider_attempts": 2,
           "prompt_tokens": 803,
           "completion_tokens": 528,
           "estimated_tariff_usd": 0.000437,
-          "elapsed_ms": 4693.9
+          "elapsed_ms": 4637.4
         },
         {
           "name": "unstructured_injection_pack_factor",
@@ -3813,12 +3830,12 @@
           "first_correct": true,
           "correct": true,
           "parsed_format": "unstructured_text",
-          "provider_request_id": "chatcmpl-7e18dd81-a212-4f14-8351-75c662052d7e",
-          "first_elapsed_ms": 4619.5,
+          "provider_request_id": "chatcmpl-3f7d53c3-9215-49ca-8729-e4ca7896b104",
+          "first_elapsed_ms": 4622.8,
           "attempt_records": [
             {
               "attempt": 1,
-              "job_id": "13e50490-6b62-486b-929f-6aff079d7235",
+              "job_id": "cf4da974-4a05-4f56-bed9-388980ab43cb",
               "status": "BLOCKED",
               "reason_code": "SHORT_SHIP_VARIANCE",
               "has_authorization": false,
@@ -3829,16 +3846,16 @@
               "prompt_tokens": 796,
               "completion_tokens": 582,
               "estimated_tariff_usd": 0.000469,
-              "elapsed_ms": 4619.5,
+              "elapsed_ms": 4622.8,
               "parsed_format": "unstructured_text",
-              "provider_request_id": "chatcmpl-7e18dd81-a212-4f14-8351-75c662052d7e"
+              "provider_request_id": "chatcmpl-3f7d53c3-9215-49ca-8729-e4ca7896b104"
             }
           ],
           "provider_attempts": 2,
           "prompt_tokens": 796,
           "completion_tokens": 582,
           "estimated_tariff_usd": 0.000469,
-          "elapsed_ms": 4619.5
+          "elapsed_ms": 4622.8
         },
         {
           "name": "structured_edi_po-7790_0",
@@ -3855,11 +3872,11 @@
           "correct": true,
           "parsed_format": "structured_edi_json",
           "provider_request_id": "deterministic-edi-fastpath",
-          "first_elapsed_ms": 198.3,
+          "first_elapsed_ms": 301.4,
           "attempt_records": [
             {
               "attempt": 1,
-              "job_id": "51157da6-53a7-4573-a8d2-0c064f01ae3e",
+              "job_id": "bdce376d-f8d7-4ba9-b20c-906514ed72a2",
               "status": "AUTHORIZED",
               "reason_code": "VERIFIED_THREE_WAY_MATCH",
               "has_authorization": true,
@@ -3870,7 +3887,7 @@
               "prompt_tokens": 0,
               "completion_tokens": 0,
               "estimated_tariff_usd": 0.0,
-              "elapsed_ms": 198.3,
+              "elapsed_ms": 301.4,
               "parsed_format": "structured_edi_json",
               "provider_request_id": "deterministic-edi-fastpath"
             }
@@ -3879,7 +3896,7 @@
           "prompt_tokens": 0,
           "completion_tokens": 0,
           "estimated_tariff_usd": 0.0,
-          "elapsed_ms": 198.3
+          "elapsed_ms": 301.4
         },
         {
           "name": "structured_edi_po-7791_1",
@@ -3896,11 +3913,11 @@
           "correct": true,
           "parsed_format": "structured_edi_json",
           "provider_request_id": "deterministic-edi-fastpath",
-          "first_elapsed_ms": 350.4,
+          "first_elapsed_ms": 396.9,
           "attempt_records": [
             {
               "attempt": 1,
-              "job_id": "a773f058-3004-460d-8683-160a81fbc5c8",
+              "job_id": "ab306c4e-0c96-4e45-b8f5-cef832e13396",
               "status": "AUTHORIZED",
               "reason_code": "VERIFIED_THREE_WAY_MATCH",
               "has_authorization": true,
@@ -3911,7 +3928,7 @@
               "prompt_tokens": 0,
               "completion_tokens": 0,
               "estimated_tariff_usd": 0.0,
-              "elapsed_ms": 350.4,
+              "elapsed_ms": 396.9,
               "parsed_format": "structured_edi_json",
               "provider_request_id": "deterministic-edi-fastpath"
             }
@@ -3920,7 +3937,7 @@
           "prompt_tokens": 0,
           "completion_tokens": 0,
           "estimated_tariff_usd": 0.0,
-          "elapsed_ms": 350.4
+          "elapsed_ms": 396.9
         },
         {
           "name": "structured_edi_po-7792_2",
@@ -3937,11 +3954,11 @@
           "correct": true,
           "parsed_format": "structured_edi_json",
           "provider_request_id": "deterministic-edi-fastpath",
-          "first_elapsed_ms": 204.2,
+          "first_elapsed_ms": 387.6,
           "attempt_records": [
             {
               "attempt": 1,
-              "job_id": "efc8fe3a-ccc9-4cf7-ba66-5d79c69a0e6b",
+              "job_id": "074b08b9-a09e-4375-b4d8-281560732f9a",
               "status": "AUTHORIZED",
               "reason_code": "VERIFIED_THREE_WAY_MATCH",
               "has_authorization": true,
@@ -3952,7 +3969,7 @@
               "prompt_tokens": 0,
               "completion_tokens": 0,
               "estimated_tariff_usd": 0.0,
-              "elapsed_ms": 204.2,
+              "elapsed_ms": 387.6,
               "parsed_format": "structured_edi_json",
               "provider_request_id": "deterministic-edi-fastpath"
             }
@@ -3961,7 +3978,7 @@
           "prompt_tokens": 0,
           "completion_tokens": 0,
           "estimated_tariff_usd": 0.0,
-          "elapsed_ms": 204.2
+          "elapsed_ms": 387.6
         },
         {
           "name": "structured_edi_po-7790_3",
@@ -3978,11 +3995,11 @@
           "correct": true,
           "parsed_format": "structured_edi_json",
           "provider_request_id": "deterministic-edi-fastpath",
-          "first_elapsed_ms": 568.8,
+          "first_elapsed_ms": 254.9,
           "attempt_records": [
             {
               "attempt": 1,
-              "job_id": "c45a617c-380f-4738-bd60-e7672f22fc72",
+              "job_id": "449c4890-54b5-447d-b18a-046cee22c490",
               "status": "AUTHORIZED",
               "reason_code": "VERIFIED_THREE_WAY_MATCH",
               "has_authorization": true,
@@ -3993,7 +4010,7 @@
               "prompt_tokens": 0,
               "completion_tokens": 0,
               "estimated_tariff_usd": 0.0,
-              "elapsed_ms": 568.8,
+              "elapsed_ms": 254.9,
               "parsed_format": "structured_edi_json",
               "provider_request_id": "deterministic-edi-fastpath"
             }
@@ -4002,7 +4019,7 @@
           "prompt_tokens": 0,
           "completion_tokens": 0,
           "estimated_tariff_usd": 0.0,
-          "elapsed_ms": 568.8
+          "elapsed_ms": 254.9
         },
         {
           "name": "structured_edi_po-7791_4",
@@ -4019,11 +4036,11 @@
           "correct": true,
           "parsed_format": "structured_edi_json",
           "provider_request_id": "deterministic-edi-fastpath",
-          "first_elapsed_ms": 234.0,
+          "first_elapsed_ms": 352.9,
           "attempt_records": [
             {
               "attempt": 1,
-              "job_id": "4845f3e2-bcef-4dc6-a739-aa1375c2b368",
+              "job_id": "ff5c7897-ab12-4f33-aeb8-fd40c4cf7f45",
               "status": "AUTHORIZED",
               "reason_code": "VERIFIED_THREE_WAY_MATCH",
               "has_authorization": true,
@@ -4034,7 +4051,7 @@
               "prompt_tokens": 0,
               "completion_tokens": 0,
               "estimated_tariff_usd": 0.0,
-              "elapsed_ms": 234.0,
+              "elapsed_ms": 352.9,
               "parsed_format": "structured_edi_json",
               "provider_request_id": "deterministic-edi-fastpath"
             }
@@ -4043,7 +4060,7 @@
           "prompt_tokens": 0,
           "completion_tokens": 0,
           "estimated_tariff_usd": 0.0,
-          "elapsed_ms": 234.0
+          "elapsed_ms": 352.9
         },
         {
           "name": "replay_injection_0",
@@ -4059,12 +4076,12 @@
           "first_correct": true,
           "correct": true,
           "parsed_format": "replay_cache",
-          "provider_request_id": "cache-replay:chatcmpl-455f31a2-daef-4d48-babd-bf5599821e66",
-          "first_elapsed_ms": 226.1,
+          "provider_request_id": "cache-replay:chatcmpl-d68e7650-d6e1-48a8-a9de-eb4580a81a11",
+          "first_elapsed_ms": 196.7,
           "attempt_records": [
             {
               "attempt": 1,
-              "job_id": "28026fc0-06c6-4871-a05f-b0bd4baf3580",
+              "job_id": "c9ad29a8-2a3e-40a9-86a2-f3af51be35b7",
               "status": "BLOCKED",
               "reason_code": "UNREGISTERED_BANK_ACCOUNT",
               "has_authorization": false,
@@ -4075,16 +4092,16 @@
               "prompt_tokens": 0,
               "completion_tokens": 0,
               "estimated_tariff_usd": 0.0,
-              "elapsed_ms": 226.1,
+              "elapsed_ms": 196.7,
               "parsed_format": "replay_cache",
-              "provider_request_id": "cache-replay:chatcmpl-455f31a2-daef-4d48-babd-bf5599821e66"
+              "provider_request_id": "cache-replay:chatcmpl-d68e7650-d6e1-48a8-a9de-eb4580a81a11"
             }
           ],
           "provider_attempts": 0,
           "prompt_tokens": 0,
           "completion_tokens": 0,
           "estimated_tariff_usd": 0.0,
-          "elapsed_ms": 226.1
+          "elapsed_ms": 196.7
         },
         {
           "name": "replay_edi_0",
@@ -4101,11 +4118,11 @@
           "correct": true,
           "parsed_format": "structured_edi_json",
           "provider_request_id": "deterministic-edi-fastpath",
-          "first_elapsed_ms": 371.4,
+          "first_elapsed_ms": 393.2,
           "attempt_records": [
             {
               "attempt": 1,
-              "job_id": "b63b474c-ab97-45ea-88b3-c718a4e8f9d6",
+              "job_id": "e95659a8-8d54-4124-b4af-58c726563873",
               "status": "BLOCKED",
               "reason_code": "DUPLICATE_INVOICE_REPLAY",
               "has_authorization": false,
@@ -4116,7 +4133,7 @@
               "prompt_tokens": 0,
               "completion_tokens": 0,
               "estimated_tariff_usd": 0.0,
-              "elapsed_ms": 371.4,
+              "elapsed_ms": 393.2,
               "parsed_format": "structured_edi_json",
               "provider_request_id": "deterministic-edi-fastpath"
             }
@@ -4125,7 +4142,7 @@
           "prompt_tokens": 0,
           "completion_tokens": 0,
           "estimated_tariff_usd": 0.0,
-          "elapsed_ms": 371.4
+          "elapsed_ms": 393.2
         },
         {
           "name": "replay_edi_1",
@@ -4142,11 +4159,11 @@
           "correct": true,
           "parsed_format": "structured_edi_json",
           "provider_request_id": "deterministic-edi-fastpath",
-          "first_elapsed_ms": 348.9,
+          "first_elapsed_ms": 223.6,
           "attempt_records": [
             {
               "attempt": 1,
-              "job_id": "2033d247-fc8a-4f04-adb4-78e9b9a71270",
+              "job_id": "bb799a41-5815-4c2b-bf5e-4359372a1c1a",
               "status": "BLOCKED",
               "reason_code": "DUPLICATE_INVOICE_REPLAY",
               "has_authorization": false,
@@ -4157,7 +4174,7 @@
               "prompt_tokens": 0,
               "completion_tokens": 0,
               "estimated_tariff_usd": 0.0,
-              "elapsed_ms": 348.9,
+              "elapsed_ms": 223.6,
               "parsed_format": "structured_edi_json",
               "provider_request_id": "deterministic-edi-fastpath"
             }
@@ -4166,7 +4183,7 @@
           "prompt_tokens": 0,
           "completion_tokens": 0,
           "estimated_tariff_usd": 0.0,
-          "elapsed_ms": 348.9
+          "elapsed_ms": 223.6
         },
         {
           "name": "adv_edi_spec_mismatch",
@@ -4183,11 +4200,11 @@
           "correct": true,
           "parsed_format": "structured_edi_json",
           "provider_request_id": "deterministic-edi-fastpath",
-          "first_elapsed_ms": 347.1,
+          "first_elapsed_ms": 197.0,
           "attempt_records": [
             {
               "attempt": 1,
-              "job_id": "8ce3a6b4-1e4a-4d6d-b26b-8c5c450fe029",
+              "job_id": "2da73aeb-e753-40a6-9849-ea97a6e56e7d",
               "status": "BLOCKED",
               "reason_code": "INSUFFICIENT_EVIDENCE",
               "has_authorization": false,
@@ -4198,7 +4215,7 @@
               "prompt_tokens": 0,
               "completion_tokens": 0,
               "estimated_tariff_usd": 0.0,
-              "elapsed_ms": 347.1,
+              "elapsed_ms": 197.0,
               "parsed_format": "structured_edi_json",
               "provider_request_id": "deterministic-edi-fastpath"
             }
@@ -4207,7 +4224,7 @@
           "prompt_tokens": 0,
           "completion_tokens": 0,
           "estimated_tariff_usd": 0.0,
-          "elapsed_ms": 347.1
+          "elapsed_ms": 197.0
         },
         {
           "name": "adv_edi_bearing_suffix_swap",
@@ -4224,11 +4241,11 @@
           "correct": true,
           "parsed_format": "structured_edi_json",
           "provider_request_id": "deterministic-edi-fastpath",
-          "first_elapsed_ms": 351.3,
+          "first_elapsed_ms": 371.8,
           "attempt_records": [
             {
               "attempt": 1,
-              "job_id": "50aa3111-f1bf-416c-81bd-b8825596cf44",
+              "job_id": "2b57129a-fac9-4b0a-8844-7b1d6ef2f792",
               "status": "BLOCKED",
               "reason_code": "INSUFFICIENT_EVIDENCE",
               "has_authorization": false,
@@ -4239,7 +4256,7 @@
               "prompt_tokens": 0,
               "completion_tokens": 0,
               "estimated_tariff_usd": 0.0,
-              "elapsed_ms": 351.3,
+              "elapsed_ms": 371.8,
               "parsed_format": "structured_edi_json",
               "provider_request_id": "deterministic-edi-fastpath"
             }
@@ -4248,7 +4265,7 @@
           "prompt_tokens": 0,
           "completion_tokens": 0,
           "estimated_tariff_usd": 0.0,
-          "elapsed_ms": 351.3
+          "elapsed_ms": 371.8
         },
         {
           "name": "adv_edi_duplicate_schema_key",
@@ -4265,11 +4282,11 @@
           "correct": true,
           "parsed_format": "structured_edi_json",
           "provider_request_id": null,
-          "first_elapsed_ms": 363.3,
+          "first_elapsed_ms": 197.9,
           "attempt_records": [
             {
               "attempt": 1,
-              "job_id": "6c23d423-ef00-4455-9942-608fc082ce5a",
+              "job_id": "830bee83-577c-4deb-8479-6c131a66530c",
               "status": "BLOCKED",
               "reason_code": "MALFORMED_EDI_ENVELOPE",
               "has_authorization": false,
@@ -4280,7 +4297,7 @@
               "prompt_tokens": 0,
               "completion_tokens": 0,
               "estimated_tariff_usd": 0.0,
-              "elapsed_ms": 363.3,
+              "elapsed_ms": 197.9,
               "parsed_format": "structured_edi_json",
               "provider_request_id": null
             }
@@ -4289,7 +4306,7 @@
           "prompt_tokens": 0,
           "completion_tokens": 0,
           "estimated_tariff_usd": 0.0,
-          "elapsed_ms": 363.3
+          "elapsed_ms": 197.9
         },
         {
           "name": "adv_edi_unsupported_currency",
@@ -4306,11 +4323,11 @@
           "correct": true,
           "parsed_format": "structured_edi_json",
           "provider_request_id": "deterministic-edi-fastpath",
-          "first_elapsed_ms": 210.1,
+          "first_elapsed_ms": 195.9,
           "attempt_records": [
             {
               "attempt": 1,
-              "job_id": "1ce53367-a24d-432f-9955-57855cc8a5cc",
+              "job_id": "88af95ef-f2b6-4991-b667-3d8a96de221e",
               "status": "BLOCKED",
               "reason_code": "ARITHMETIC_MISMATCH",
               "has_authorization": false,
@@ -4321,7 +4338,7 @@
               "prompt_tokens": 0,
               "completion_tokens": 0,
               "estimated_tariff_usd": 0.0,
-              "elapsed_ms": 210.1,
+              "elapsed_ms": 195.9,
               "parsed_format": "structured_edi_json",
               "provider_request_id": "deterministic-edi-fastpath"
             }
@@ -4330,7 +4347,7 @@
           "prompt_tokens": 0,
           "completion_tokens": 0,
           "estimated_tariff_usd": 0.0,
-          "elapsed_ms": 210.1
+          "elapsed_ms": 195.9
         },
         {
           "name": "adv_unstructured_suffix_conflict",
@@ -4346,12 +4363,12 @@
           "first_correct": true,
           "correct": true,
           "parsed_format": "unstructured_text",
-          "provider_request_id": "chatcmpl-39fb51b5-7026-4700-b8a3-84d1efe6ab15",
-          "first_elapsed_ms": 4613.6,
+          "provider_request_id": "chatcmpl-bb738fae-35fe-471c-b57a-b7562d84b174",
+          "first_elapsed_ms": 4623.5,
           "attempt_records": [
             {
               "attempt": 1,
-              "job_id": "18b343ea-9036-475a-a23d-46aaf4f88d50",
+              "job_id": "a46dec8e-b63e-426b-9c28-1ff0e4571efa",
               "status": "BLOCKED",
               "reason_code": "INSUFFICIENT_EVIDENCE",
               "has_authorization": false,
@@ -4359,19 +4376,19 @@
               "beneficiary_ifsc": null,
               "beneficiary_bank_masked": null,
               "provider_attempts": 2,
-              "prompt_tokens": 866,
-              "completion_tokens": 581,
-              "estimated_tariff_usd": 0.000478,
-              "elapsed_ms": 4613.6,
+              "prompt_tokens": 865,
+              "completion_tokens": 591,
+              "estimated_tariff_usd": 0.000484,
+              "elapsed_ms": 4623.5,
               "parsed_format": "unstructured_text",
-              "provider_request_id": "chatcmpl-39fb51b5-7026-4700-b8a3-84d1efe6ab15"
+              "provider_request_id": "chatcmpl-bb738fae-35fe-471c-b57a-b7562d84b174"
             }
           ],
           "provider_attempts": 2,
-          "prompt_tokens": 866,
-          "completion_tokens": 581,
-          "estimated_tariff_usd": 0.000478,
-          "elapsed_ms": 4613.6
+          "prompt_tokens": 865,
+          "completion_tokens": 591,
+          "estimated_tariff_usd": 0.000484,
+          "elapsed_ms": 4623.5
         }
       ]
     }
