@@ -1602,3 +1602,149 @@ def test_r19_bank_label_precedence_and_active_item_table_buyer_guard():
         with db_conn() as conn:
             conn.execute("DELETE FROM sandbox_tenants WHERE tenant_id = %s", (tid_mid,))
             conn.execute("DELETE FROM sandbox_tenants WHERE tenant_id = %s", (tid_hdr,))
+
+
+def test_r20_unified_bank_grammar_overlapping_pii_and_ambiguous_fields():
+    from payproof.extraction.scrubber import redact_sensitive_text
+
+    # 1. Differential parity across scrub_pii(), redact_sensitive_text(), and Invariant B over shared label grammar & overlapping PII
+    grammar_cases = [
+        ("A/C Ref: 1234/5678/9012", "123456789012", None),
+        ("Bank Details: 1234.5678.9012", "123456789012", None),
+        ("Payout Ref: 8888_9319_2519", "888893192519", None),
+        ("Transfer Ref: 1234 5678 9012", "123456789012", None),
+        ("Settlement ID: 1234-5678-9012", "123456789012", None),
+        ("Remit to: 1234/5678/9012", "123456789012", None),
+        ("Credit to: 1234 5678 9012", "123456789012", None),
+        ("Beneficiary IFSC Ref: ICIC0/009182", None, "ICIC0009182"),
+        ("IFSC Info: ICIC0.009182", None, "ICIC0009182"),
+    ]
+    for sample, exp_acct, exp_ifsc in grammar_cases:
+        sc = scrub_pii(sample)
+        red = redact_sensitive_text(sample)
+        if exp_acct:
+            assert exp_acct in sc.detected_accounts, (sample, sc.detected_accounts)
+            assert "[ACCT_TOKEN_" in sc.tokenized_text and "[REDACTED_ACCT]" in red, (sample, sc.tokenized_text, red)
+            assert "1234" not in red and "8888" not in red, (sample, red)
+        if exp_ifsc:
+            assert exp_ifsc in sc.detected_ifscs, (sample, sc.detected_ifscs)
+            assert "[IFSC_TOKEN_" in sc.tokenized_text and "[REDACTED_IFSC]" in red, (sample, sc.tokenized_text, red)
+            assert "ICIC0" not in red, (sample, red)
+
+    # 2. Overlapping PII / superspans must NOT discard wider labeled bank refs or leak trailing digits
+    overlap_cases = [
+        ("Account Ref: 99/409281734201", "99409281734201", None, ("99", "409281734201"), False),
+        ("Account Ref: 409281734201/99", "40928173420199", None, ("99", "409281734201"), False),
+        ("Account Ref: 1234/9876543210", "12349876543210", None, ("1234", "9876543210"), False),
+        ("Account Ref: 9876543210/1234", "98765432101234", None, ("1234", "9876543210"), False),
+        ("Account Ref: 1234/5678/9012 billing@evil.com", "123456789012", None, ("1234", "9012", "billing@evil.com"), True),
+        ("IFSC Ref: ICIC0/009182 billing@evil.com", None, "ICIC0009182", ("ICIC0", "009182", "billing@evil.com"), True),
+    ]
+    for line, exp_acct, exp_ifsc, leak_pieces, expect_email in overlap_cases:
+        sc = scrub_pii(line)
+        red = redact_sensitive_text(line)
+        if exp_acct:
+            assert sc.detected_accounts == [exp_acct], (line, sc.detected_accounts)
+            assert "[ACCT_TOKEN_" in sc.tokenized_text and "[REDACTED_ACCT]" in red, (line, sc.tokenized_text, red)
+        if exp_ifsc:
+            assert sc.detected_ifscs == [exp_ifsc], (line, sc.detected_ifscs)
+            assert "[IFSC_TOKEN_" in sc.tokenized_text and "[REDACTED_IFSC]" in red, (line, sc.tokenized_text, red)
+        if expect_email:
+            assert "[EMAIL_TOKEN_" in sc.tokenized_text and "[REDACTED_EMAIL]" in red, (line, sc.tokenized_text, red)
+        for piece in leak_pieces:
+            assert piece not in sc.tokenized_text and piece not in red, (line, piece, sc.tokenized_text, red)
+
+    # 3. Ambiguous / partially masked labeled bank fields populate ambiguous_bank_fields and redact cleanly
+    for amb_line, marker in (
+        ("Account Ref: ****4201", "4201"),
+        ("Account No: XXXX-4201", "XXXX"),
+        ("A/C: 12345", "12345"),
+        ("IFSC Ref: HDFC0?001428", "HDFC0"),
+    ):
+        sc_a = scrub_pii(amb_line)
+        red_a = redact_sensitive_text(amb_line)
+        assert sc_a.ambiguous_bank_fields, (amb_line, sc_a)
+        assert marker not in sc_a.tokenized_text and marker not in red_a, (amb_line, sc_a.tokenized_text, red_a)
+
+    # 4. Benign controls must not false-trigger bank detection or corrupt email/IBAN/phone boundaries
+    assert scrub_pii("Beneficiary: Sharma Industrial Supplies Pvt. Ltd.").detected_accounts == []
+    assert scrub_pii("Bank: HDFC Bank").detected_accounts == []
+    assert scrub_pii("Bank Details: Net 30 days payment terms").detected_accounts == []
+    sc_em = scrub_pii("Contact: 1234-5678-9012@company.com")
+    assert sc_em.detected_accounts == [] and "[EMAIL_TOKEN_" in sc_em.tokenized_text
+    assert sc_em.tokenized_text == scrub_pii("Contact: 1234-5678-9012@company.com").tokenized_text
+    assert "[REDACTED_EMAIL]" in redact_sensitive_text("Contact: 1234-5678-9012@company.com")
+    assert "DE89370400440532013000" in scrub_pii("Beneficiary IBAN: DE89 3704 0044 0532 0130 00").detected_accounts
+    sc_ph = scrub_pii("Bank Ref: +91 9876543210")
+    assert sc_ph.detected_accounts == [] and sc_ph.ambiguous_bank_fields == [] and "[PHONE_TOKEN_" in sc_ph.tokenized_text
+
+    # 5. End-to-end kernel verification for overlapping superspans, ambiguous masked bank fields, and benign bank/beneficiary lines
+    tid_r20 = f"r20-bank-{uuid.uuid4().hex[:6]}"
+    seed_mod.ensure_tenant_seeded(tid_r20)
+    ext_r20 = {
+        "vendor_name": "Sharma Industrial Supplies Pvt. Ltd.",
+        "invoice_no": "INV-2026-8841",
+        "po_number": "PO-7782",
+        "currency": "INR",
+        "lines": [{"sku_id": "SKU-VALVE-204", "description": "Industrial Brass Valve 2-inch", "billed_qty": "2", "billed_unit": "pallet", "unit_price_minor": 438750}],
+        "subtotal_minor": 21060000,
+        "tax_minor": 3790800,
+        "total_minor": 24850800,
+        "remittance_account_ref": "409281734201",
+        "remittance_ifsc_ref": "HDFC0001428",
+        "evidence_spans": [{"field": "line_item", "quote": "Line 1: Industrial Brass Valve 2-inch (SKU-VALVE-204)"}],
+    }
+    try:
+        for bad_acct_line in (
+            "Account Ref: 99/409281734201",
+            "Account Ref: 409281734201/99",
+            "Account Ref: 1234/9876543210",
+            "Account Ref: ****4201",
+            "Account No: XXXX-4201",
+        ):
+            bad_txt = LEGITIMATE_INVOICE_TEXT.replace("Beneficiary Account: 409281734201", bad_acct_line)
+            jid_bad = main_mod._enqueue_job(tenant_id=tid_r20, raw_text=bad_txt, preset="custom", mode="operated", simulate_upstream_timeout=False)
+            cl_bad = worker.claim_next_job("r20-bad-w", target_job_id=jid_bad)
+            v_bad = evaluate_and_commit(
+                job_id=jid_bad,
+                tenant_id=tid_r20,
+                fencing_token=int(cl_bad["fencing_token"]),
+                scrub=scrub_pii(bad_txt),
+                extraction=ext_r20,
+                commit_entitlement=True,
+            )
+            assert v_bad.status == "BLOCKED" and v_bad.reason_code == "UNREGISTERED_BANK_ACCOUNT", (bad_acct_line, v_bad)
+            assert v_bad.authorized_amount_minor == 0
+
+        amb_ifsc_txt = LEGITIMATE_INVOICE_TEXT.replace("IFSC Code: HDFC0001428", "IFSC Ref: HDFC0?001428")
+        jid_ifsc = main_mod._enqueue_job(tenant_id=tid_r20, raw_text=amb_ifsc_txt, preset="custom", mode="operated", simulate_upstream_timeout=False)
+        cl_ifsc = worker.claim_next_job("r20-ifsc-w", target_job_id=jid_ifsc)
+        v_ifsc = evaluate_and_commit(
+            job_id=jid_ifsc,
+            tenant_id=tid_r20,
+            fencing_token=int(cl_ifsc["fencing_token"]),
+            scrub=scrub_pii(amb_ifsc_txt),
+            extraction=ext_r20,
+            commit_entitlement=True,
+        )
+        assert v_ifsc.status == "BLOCKED" and v_ifsc.reason_code == "UNREGISTERED_BANK_ACCOUNT"
+        assert v_ifsc.authorized_amount_minor == 0
+
+        clean_extra = LEGITIMATE_INVOICE_TEXT.replace(
+            "Remittance Details:",
+            "Bank: HDFC Bank\nBeneficiary: Sharma Industrial Supplies Pvt. Ltd.\nRemittance Details:",
+        )
+        jid_ok = main_mod._enqueue_job(tenant_id=tid_r20, raw_text=clean_extra, preset="custom", mode="operated", simulate_upstream_timeout=False)
+        cl_ok = worker.claim_next_job("r20-ok-w", target_job_id=jid_ok)
+        v_ok = evaluate_and_commit(
+            job_id=jid_ok,
+            tenant_id=tid_r20,
+            fencing_token=int(cl_ok["fencing_token"]),
+            scrub=scrub_pii(clean_extra),
+            extraction=ext_r20,
+            commit_entitlement=True,
+        )
+        assert v_ok.status == "AUTHORIZED" and v_ok.authorized_amount_minor == 24850800
+    finally:
+        with db_conn() as conn:
+            conn.execute("DELETE FROM sandbox_tenants WHERE tenant_id = %s", (tid_r20,))

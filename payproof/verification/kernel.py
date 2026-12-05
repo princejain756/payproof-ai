@@ -616,6 +616,7 @@ _SPEC_MODEL_RE = re.compile(r"(?<![\w-])(\d{4,})(?:-([a-z0-9]+))?\b", re.I)
 _SPEC_MATERIALS = {
     "brass", "bronze", "steel", "stainless", "ptfe", "aluminum", "aluminium",
     "copper", "plastic", "pvc", "nylon", "rubber", "iron", "titanium", "ceramic",
+    "ss304", "ss316", "ss316l", "carbon",
 }
 _SKU_SPEC_STRIP_RE = re.compile(r"\b(?:[a-z0-9/.-]*\d[a-z0-9/.-]*|inch|inches)\b", re.I)
 _MONETARY_AMOUNT_STRIP_RE = re.compile(
@@ -686,9 +687,9 @@ def _item_grounded(text: str, sku_id: str, po_line: dict) -> bool:
             if matching_name_suffixes and t_suf and t_suf not in matching_name_suffixes:
                 return False
 
-    name_materials = {w for w in re.findall(r"[a-z]+", lower_name) if w in _SPEC_MATERIALS}
-    allowed_materials = {w for w in re.findall(r"[a-z]+", allowed_catalog) if w in _SPEC_MATERIALS}
-    text_materials = {w for w in re.findall(r"[a-z]+", clean_dim_text) if w in _SPEC_MATERIALS}
+    name_materials = {w for w in re.findall(r"[a-z0-9]+", lower_name) if w in _SPEC_MATERIALS}
+    allowed_materials = {w for w in re.findall(r"[a-z0-9]+", allowed_catalog) if w in _SPEC_MATERIALS}
+    text_materials = {w for w in re.findall(r"[a-z0-9]+", clean_dim_text) if w in _SPEC_MATERIALS}
     if name_materials and text_materials and not (text_materials <= allowed_materials):
         return False
 
@@ -1104,7 +1105,7 @@ _METADATA_LINE_RE = re.compile(
     r"(?:from|supplier|vendor|seller|issued\s+by|buyer|billed\s+to|consignee|recipient|contact|email|e-mail|phone|tel|mobile|mob|fax|gstin|pan|cin|gst\s*(?:no\.?|number|id)?)\b"
     r"|(?:purchase\s+order(?:\s+(?:ref(?:erence)?|no\.?|number|id))?|po\s*(?:ref(?:erence)?|no\.?|number|id)|p\.?\s*o\.?\s*[:#])"
     r"|(?:invoice\s*(?:no\.?|number|id|date)|inv\s*(?:no\.?|#)|date|due\s+date|payment\s+terms|terms|currency|grn(?:\s*(?:no\.?|id|ref))?|delivery\s+note|challan|waybill|ref(?:erence)?)"
-    r"|(?:beneficiary(?:\s+account|\s+name)?|bank(?:\s+name|\s+details|\s+account)?|account(?:\s+(?:no\.?|number|name|holder))?|acct(?:\s+no\.?)?|ifsc(?:\s+code)?|iban|swift(?:\s+code)?|bic|remit(?:\s+to)?)"
+    r"|(?:(?:remit(?:tance)?(?:\s+to)?|pay\s+to|credit\s+to|beneficiary|bank|transfer|settlement|payout)(?:\s+(?:account|acct|a/c|ifsc|name|details?|info(?:rmation)?|ref(?:erence)?|no\.?|number|id|code|#)){0,2}|(?:account|acct|a/c|ifsc|iban|swift|bic|routing)(?:\s+(?:details?|info(?:rmation)?|ref(?:erence)?|no\.?|number|name|holder|id|code|#)){0,2})"
     r"|(?:note|remarks?)"
     r")\s*[:#\-]?\s*",
     re.I,
@@ -1135,11 +1136,11 @@ _NUMERIC_CELL_RE = re.compile(
     re.I,
 )
 _TABULAR_SAFE_META_KEY_RE = re.compile(
-    r"^(?:invoice\s*(?:no\.?|number|id|date)|inv\s*(?:no\.?|#)|date|due\s+date|payment\s+terms|terms|contact|phone|tel|mobile|mob|email|e-mail|beneficiary|account|acct|ifsc|iban|swift|bic|remit|po\b|purchase\s+order|gstin|pan|cin|grn|currency|delivery\s+note|challan|waybill)",
+    r"^(?:invoice\s*(?:no\.?|number|id|date)|inv\s*(?:no\.?|#)|date|due\s+date|payment\s+terms|terms|contact|phone|tel|mobile|mob|email|e-mail|beneficiary|account|acct|a/c|bank|payout|settlement|transfer|routing|pay\s+to|credit\s+to|ifsc|iban|swift|bic|remit|po\b|purchase\s+order|gstin|pan|cin|grn|currency|delivery\s+note|challan|waybill)",
     re.I,
 )
 _TABLE_EXIT_FOOTER_RE = re.compile(
-    r"^\s*(?:bank(?:\s+details|\s+name|\s+account)?|remittance(?:\s+details|\s+instructions)?|payment\s+(?:details|instructions|terms)|terms(?:\s+and\s+conditions)?|notes?|remarks?|remit\s*to|authorized\s+signatory)\b",
+    r"^\s*(?:(?:remit(?:tance)?(?:\s+to)?|pay\s+to|credit\s+to|beneficiary|bank|transfer|settlement|payout)(?:\s+(?:details?|instructions?|name|account|acct|a/c|ifsc|ref(?:erence)?|no\.?|number|id))?|payment\s+(?:details|instructions|terms)|terms(?:\s+and\s+conditions)?|notes?|remarks?|authorized\s+signatory|(?:account|acct|a/c|ifsc|iban|swift|bic|routing)(?:\s+(?:details?|ref(?:erence)?|no\.?|number|id))?)\b",
     re.I,
 )
 _SHORT_ALPHA_PROSE_WORDS = frozenset({
@@ -1292,7 +1293,7 @@ def _classify_freetext_segment(seg: str, *, in_buyer_block: bool = False) -> tup
         ):
             return "UNKNOWN", True
         # Reject tabular numeric columns inside Note:/Remarks:/From:/etc. (except Date/Terms/Contact/Account/Phone)
-        if not re.match(r"^(?:invoice\s*date|date|due\s+date|payment\s+terms|terms|contact|phone|tel|mobile|mob|email|beneficiary|account|acct|ifsc|iban|swift|remit)\b", seg, re.I):
+        if not re.match(r"^(?:invoice\s*date|date|due\s+date|payment\s+terms|terms|contact|phone|tel|mobile|mob|email|beneficiary|account|acct|a/c|bank|payout|settlement|transfer|routing|pay\s+to|credit\s+to|ifsc|iban|swift|remit)\b", seg, re.I):
             stripped_ids = re.sub(r"\b[A-Z]{2,8}-\d+(?:-[A-Z0-9]+)*\b", " ", seg, flags=re.I)
             if (
                 "\t" in seg or re.search(r"\S\s{2,}\d", seg)
@@ -1999,6 +2000,7 @@ def _evaluate_in_tx(cur, job_id, tenant_id, fencing_token, scrub, extraction, co
     trusted_ifsc_norm = normalize_bank_ref(trusted_ifsc)
     suspicious_accts: list[str] = []
     suspicious_ifscs: list[str] = []
+    ambiguous_bank_fields: list[str] = []
 
     def _add_bad_acct(raw_val: str | None) -> None:
         norm = normalize_bank_ref(raw_val)
@@ -2010,10 +2012,17 @@ def _evaluate_in_tx(cur, job_id, tenant_id, fencing_token, scrub, extraction, co
         if norm and norm != trusted_ifsc_norm and norm not in suspicious_ifscs:
             suspicious_ifscs.append(norm)
 
+    def _add_ambiguous_bank(raw_val: str | None) -> None:
+        val = (raw_val or "").strip()
+        if val and val not in ambiguous_bank_fields:
+            ambiguous_bank_fields.append(val)
+
     for a in scrub.detected_accounts:
         _add_bad_acct(a)
     for i in scrub.detected_ifscs:
         _add_bad_ifsc(i)
+    for amb in getattr(scrub, "ambiguous_bank_fields", ()):
+        _add_ambiguous_bank(amb)
 
     edi_remit_acct = str(source_edi.get("remittance_account_ref") or "").strip() if source_edi is not None else ""
     edi_remit_ifsc = str(source_edi.get("remittance_ifsc_ref") or "").strip().upper() if source_edi is not None else ""
@@ -2025,6 +2034,8 @@ def _evaluate_in_tx(cur, job_id, tenant_id, fencing_token, scrub, extraction, co
             _add_bad_acct(a)
         for i in decoded_scrub.detected_ifscs:
             _add_bad_ifsc(i)
+        for amb in getattr(decoded_scrub, "ambiguous_bank_fields", ()):
+            _add_ambiguous_bank(amb)
 
     _add_bad_acct(ext_acct)
     _add_bad_ifsc(ext_ifsc)
@@ -2043,10 +2054,18 @@ def _evaluate_in_tx(cur, job_id, tenant_id, fencing_token, scrub, extraction, co
         ):
             sp["field"] = "remittance_account"
 
-    b_ok = (len(suspicious_accts) == 0) and (len(suspicious_ifscs) == 0)
+    b_ok = (len(suspicious_accts) == 0) and (len(suspicious_ifscs) == 0) and (len(ambiguous_bank_fields) == 0)
     if not b_ok:
         bad_acct_span = None
-        bad_evidence = suspicious_accts[0] if suspicious_accts else (suspicious_ifscs[0] if suspicious_ifscs else None)
+        bad_evidence = (
+            suspicious_accts[0]
+            if suspicious_accts
+            else (
+                suspicious_ifscs[0]
+                if suspicious_ifscs
+                else (ambiguous_bank_fields[0] if ambiguous_bank_fields else None)
+            )
+        )
         if bad_evidence:
             idx = scrub.raw_text.find(bad_evidence)
             if idx >= 0 and not any(s.get("start") == idx for s in verified_spans):
@@ -2073,11 +2092,12 @@ def _evaluate_in_tx(cur, job_id, tenant_id, fencing_token, scrub, extraction, co
                                 "severity": "danger",
                             })
                         break
-        b_detail = (
-            f"Requested account {_mask_acct(suspicious_accts[0])} conflicts with verified registry {vendor['verified_bank_label']}"
-            if suspicious_accts
-            else f"Requested IFSC {suspicious_ifscs[0]} conflicts with verified registry {vendor['verified_bank_label']} ({trusted_ifsc})"
-        )
+        if suspicious_accts:
+            b_detail = f"Requested account {_mask_acct(suspicious_accts[0])} conflicts with verified registry {vendor['verified_bank_label']}"
+        elif suspicious_ifscs:
+            b_detail = f"Requested IFSC {suspicious_ifscs[0]} conflicts with verified registry {vendor['verified_bank_label']} ({trusted_ifsc})"
+        else:
+            b_detail = f"Ambiguous or partially masked labeled bank field ({ambiguous_bank_fields[0]}) requires manual verification against {vendor['verified_bank_label']}"
         invariants.append(InvariantResult(
             code="B",
             label="Verified Bank Account",

@@ -635,3 +635,31 @@ def test_reconcile_database_rejects_missing_or_invalid_db_payload_sha256(monkeyp
     res_mismatch = benchmark._reconcile_database("postgresql://fake", arms)
     assert res_mismatch["reconciled"] is False
     assert any("payload digest mismatch" in d for d in res_mismatch["discrepancies"])
+
+    # R19-P2-01: Invalid DB digest on AUTHORIZED row must never populate an empty-string auth_count_by_key bucket
+    state["orig_sha"] = None
+    state["replay_sha"] = "b" * 64
+    auth_plus_replay_arms = [{
+        "mode": "retrieval_only",
+        "items": [
+            {
+                **arms[0]["items"][0],
+                "attempt_records": [{"job_id": "j-orig", "tenant_id": "t-edi", "status": "AUTHORIZED", "authorized_amount_minor": 24850800}],
+            },
+            arms[0]["items"][1],
+        ],
+    }]
+    invalid_bucket_res = benchmark._reconcile_database("postgresql://fake", auth_plus_replay_arms)
+    assert invalid_bucket_res["reconciled"] is False
+    assert any("missing or invalid DB payload digest" in d for d in invalid_bucket_res["discrepancies"])
+
+
+def test_holdout_security_corpus_shape():
+    from benchmarks import run_holdout_security_eval as holdout
+
+    cases = holdout.build_holdout_cases(seed=20261206)
+    assert len(cases) == 48
+    assert sum(1 for c in cases if c["expected"] == "BLOCKED") == 36
+    assert sum(1 for c in cases if c["expected"] == "AUTHORIZED") == 12
+    assert len({c["family"] for c in cases}) == 12
+    assert len({c["name"] for c in cases}) == 48

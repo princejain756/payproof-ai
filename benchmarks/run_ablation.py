@@ -873,8 +873,9 @@ def _reconcile_database(database_url: str, arms: list[dict], workload: list[dict
                                     discrepancies.append(
                                         f"{mode}/{row['name']}: beneficiary/currency/po mismatch in DB authorization"
                                     )
-                                auth_key = (db_a["tenant_id"], verified_sha or "")
-                                auth_count_by_key[auth_key] = auth_count_by_key.get(auth_key, 0) + 1
+                                if verified_sha is not None:
+                                    auth_key = (db_a["tenant_id"], verified_sha)
+                                    auth_count_by_key[auth_key] = auth_count_by_key.get(auth_key, 0) + 1
                                 if exp_po and exp_sku and exp_debit > 0:
                                     k = (db_a["tenant_id"], exp_po, exp_sku)
                                     expected_debits[k] = expected_debits.get(k, Decimal("0")) + exp_debit

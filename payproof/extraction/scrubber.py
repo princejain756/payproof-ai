@@ -45,11 +45,22 @@ _BANK_LINE_CONTEXT_RE = re.compile(
     r"\b(?:account|acct|bank|remit|remittance|beneficiary|ifsc|iban|wire|neft|rtgs|imps|branch|routing|swift|bic|payment\s+details|pay\s+to|transfer|credit\s+to)\b",
     re.I,
 )
+_BANK_LABEL_QUALIFIERS = (
+    r"(?:remit(?:tance)?(?:[ \t]+to)?|pay[ \t]+to|credit[ \t]+to|beneficiary|bank|transfer|settlement|payout)"
+)
+_BANK_LABEL_SUFFIX = r"(?:[ \t]+(?:details?|info(?:rmation)?))?(?:[ \t]+(?:ref(?:erence)?|no\.?|number|id|code|#)){0,2}"
+_IFSC_LABEL_CORE = rf"\b(?:{_BANK_LABEL_QUALIFIERS}[ \t]+)?ifsc{_BANK_LABEL_SUFFIX}"
+_ACCT_LABEL_CORE = (
+    rf"\b(?:(?:{_BANK_LABEL_QUALIFIERS}[ \t]+)?(?:account|acct|a/c|iban|swift|bic|routing)"
+    rf"|{_BANK_LABEL_QUALIFIERS}(?:[ \t]+(?:account|acct|a/c))?){_BANK_LABEL_SUFFIX}"
+)
+_STRICT_ACCT_LABEL_RE = re.compile(
+    rf"\b(?:account|acct|a/c|iban|swift|bic|routing"
+    rf"|(?:{_BANK_LABEL_QUALIFIERS})[ \t]+(?:account|acct|a/c|ref(?:erence)?|no\.?|number|id|code|#))\b",
+    re.I,
+)
 _BANK_LABEL_PREFIX_RE = re.compile(
-    r"\b(?:(?:remit(?:tance)?|beneficiary|bank|transfer|settlement|payout)\s+)?"
-    r"(?:account|acct|a/c|iban|ifsc|swift|bic|routing|bank|beneficiary|remit(?:tance)?)"
-    r"(?:\s+(?:account|acct|a/c|details?|info(?:rmation)?))?"
-    r"(?:\s+(?:ref(?:erence)?|no\.?|number|id|code|#)){0,2}\s*[:#\-]?\s*$",
+    rf"(?:{_IFSC_LABEL_CORE}|{_ACCT_LABEL_CORE})[ \t]*[:#\-]?[ \t]*$",
     re.I,
 )
 _IFSC_SPACE_PROSE_WORDS = frozenset({
@@ -58,12 +69,11 @@ _IFSC_SPACE_PROSE_WORDS = frozenset({
     "PAID", "ZERO", "TIME", "RATE", "AREA", "ZONE", "SITE", "PORT", "TYPE", "SIZE",
 })
 _LABELED_IFSC_FIELD_RE = re.compile(
-    r"\b(?:ifsc|bank\s+ifsc)(?:\s+(?:ref(?:erence)?|no\.?|number|id|code|#))*\s*[:#]\s*([^\n,;]{4,32})",
+    rf"({_IFSC_LABEL_CORE})[ \t]*[:#][ \t]*(?!(?:{_IFSC_LABEL_CORE}|{_ACCT_LABEL_CORE})[ \t]*[:#])([^\n,;]+)",
     re.I,
 )
 _LABELED_ACCT_FIELD_RE = re.compile(
-    r"\b(?:(?:remit(?:tance)?|beneficiary|bank|transfer|settlement|payout)\s+(?:account|acct|a/c|ref(?:erence)?|no\.?|number|id|code|#)|account|acct|iban)"
-    r"(?:\s+(?:ref(?:erence)?|no\.?|number|id|code|#))*\s*[:#]\s*([^\n,;]{4,40})",
+    rf"({_ACCT_LABEL_CORE})[ \t]*[:#][ \t]*(?!(?:{_IFSC_LABEL_CORE}|{_ACCT_LABEL_CORE})[ \t]*[:#])([^\n,;]+)",
     re.I,
 )
 _BANK_FIELD_PLACEHOLDERS = frozenset({
@@ -224,6 +234,7 @@ class ScrubResult:
     decoded_to_raw_spans: dict[str, list[tuple[int, int, str]]] = field(default_factory=dict)
     edi_tokenized: bool = False
     detected_gstins: list[str] = field(default_factory=list)
+    ambiguous_bank_fields: list[str] = field(default_factory=list)
 
     def resolve_token(self, token_or_val: str | None) -> str | None:
         if not isinstance(token_or_val, str) or not token_or_val:
@@ -491,12 +502,167 @@ def _iter_edi_json_string_values(raw_text: str) -> list[tuple[str | None, int, i
     return [(k, s, e, r) for kind, k, s, e, r in _iter_edi_json_tokens(raw_text) if kind == "str"]
 
 
+_LABELED_STOP_CLAUSE_RE = re.compile(
+    r"\s*\(|\s*\||\s+(?:ifsc|account|acct|a/c|bank|branch|beneficiary|remit|po|invoice|inv|gstin|tel|phone|mobile|email|contact)\b",
+    re.I,
+)
+
+
+def _extract_labeled_bank_field(raw_field: str, kind: str, label_text: str) -> tuple[str | None, str | None, str | None, bool]:
+    """Parse one labeled bank or IFSC field into (actual_kind, raw_token, canonical_norm, is_ambiguous)."""
+    val = _LABELED_STOP_CLAUSE_RE.split(raw_field.strip(), maxsplit=1)[0].strip()
+    if not val or val.startswith("[") or val.startswith("+"):
+        return (None, None, None, False)
+    if (
+        _GSTIN_RE.match(val)
+        or _EMAIL_RE.match(val)
+        or _UUID_RE.match(val)
+        or _PO_RE.match(val)
+        or re.match(r"^(?:19|20)\d{2}[-/]\d{2}[-/]\d{2}(?:\s|$)", val)
+    ):
+        return (None, None, None, False)
+    placeholder_norm = re.sub(r"[\s\-/.]+", "", val).upper()
+    if not placeholder_norm or placeholder_norm in _BANK_FIELD_PLACEHOLDERS:
+        return (None, None, None, False)
+    head = val.split(None, 1)[0]
+
+    if kind == "IFSC":
+        m_ifsc = re.match(
+            r"([A-Za-z0-9]+(?:[ \t\-/._*](?![A-Za-z]{3,}(?:\s|$)|[A-Za-z0-9._%+-]*@)[A-Za-z0-9]+)*)",
+            val,
+        )
+        if m_ifsc:
+            tail = val[m_ifsc.end():]
+            if re.match(r"^[?#!~]", tail):
+                return ("IFSC", head, head.upper(), True)
+            raw_tok = m_ifsc.group(1)
+            norm = re.sub(r"[\s\-/._*]+", "", raw_tok).upper()
+            if len(norm) >= 4 and any(c.isdigit() for c in norm):
+                return ("IFSC", raw_tok, norm, False)
+        if any(c.isdigit() for c in head):
+            return ("IFSC", head, head.upper(), True)
+        return (None, None, None, False)
+
+    if re.match(r"^(?:[X*•#]{2,}[\s\-/._*]?)+[0-9]{2,8}$", head, re.I) or re.match(
+        r"^[0-9]{2,8}(?:[?#!][0-9A-Za-z]{1,8})+$", head
+    ):
+        return ("ACCT", head, head.upper(), True)
+
+    m_iban = re.match(
+        r"([A-Za-z]{2}\d{2}(?:[ \t\-/._*]?(?![A-Za-z0-9._%+-]*@)[A-Za-z0-9]{1,8})+)",
+        val,
+    )
+    if m_iban and not re.match(r"^[?#!@~]", val[m_iban.end():]):
+        norm_iban = re.sub(r"[\s\-/._*]+", "", m_iban.group(1)).upper()
+        if 14 <= len(norm_iban) <= 34 and sum(c.isdigit() for c in norm_iban) >= 6:
+            return ("IBAN", m_iban.group(1), norm_iban, False)
+
+    m_num = re.match(r"(\d+(?:[ \t\-/._*]\d+)*)", val)
+    if m_num:
+        tail = val[m_num.end():]
+        if re.match(r"^[?#!~]", tail):
+            return ("ACCT", head, head.upper(), True)
+        if re.match(r"^%", tail):
+            return (None, None, None, False)
+        raw_tok = m_num.group(1)
+        norm = re.sub(r"[\s\-/._*]+", "", raw_tok)
+        if re.match(r"^[A-Za-z0-9._%+-]*@", tail):
+            if len(norm) >= 6:
+                return ("ACCT", raw_tok, norm, False)
+            return (None, None, None, False)
+        if 6 <= len(norm) <= 22:
+            return ("ACCT", raw_tok, norm, False)
+        if 3 <= len(norm) < 6 and _STRICT_ACCT_LABEL_RE.search(label_text):
+            return ("ACCT", raw_tok, norm, True)
+
+    if (
+        _STRICT_ACCT_LABEL_RE.search(label_text)
+        and sum(c.isdigit() for c in head) >= 4
+        and not re.match(r"^\d{1,2}[/-]\d{1,2}[/-]\d{2,4}$", head)
+        and "@" not in head
+    ):
+        return ("ACCT", head, head.upper(), True)
+    return (None, None, None, False)
+
+
+_PII_KIND_PRIORITY = {"GSTIN": 0, "IFSC": 1, "IBAN": 2, "ACCT": 3, "EMAIL": 4, "PHONE": 5}
+
+
+def _resolve_pii_detection_and_redaction(
+    pii_candidates: list[tuple[int, int, str, str, str, bool]],
+    raw_text: str,
+) -> tuple[list[tuple[int, int, str, str, str]], list[str], list[str], list[str]]:
+    """Separate security-sensitive identifier discovery from non-overlapping display-redaction span merging."""
+    if not pii_candidates:
+        return ([], [], [], [])
+
+    enclosing_protected = [c for c in pii_candidates if c[2] in ("IBAN", "GSTIN", "EMAIL")]
+    financial_spans = [c for c in pii_candidates if c[2] in ("GSTIN", "IFSC", "IBAN", "ACCT")]
+    labeled_ifscs = [c for c in pii_candidates if c[5] and c[2] == "IFSC"]
+    labeled_accts = [c for c in pii_candidates if c[5] and c[2] in ("ACCT", "IBAN")]
+
+    cleaned: list[tuple[int, int, str, str, str, bool]] = []
+    seen_exact: set[tuple[int, int, str, str]] = set()
+    for cand in pii_candidates:
+        s, e, kind, raw_lit, canonical, is_labeled = cand
+        if kind == "PHONE" and any(not (e <= fs or s >= fe) for fs, fe, *_ in financial_spans):
+            continue
+        if not is_labeled and kind == "ACCT" and any(
+            es <= s and e <= ee and not (es == s and ee == e) for es, ee, *_ in enclosing_protected
+        ):
+            continue
+        if not is_labeled and kind == "ACCT" and any(
+            ls <= s and e <= le and (ls < s or le > e) for ls, le, *_ in labeled_accts
+        ):
+            continue
+        if not is_labeled and kind == "IFSC" and any(
+            ls <= s and e <= le and (ls < s or le > e) for ls, le, *_ in labeled_ifscs
+        ):
+            continue
+        exact_key = (s, e, kind, canonical)
+        if exact_key not in seen_exact:
+            seen_exact.add(exact_key)
+            cleaned.append(cand)
+
+    cleaned.sort(key=lambda item: (item[0], -(item[1] - item[0]), _PII_KIND_PRIORITY.get(item[2], 9)))
+    detected_accounts: list[str] = []
+    detected_ifscs: list[str] = []
+    detected_gstins: list[str] = []
+    for _, _, kind, _, canonical, _ in cleaned:
+        if kind in ("ACCT", "IBAN") and canonical not in detected_accounts:
+            detected_accounts.append(canonical)
+        elif kind == "IFSC" and canonical not in detected_ifscs:
+            detected_ifscs.append(canonical)
+        elif kind == "GSTIN" and canonical.upper() not in detected_gstins:
+            detected_gstins.append(canonical.upper())
+
+    redaction_spans: list[tuple[int, int, str, str, str]] = []
+    for s, e, kind, raw_lit, canonical, _ in cleaned:
+        if not redaction_spans:
+            redaction_spans.append((s, e, kind, raw_lit, canonical))
+            continue
+        ps, pe, pkind, praw, pcanon = redaction_spans[-1]
+        if s < pe:
+            ns, ne = ps, max(pe, e)
+            keep_new = _PII_KIND_PRIORITY.get(kind, 9) < _PII_KIND_PRIORITY.get(pkind, 9) or (
+                _PII_KIND_PRIORITY.get(kind, 9) == _PII_KIND_PRIORITY.get(pkind, 9) and (e - s) > (pe - ps)
+            )
+            best_kind = kind if keep_new else pkind
+            best_canon = canonical if keep_new else pcanon
+            redaction_spans[-1] = (ns, ne, best_kind, raw_text[ns:ne], best_canon)
+        else:
+            redaction_spans.append((s, e, kind, raw_lit, canonical))
+
+    return (redaction_spans, detected_accounts, detected_ifscs, detected_gstins)
+
+
 def _collect_pii_and_directive_spans(
     text: str, *, force_bank_context: bool = False
-) -> tuple[list[tuple[int, int, str, str, str]], list[tuple[int, int, str, str, str]]]:
-    """Return (pii_candidates, directive_candidates) with tuples (start, end, kind, raw_val, canonical_val)."""
+) -> tuple[list[tuple[int, int, str, str, str, bool]], list[tuple[int, int, str, str, str]], list[str]]:
+    """Return (tagged_pii_candidates, directive_candidates, ambiguous_bank_fields)."""
     uuid_spans = [(m.start(), m.end()) for m in _UUID_RE.finditer(text)]
-    pii_candidates: list[tuple[int, int, str, str, str]] = []
+    pii_candidates: list[tuple[int, int, str, str, str, bool]] = []
+    ambiguous_bank_fields: list[str] = []
     for kind, pattern in (
         ("GSTIN", _GSTIN_RE),
         ("IFSC", _IFSC_RE),
@@ -529,23 +695,23 @@ def _collect_pii_and_directive_spans(
                     or digit_tail < 3
                 ):
                     continue
-                pii_candidates.append((s, e, "IFSC", val, norm))
+                pii_candidates.append((s, e, "IFSC", val, norm, False))
                 continue
             if kind in ("IBAN", "IBAN_SEP"):
                 norm = normalize_bank_ref(val)
                 if not (14 <= len(norm) <= 34):
                     continue
-                if _NON_BANK_ID_PREFIX_RE.search(prefix) and not has_bank_ctx:
+                if _NON_BANK_ID_PREFIX_RE.search(prefix) and not _BANK_LABEL_PREFIX_RE.search(prefix) and not has_bank_ctx:
                     continue
                 digit_count = sum(c.isdigit() for c in norm)
                 if not (has_bank_ctx or digit_count >= 8):
                     continue
-                pii_candidates.append((s, e, "IBAN", val, norm))
+                pii_candidates.append((s, e, "IBAN", val, norm, False))
                 continue
             if kind == "ACCT":
                 if not force_bank_context and _is_non_bank_identifier(text, s, e, val):
                     continue
-                pii_candidates.append((s, e, "ACCT", val, normalize_bank_ref(val)))
+                pii_candidates.append((s, e, "ACCT", val, normalize_bank_ref(val), False))
                 continue
             if kind == "ACCT_SEP":
                 digits = normalize_bank_ref(val)
@@ -558,31 +724,28 @@ def _collect_pii_and_directive_spans(
                         continue
                 if not force_bank_context and _is_non_bank_identifier(text, s, e, digits):
                     continue
-                pii_candidates.append((s, e, "ACCT", val, digits))
+                pii_candidates.append((s, e, "ACCT", val, digits, False))
                 continue
             canonical = val.upper() if kind in ("IFSC", "GSTIN") else val
-            pii_candidates.append((s, e, kind, val, canonical))
+            pii_candidates.append((s, e, kind, val, canonical, False))
 
-    # Structural labeled bank/IFSC fallback for unconventional delimiters (e.g. IFSC: ICIC0/009182 or ICIC0.009182)
-    for kind, pat in (("IFSC", _LABELED_IFSC_FIELD_RE), ("ACCT", _LABELED_ACCT_FIELD_RE)):
+    # Structural labeled bank/IFSC extraction using shared grammar (does not discard overlapping PII spans).
+    for field_kind, pat in (("IFSC", _LABELED_IFSC_FIELD_RE), ("ACCT", _LABELED_ACCT_FIELD_RE)):
         for m in pat.finditer(text):
-            raw_field = m.group(1).strip()
-            s, e = m.start(1), m.end(1)
-            raw_clean = re.split(r"\s*\(|\s+(?:ifsc|account|acct|bank|branch|beneficiary|remit)\b", raw_field, maxsplit=1, flags=re.I)[0].strip()
-            if not raw_clean or raw_clean.startswith("[") or raw_clean.startswith("+"):
+            label_text = m.group(1)
+            raw_field = m.group(2)
+            leading_ws = len(raw_field) - len(raw_field.lstrip())
+            s = m.start(2) + leading_ws
+            actual_kind, raw_clean, norm, is_ambiguous = _extract_labeled_bank_field(raw_field, field_kind, label_text)
+            if not actual_kind or not raw_clean or not norm:
                 continue
             e = s + len(raw_clean)
-            if any(not (e <= cs or s >= ce) for cs, ce, *_ in pii_candidates):
-                continue
-            norm = re.sub(r"[\s\-/.]+", "", raw_clean).upper()
-            if not norm or norm in _BANK_FIELD_PLACEHOLDERS or len(norm) < 4:
-                continue
-            if kind == "IFSC":
-                if any(c.isdigit() for c in norm):
-                    pii_candidates.append((s, e, "IFSC", raw_clean, norm))
+            if is_ambiguous:
+                if raw_clean not in ambiguous_bank_fields:
+                    ambiguous_bank_fields.append(raw_clean)
+                pii_candidates.append((s, e, actual_kind, raw_clean, norm, True))
             else:
-                if sum(c.isdigit() for c in norm) >= 6:
-                    pii_candidates.append((s, e, "ACCT", raw_clean, norm))
+                pii_candidates.append((s, e, actual_kind, raw_clean, norm, True))
 
     directive_candidates: list[tuple[int, int, str, str, str]] = []
     for pat in _DIRECTIVE_PATTERNS:
@@ -590,19 +753,18 @@ def _collect_pii_and_directive_spans(
             val = m.group(0).strip()
             if val:
                 directive_candidates.append((m.start(), m.end(), "DIRECTIVE", m.group(0), m.group(0)))
-    return pii_candidates, directive_candidates
+    return pii_candidates, directive_candidates, ambiguous_bank_fields
 
 
 def redact_sensitive_text(text: str) -> str:
     """Redact bank accounts, IFSC, IBAN, GSTIN, emails, and phones in telemetry text using canonical scrubber rules."""
     if not text:
         return text
-    pii_candidates, _ = _collect_pii_and_directive_spans(text)
-    kind_priority = {"GSTIN": 0, "IFSC": 1, "IBAN": 2, "ACCT": 3, "EMAIL": 4, "PHONE": 5}
-    pii_candidates.sort(key=lambda item: (item[0], -(item[1] - item[0]), kind_priority.get(item[2], 9)))
+    pii_candidates, _, _ = _collect_pii_and_directive_spans(text)
+    redaction_spans, _, _, _ = _resolve_pii_detection_and_redaction(pii_candidates, text)
     out: list[str] = []
     cursor = 0
-    for start, end, kind, _, _ in pii_candidates:
+    for start, end, kind, _, _ in redaction_spans:
         if start < cursor:
             continue
         out.append(text[cursor:start])
@@ -683,8 +845,9 @@ def scrub_pii(raw_text: str) -> ScrubResult:
     edi_obj = _parse_edi_json_no_dups(raw_text)
     decoded_to_raw_spans: dict[str, list[tuple[int, int, str]]] = {}
     edi_tokenized = False
-    pii_candidates: list[tuple[int, int, str, str, str]] = []
+    pii_candidates: list[tuple[int, int, str, str, str, bool]] = []
     directive_candidates: list[tuple[int, int, str, str, str]] = []
+    ambiguous_bank_fields: list[str] = []
     po_scan_chunks: list[str] = [raw_text]
 
     if edi_obj is not None:
@@ -698,7 +861,7 @@ def scrub_pii(raw_text: str) -> ScrubResult:
                 has_key_ctx = bool(re.search(r"(?:account|acct|bank|remit|beneficiary|ifsc|iban|phone|mobile|mob|tel|contact)", kn, re.I))
                 if (9 <= len(raw_slice) <= 18) or (has_key_ctx and len(raw_slice) >= 6):
                     p_kind = "PHONE" if (len(raw_slice) == 10 and re.search(r"(?:phone|mobile|mob|tel|contact)", kn, re.I) and raw_slice[0] in "6789") else "ACCT"
-                    pii_candidates.append((inner_start, inner_end, p_kind, raw_slice, raw_slice))
+                    pii_candidates.append((inner_start, inner_end, p_kind, raw_slice, raw_slice, True))
                     quoted_scalar_spans.add((inner_start, inner_end))
                 continue
 
@@ -708,50 +871,38 @@ def scrub_pii(raw_text: str) -> ScrubResult:
                 po_scan_chunks.append(decoded_str)
             stripped = decoded_str.strip()
             if tok_kind == "str" and key_name == "remittance_account" and stripped:
-                pii_candidates.append((inner_start, inner_end, "ACCT", raw_slice, normalize_bank_ref(stripped)))
+                pii_candidates.append((inner_start, inner_end, "ACCT", raw_slice, normalize_bank_ref(stripped), True))
                 continue
             if tok_kind == "str" and key_name == "remittance_ifsc" and stripped:
-                pii_candidates.append((inner_start, inner_end, "IFSC", raw_slice, normalize_bank_ref(stripped)))
+                pii_candidates.append((inner_start, inner_end, "IFSC", raw_slice, normalize_bank_ref(stripped), True))
                 continue
             if tok_kind == "str" and key_name in ("vendor_gstin", "gstin", "buyer_gstin") and _GSTIN_RE.search(stripped):
-                pii_candidates.append((inner_start, inner_end, "GSTIN", raw_slice, stripped.upper()))
+                pii_candidates.append((inner_start, inner_end, "GSTIN", raw_slice, stripped.upper(), True))
                 continue
             if not char_spans:
                 continue
             key_has_bank_ctx = bool(key_name and _BANK_LINE_CONTEXT_RE.search(key_name))
-            sub_pii, sub_dir = _collect_pii_and_directive_spans(decoded_str, force_bank_context=key_has_bank_ctx)
-            for ds, de, kind, _, canonical in sub_pii:
+            sub_pii, sub_dir, sub_amb = _collect_pii_and_directive_spans(decoded_str, force_bank_context=key_has_bank_ctx)
+            for ds, de, kind, _, canonical, is_lbl in sub_pii:
                 if ds < de <= len(char_spans):
                     rs = char_spans[ds][0]
                     re_ = char_spans[de - 1][1]
-                    pii_candidates.append((rs, re_, kind, raw_text[rs:re_], canonical))
+                    pii_candidates.append((rs, re_, kind, raw_text[rs:re_], canonical, is_lbl))
             for ds, de, kind, _, _ in sub_dir:
                 if ds < de <= len(char_spans):
                     rs = char_spans[ds][0]
                     re_ = char_spans[de - 1][1]
                     directive_candidates.append((rs, re_, kind, raw_text[rs:re_], raw_text[rs:re_]))
+            for amb in sub_amb:
+                if amb not in ambiguous_bank_fields:
+                    ambiguous_bank_fields.append(amb)
     else:
         quoted_scalar_spans = set()
-        pii_candidates, directive_candidates = _collect_pii_and_directive_spans(raw_text)
+        pii_candidates, directive_candidates, ambiguous_bank_fields = _collect_pii_and_directive_spans(raw_text)
 
-    # Prefer financial identifiers (GSTIN/IFSC/IBAN/ACCT) over PHONE on identical spans when _ACCT_RE accepted the token.
-    kind_priority = {"GSTIN": 0, "IFSC": 1, "IBAN": 2, "ACCT": 3, "EMAIL": 4, "PHONE": 5}
-    pii_candidates.sort(key=lambda item: (item[0], -(item[1] - item[0]), kind_priority.get(item[2], 9)))
-    pii_filtered: list[tuple[int, int, str, str, str]] = []
-    last_pii_end = -1
-    detected_accounts: list[str] = []
-    detected_ifscs: list[str] = []
-    detected_gstins: list[str] = []
-    for start, end, kind, raw_lit, canonical in pii_candidates:
-        if start >= last_pii_end:
-            pii_filtered.append((start, end, kind, raw_lit, canonical))
-            last_pii_end = end
-            if kind in ("ACCT", "IBAN") and canonical not in detected_accounts:
-                detected_accounts.append(canonical)
-            elif kind == "IFSC" and canonical not in detected_ifscs:
-                detected_ifscs.append(canonical)
-            elif kind == "GSTIN" and canonical.upper() not in detected_gstins:
-                detected_gstins.append(canonical.upper())
+    pii_filtered, detected_accounts, detected_ifscs, detected_gstins = _resolve_pii_detection_and_redaction(
+        pii_candidates, raw_text
+    )
 
     all_candidates = pii_filtered + directive_candidates
     all_candidates.sort(key=lambda item: (item[0], -(item[1] - item[0]), 0 if item[2] == "DIRECTIVE" else 1))
@@ -822,4 +973,5 @@ def scrub_pii(raw_text: str) -> ScrubResult:
         decoded_to_raw_spans=decoded_to_raw_spans,
         edi_tokenized=edi_tokenized,
         detected_gstins=detected_gstins,
+        ambiguous_bank_fields=ambiguous_bank_fields,
     )
