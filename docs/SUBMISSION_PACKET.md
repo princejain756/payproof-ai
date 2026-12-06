@@ -5,7 +5,7 @@
 - **Live App**: `https://payproof.prince.sh`
 - **Source Repository**: `https://github.com/princejain756/payproof-ai` (code commit `d5100ce`, CI Run `47589941167` green with `289/289` pytest in `69.49s` CI / `63.64s` isolated VPS `payproof_test_r22` Postgres 16 + `frontend-build` `13s` / `3/3` Node tests `138.49ms` local + `payproof_worker`/`payproof_api` + real `git worktree` `a2b61b9` rollback + isolated one-shot `80/80` `payproof_worker` holdout + seeded-mutation eval executed cleanly in CI with uploaded `ci-holdout-report` Artifact `15962800289`)
 - **Infriqa Managed Studio**: `Session 872120d1` (`PostgreSQL Database` + `FastAPI Backend` + `OpenAI/LLM Service`, registered External App `PayProof Production` `ext-mx9evr6c` + OTLP `HTTP 201 Created`)
-- **External Demo Media Note**: Walkthrough video and teaser/thumbnail files are external YouTube/Unstop submission assets (not stored in the Git repository) pending final upload approval after code verification.
+- **Walkthrough Video**: https://youtu.be/YzjR4uFNjhg (recorded on the initial v1 48-run / 14-test baseline; live production repo at d5100ce now passes 289 pytest specs, 80/80 holdout cases in CI, and 72 DB-reconciled benchmark runs)
 
 ## Submission Headline & One-Line Pitch
 

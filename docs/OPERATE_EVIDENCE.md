@@ -18,7 +18,7 @@ Rotated interleaved workload scope (`72` scored cases across `4` arms = `18` cas
 | Arm | Scored (Sub. / LLM Jobs / Prov. Att.) | Zero-LLM (`EDI` / `Replay` / `Bad-EDI`) | Degraded Holds (1st / Final) | Prompt Tok / Doc | Total Mixed p50 (p95) ms | Cold Text p50 (Settled) | EDI / Replay p50 ms | Modeled Tariff (`$0` Free-Tier) | 1st / Eventual Strict Acc. (Binary) | Strict Misses (FA / FR / RC-Miss / Bypass) | DB Auth Count (Minor / Units) |
 | :--- | :---: | :---: | :---: | ---: | :---: | :---: | :---: | ---: | :---: | :---: | :---: |
 | `reference` | 18 (18 / 17 / 35) | 1 (0 / 0 / 1) | 0 / 0 | 8,696.3 | 7,310.9 (13,005.3) | 7,616.6 | 4,770.4 / 9,975.0 | $0.028835 (`configured_free_tier_mode`) | 83.3% / 83.3% (88.9%) | 0 / 2 / 1 / 0 | 5 (`91,579,800` / `200.0`) |
-| `retrieval_only` | 18 (21 / 20 / 39) | 1 (0 / 0 / 1) | 0 / 0 | 1,095.6 | 6,743.3 (12,720.4) | 6,743.3 | 8,280.7 / 5,981.5 | $0.009740 (`configured_free_tier_mode`) | 61.1% / 66.7% (77.8%) | 1 / 3 / 2 / 0 | 5 (`84,216,600` / `180.0`) |
+| `retrieval_only` | 18 (21 / 20 / 39) | 1 (0 / 0 / 1) | 1 / 0 | 1,095.6 | 6,743.3 (12,720.4) | 6,743.3 | 8,280.7 / 5,981.5 | $0.009740 (`configured_free_tier_mode`) | 61.1% / 66.7% (77.8%) | 1 / 3 / 2 / 0 | 5 (`84,216,600` / `180.0`) |
 | `routing_only` | 18 (18 / 6 / 12) | 12 (10 / 1 / 1) | 0 / 0 | 2,891.1 | 322.4 (8,877.2) | 6,220.3 | 318.3 / 319.8 | $0.009772 (`configured_free_tier_mode`) | 94.4% / 94.4% (100.0%) | 0 / 0 / 1 / 0 | 7 (`103,969,800` / `250.0`) |
 | **`operated`** | **18 (18 / 6 / 11)** | **12 (10 / 1 / 1)** | **0 / 0** | **289.8** | **321.9 (8,441.2)** | **7,273.5 (7,273.5 1st)** | **320.3 / 319.5** | **$0.002757 (`configured_free_tier_mode`)** | **94.4% / 94.4% (100.0%)** | **0 / 0 / 1 / 0** | **7 (`103,969,800` / `250.0`)** |
 
