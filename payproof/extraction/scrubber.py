@@ -14,6 +14,9 @@ _ACCT_RE = re.compile(r"\b(\d{9,18})\b")
 _ACCT_SEP_RE = re.compile(
     r"(?<![A-Za-z0-9-])(?<!\d[.,:/])(\d{2,6}(?:[ \t-]\d{2,6}){1,5})(?![A-Za-z0-9-])(?![.,:/]\d)"
 )
+_ACCT_BANK_CTX_SEP_RE = re.compile(
+    r"(?<![A-Za-z0-9])(\d{2,6}(?:[ \t\-/._]\d{2,6}){2,6})(?![A-Za-z0-9])"
+)
 _NON_BANK_ID_PREFIX_RE = re.compile(
     r"(?:invoice|inv|po|purchase\s+order|grn|order|ref(?:erence)?|challan|waybill|"
     r"hsn|sac|batch|lot|serial|sku|docket|awb|cin|tan|tin|date|time|timestamp|"
@@ -60,7 +63,7 @@ _STRICT_ACCT_LABEL_RE = re.compile(
     re.I,
 )
 _BANK_LABEL_PREFIX_RE = re.compile(
-    rf"(?:{_IFSC_LABEL_CORE}|{_ACCT_LABEL_CORE})[ \t]*[:#\-]?[ \t]*$",
+    rf"(?:{_IFSC_LABEL_CORE}|{_ACCT_LABEL_CORE})[ \t]*[:#\-]?[ \t]*[\[\(\{{\<\"']?[ \t]*$",
     re.I,
 )
 _IFSC_SPACE_PROSE_WORDS = frozenset({
@@ -80,6 +83,11 @@ _BANK_FIELD_PLACEHOLDERS = frozenset({
     "NA", "N/A", "NONE", "NULL", "MISSING", "TBD", "PENDING", "ONFILE", "ON FILE",
     "ASPERREGISTRY", "VERIFIED", "TRUSTED", "UNKNOWN",
 })
+_TRUSTED_SCRUB_TOKEN_RE = re.compile(
+    r"^\[(?:GSTIN|IFSC|IBAN|ACCT|EMAIL|PHONE)_TOKEN_\d+\]$|^\[QUARANTINED_DIRECTIVE_\d+\]$"
+)
+_INTL_PHONE_ONLY_RE = re.compile(r"^\+\d{1,3}[-\s]?\d{10}$")
+_LABELED_WRAPPER_PAIRS = {"[": "]", "(": ")", "{": "}", "<": ">", '"': '"', "'": "'"}
 _EMAIL_RE = re.compile(r"\b([A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,})\b")
 _PHONE_RE = re.compile(r"(?<!\d)(\+91[-\s]?\d{10}|\b[6-9]\d{9}\b)")
 _GSTIN_RE = re.compile(r"\b(\d{2}[A-Z]{5}\d{4}[A-Z][1-9A-Z]Z[0-9A-Z])\b", re.I)
@@ -503,23 +511,30 @@ def _iter_edi_json_string_values(raw_text: str) -> list[tuple[str | None, int, i
 
 
 _LABELED_STOP_CLAUSE_RE = re.compile(
-    r"\s*\(|\s*\||\s+(?:ifsc|account|acct|a/c|bank|branch|beneficiary|remit|po|invoice|inv|gstin|tel|phone|mobile|email|contact)\b",
+    r"[ \t]+\(|[ \t]*\||[ \t]+(?:ifsc|account|acct|a/c|bank|branch|beneficiary|remit|po|invoice|inv|gstin|tel|phone|mobile|email|contact)\b",
     re.I,
 )
 
 
-def _extract_labeled_bank_field(raw_field: str, kind: str, label_text: str) -> tuple[str | None, str | None, str | None, bool]:
-    """Parse one labeled bank or IFSC field into (actual_kind, raw_token, canonical_norm, is_ambiguous)."""
-    val = _LABELED_STOP_CLAUSE_RE.split(raw_field.strip(), maxsplit=1)[0].strip()
-    if not val or val.startswith("[") or val.startswith("+"):
-        return (None, None, None, False)
-    if (
+def _is_ignored_non_bank_val(val: str) -> bool:
+    return bool(
         _GSTIN_RE.match(val)
         or _EMAIL_RE.match(val)
         or _UUID_RE.match(val)
         or _PO_RE.match(val)
         or re.match(r"^(?:19|20)\d{2}[-/]\d{2}[-/]\d{2}(?:\s|$)", val)
-    ):
+        or re.match(r"^\d{1,2}[/-]\d{1,2}[/-]\d{2,4}(?:\s|$)", val)
+    )
+
+
+def _parse_unwrapped_bank_value(val: str, kind: str, label_text: str) -> tuple[str | None, str | None, str | None, bool]:
+    if not val:
+        return (None, None, None, False)
+    if _TRUSTED_SCRUB_TOKEN_RE.fullmatch(val.split(None, 1)[0]):
+        return (None, None, None, False)
+    if _INTL_PHONE_ONLY_RE.fullmatch(val) and kind != "IFSC":
+        return (None, None, None, False)
+    if _is_ignored_non_bank_val(val):
         return (None, None, None, False)
     placeholder_norm = re.sub(r"[\s\-/.]+", "", val).upper()
     if not placeholder_norm or placeholder_norm in _BANK_FIELD_PLACEHOLDERS:
@@ -539,8 +554,8 @@ def _extract_labeled_bank_field(raw_field: str, kind: str, label_text: str) -> t
             norm = re.sub(r"[\s\-/._*]+", "", raw_tok).upper()
             if len(norm) >= 4 and any(c.isdigit() for c in norm):
                 return ("IFSC", raw_tok, norm, False)
-        if any(c.isdigit() for c in head):
-            return ("IFSC", head, head.upper(), True)
+        if any(c.isdigit() for c in val):
+            return ("IFSC", val, re.sub(r"\s+", "", val).upper(), True)
         return (None, None, None, False)
 
     if re.match(r"^(?:[X*•#]{2,}[\s\-/._*]?)+[0-9]{2,8}$", head, re.I) or re.match(
@@ -575,14 +590,70 @@ def _extract_labeled_bank_field(raw_field: str, kind: str, label_text: str) -> t
         if 3 <= len(norm) < 6 and _STRICT_ACCT_LABEL_RE.search(label_text):
             return ("ACCT", raw_tok, norm, True)
 
+    digit_cnt = sum(c.isdigit() for c in val)
     if (
-        _STRICT_ACCT_LABEL_RE.search(label_text)
-        and sum(c.isdigit() for c in head) >= 4
+        (_STRICT_ACCT_LABEL_RE.search(label_text) or kind == "IFSC")
+        and digit_cnt >= 4
         and not re.match(r"^\d{1,2}[/-]\d{1,2}[/-]\d{2,4}$", head)
-        and "@" not in head
+        and "@" not in val
+        and "%" not in val
     ):
-        return ("ACCT", head, head.upper(), True)
+        norm_clean = re.sub(r"[\s+\-/._]+", "", val).upper()
+        return (kind, val, norm_clean or re.sub(r"\s+", "", val).upper(), True)
     return (None, None, None, False)
+
+
+def _extract_labeled_bank_field(raw_field: str, kind: str, label_text: str) -> tuple[str | None, str | None, str | None, bool]:
+    """Parse one labeled bank or IFSC field into (actual_kind, raw_token, canonical_norm, is_ambiguous)."""
+    stripped = raw_field.strip()
+    if not stripped:
+        return (None, None, None, False)
+    first_tok = stripped.split(None, 1)[0]
+    if _TRUSTED_SCRUB_TOKEN_RE.fullmatch(first_tok):
+        return (None, None, None, False)
+
+    open_ch = stripped[0]
+    if open_ch in _LABELED_WRAPPER_PAIRS:
+        close_ch = _LABELED_WRAPPER_PAIRS[open_ch]
+        close_idx = stripped.find(close_ch, 1)
+        if close_idx > 0:
+            full_wrapped = stripped[:close_idx + 1]
+            if _TRUSTED_SCRUB_TOKEN_RE.fullmatch(full_wrapped):
+                return (None, None, None, False)
+            inner_raw = stripped[1:close_idx].strip()
+            inner_clean = _LABELED_STOP_CLAUSE_RE.split(inner_raw, maxsplit=1)[0].strip()
+            ak, _, norm, is_amb = _parse_unwrapped_bank_value(inner_clean, kind, label_text)
+            if ak and norm:
+                return (ak, full_wrapped, norm, is_amb)
+            if (
+                any(c.isdigit() for c in inner_clean)
+                and not _is_ignored_non_bank_val(inner_clean)
+                and "@" not in inner_clean
+                and "%" not in inner_clean
+                and not (_INTL_PHONE_ONLY_RE.fullmatch(inner_clean) and kind != "IFSC")
+            ):
+                return (kind, full_wrapped, re.sub(r"[\s+\-/._]+", "", inner_clean).upper(), True)
+            return (None, None, None, False)
+        unclosed_inner = _LABELED_STOP_CLAUSE_RE.split(stripped[1:].strip(), maxsplit=1)[0].strip()
+        ak, raw_tok, norm, is_amb = _parse_unwrapped_bank_value(unclosed_inner, kind, label_text)
+        if ak and raw_tok and norm:
+            pos = stripped.find(raw_tok, 1)
+            raw_span = stripped[:pos + len(raw_tok)] if pos >= 1 else f"{open_ch}{raw_tok}"
+            return (ak, raw_span, norm, is_amb)
+        if (
+            any(c.isdigit() for c in unclosed_inner)
+            and (_STRICT_ACCT_LABEL_RE.search(label_text) or kind == "IFSC")
+            and not _is_ignored_non_bank_val(unclosed_inner)
+            and "@" not in unclosed_inner
+            and "%" not in unclosed_inner
+        ):
+            pos = stripped.find(unclosed_inner, 1)
+            raw_span = stripped[:pos + len(unclosed_inner)] if pos >= 1 else f"{open_ch}{unclosed_inner}"
+            return (kind, raw_span, re.sub(r"[\s]+", "", unclosed_inner).upper(), True)
+        return (None, None, None, False)
+
+    val = _LABELED_STOP_CLAUSE_RE.split(stripped, maxsplit=1)[0].strip()
+    return _parse_unwrapped_bank_value(val, kind, label_text)
 
 
 _PII_KIND_PRIORITY = {"GSTIN": 0, "IFSC": 1, "IBAN": 2, "ACCT": 3, "EMAIL": 4, "PHONE": 5}
@@ -673,10 +744,11 @@ def _collect_pii_and_directive_spans(
         ("PHONE", _PHONE_RE),
         ("ACCT", _ACCT_RE),
         ("ACCT_SEP", _ACCT_SEP_RE),
+        ("ACCT_BANK_CTX_SEP", _ACCT_BANK_CTX_SEP_RE),
     ):
         for m in pattern.finditer(text):
             s, e, val = m.start(1), m.end(1), m.group(1)
-            if kind in ("IFSC", "IFSC_SEP", "IBAN", "IBAN_SEP", "ACCT", "ACCT_SEP") and any(
+            if kind in ("IFSC", "IFSC_SEP", "IBAN", "IBAN_SEP", "ACCT", "ACCT_SEP", "ACCT_BANK_CTX_SEP") and any(
                 not (e <= us or s >= ue) for us, ue in uuid_spans
             ):
                 continue
@@ -713,9 +785,13 @@ def _collect_pii_and_directive_spans(
                     continue
                 pii_candidates.append((s, e, "ACCT", val, normalize_bank_ref(val), False))
                 continue
-            if kind == "ACCT_SEP":
-                digits = normalize_bank_ref(val)
-                if not (9 <= len(digits) <= 18):
+            if kind in ("ACCT_SEP", "ACCT_BANK_CTX_SEP"):
+                if kind == "ACCT_BANK_CTX_SEP" and not has_bank_ctx:
+                    continue
+                digits = re.sub(r"[\s\-/._]+", "", val)
+                if not digits.isdigit() or not (9 <= len(digits) <= 18):
+                    continue
+                if kind == "ACCT_BANK_CTX_SEP" and len(digits) <= 8 and re.match(r"^\d{1,4}[/.-]\d{1,2}[/.-]\d{1,4}$", val):
                     continue
                 if not has_bank_ctx:
                     if "\t" in val:
@@ -904,14 +980,23 @@ def scrub_pii(raw_text: str) -> ScrubResult:
         pii_candidates, raw_text
     )
 
+    # Union overlapping PII and directive display-redaction intervals while keeping identifier discovery intact.
     all_candidates = pii_filtered + directive_candidates
     all_candidates.sort(key=lambda item: (item[0], -(item[1] - item[0]), 0 if item[2] == "DIRECTIVE" else 1))
     filtered: list[tuple[int, int, str, str, str]] = []
-    last_end = -1
     for start, end, kind, raw_lit, canonical in all_candidates:
-        if start >= last_end:
+        if not filtered:
             filtered.append((start, end, kind, raw_lit, canonical))
-            last_end = end
+            continue
+        ps, pe, pkind, _, _ = filtered[-1]
+        if start < pe:
+            ns, ne = ps, max(pe, end)
+            if pkind == "DIRECTIVE" or kind == "DIRECTIVE":
+                filtered[-1] = (ns, ne, "DIRECTIVE", raw_text[ns:ne], raw_text[ns:ne])
+            elif end > pe:
+                filtered[-1] = (ns, ne, pkind, raw_text[ns:ne], canonical)
+        else:
+            filtered.append((start, end, kind, raw_lit, canonical))
 
     counters: dict[str, int] = {}
     val_to_token: dict[tuple[str, str], str] = {}

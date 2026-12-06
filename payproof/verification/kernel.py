@@ -613,11 +613,61 @@ _SPEC_DIM_INCH_RE = re.compile(
 )
 _SPEC_DN_MM_RE = re.compile(r"\b(?:dn\s*(\d+(?:\.\d+)?)|(\d+(?:\.\d+)?)\s*mm)\b", re.I)
 _SPEC_MODEL_RE = re.compile(r"(?<![\w-])(\d{4,})(?:-([a-z0-9]+))?\b", re.I)
-_SPEC_MATERIALS = {
+_BASE_MATERIALS = frozenset({
     "brass", "bronze", "steel", "stainless", "ptfe", "aluminum", "aluminium",
-    "copper", "plastic", "pvc", "nylon", "rubber", "iron", "titanium", "ceramic",
-    "ss304", "ss316", "ss316l", "carbon",
+    "copper", "plastic", "pvc", "cpvc", "hdpe", "nylon", "rubber", "epdm", "viton", "nbr",
+    "iron", "titanium", "ceramic", "carbon", "inconel", "monel", "hastelloy",
+    "duplex", "galvanized", "zinc", "nickel", "chrome", "graphite",
+})
+_MATERIAL_ALIASES = {
+    "aluminium": "aluminum",
+    "teflon": "ptfe",
 }
+_STAINLESS_GRADES = frozenset({
+    "304", "304l", "316", "316l", "316ti", "321", "347", "410", "420", "430",
+    "904l", "2205", "2507", "f304", "f304l", "f316", "f316l", "cf8", "cf8m",
+})
+_PREF_GRADE_RE = re.compile(
+    r"\b(ss|stainless(?:[ \t]+steel)?|aisi|sae|uns|type|grade|alloy|duplex|super[ \t]+duplex|astm)"
+    r"[ \t\-/_]*(304l?|316l?|316ti|321|347|410|420|430|904l|2205|2507|a105|a182|a216|a351|f304l?|f316l?|wcb|cf8m?|6061|7075|1018|1045|4140|4340)\b",
+    re.I,
+)
+_BARE_ALLOY_GRADE_RE = re.compile(
+    r"\b(?:(ss304l?|ss316l?|ss316ti|ss321|ss347|ss410|ss420|ss430|ss904l|aisi304l?|aisi316l?)"
+    r"|(304l|316l|316ti|904l|f304l?|f316l?|cf8m?|wcb|a105|a182|a216|a351))\b",
+    re.I,
+)
+
+
+def _extract_material_specs(text: str) -> set[str]:
+    """Extract canonical base material and separator-insensitive alloy/grade identifiers."""
+    out: set[str] = set()
+    lowered = text.casefold()
+    for word in re.findall(r"[a-z]+", lowered):
+        canon = _MATERIAL_ALIASES.get(word, word)
+        if canon in _BASE_MATERIALS:
+            out.add(canon)
+    for m in _PREF_GRADE_RE.finditer(lowered):
+        prefix = re.sub(r"\s+", " ", m.group(1)).strip()
+        grade = m.group(2).lower()
+        out.add(f"grade:{grade}")
+        if prefix.startswith("ss") or "stainless" in prefix or grade in _STAINLESS_GRADES:
+            out.add("stainless")
+    for m in _BARE_ALLOY_GRADE_RE.finditer(lowered):
+        tok = (m.group(1) or m.group(2) or "").lower()
+        if not tok:
+            continue
+        if tok.startswith("ss"):
+            grade = tok[2:]
+            out.add("stainless")
+        elif tok.startswith("aisi"):
+            grade = tok[4:]
+        else:
+            grade = tok
+        out.add(f"grade:{grade}")
+        if grade in _STAINLESS_GRADES:
+            out.add("stainless")
+    return out
 _SKU_SPEC_STRIP_RE = re.compile(r"\b(?:[a-z0-9/.-]*\d[a-z0-9/.-]*|inch|inches)\b", re.I)
 _MONETARY_AMOUNT_STRIP_RE = re.compile(
     r"(?:₹|rs\.?|\binr\b|\busd\b|\beur\b|\bgbp\b|\$|€|£)\s*[0-9][\d,]*(?:\.\d+)?|"
@@ -687,9 +737,9 @@ def _item_grounded(text: str, sku_id: str, po_line: dict) -> bool:
             if matching_name_suffixes and t_suf and t_suf not in matching_name_suffixes:
                 return False
 
-    name_materials = {w for w in re.findall(r"[a-z0-9]+", lower_name) if w in _SPEC_MATERIALS}
-    allowed_materials = {w for w in re.findall(r"[a-z0-9]+", allowed_catalog) if w in _SPEC_MATERIALS}
-    text_materials = {w for w in re.findall(r"[a-z0-9]+", clean_dim_text) if w in _SPEC_MATERIALS}
+    name_materials = _extract_material_specs(lower_name)
+    allowed_materials = _extract_material_specs(allowed_catalog)
+    text_materials = _extract_material_specs(clean_dim_text)
     if name_materials and text_materials and not (text_materials <= allowed_materials):
         return False
 
@@ -2079,8 +2129,9 @@ def _evaluate_in_tx(cur, job_id, tenant_id, fencing_token, scrub, extraction, co
                     "severity": "danger",
                 })
             elif idx < 0:
-                for m in scrub.mappings:
-                    if normalize_bank_ref(scrub.token_to_raw.get(m.token, m.raw_value)) == bad_evidence:
+                for m in [*scrub.mappings, *scrub.quarantined_directives]:
+                    raw_val = scrub.token_to_raw.get(m.token, m.raw_value)
+                    if normalize_bank_ref(raw_val) == bad_evidence or bad_evidence in scrub.raw_text[m.start:m.end]:
                         if not any(s.get("start") == m.start for s in verified_spans):
                             bad_acct_span = [m.start, m.end]
                             verified_spans.append({

@@ -94,6 +94,11 @@ jobs:
             -H 'X-Sandbox-Run-Id: ci-release-crash' |
             jq -e '.passed == true and .recovered_fencing_token == 2 and .stale_rejected == true and .committed_authorizations == 1'
 
+          docker compose -p "$COMPOSE_PROJECT" exec -T verify-worker python benchmarks/run_holdout_security_eval.py \
+            --skip-db-init --seed 20261206 --out /tmp/ci_holdout.json && \
+            docker compose -p "$COMPOSE_PROJECT" exec -T verify-worker cat /tmp/ci_holdout.json | \
+            jq -e '.passed_cases == .total_cases and .total_cases == 72 and .false_accepts == 0 and .false_rejects == 0 and .reason_mismatches == 0 and .full_redaction_leaks == 0 and .partial_redaction_leaks == 0 and .redaction_leaks == 0 and .db_provenance.current_user == "payproof_worker" and .db_provenance.is_superuser == false'
+
           PREV_SHA=$(git rev-parse HEAD~1)
           git worktree add --detach "$PREV_DIR" "$PREV_SHA"
           cp .env "$PREV_DIR/.env"

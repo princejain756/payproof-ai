@@ -604,12 +604,21 @@ def _summarize_arm(mode, workload, rows):
         for row, item in zip(rows, workload)
     ]
 
+    zero_llm_cases = sum(1 for row in rows if row["provider_attempts"] == 0)
+    malformed_edi_rejects = sum(
+        1
+        for row in rows
+        if row["provider_attempts"] == 0 and row.get("parsed_format") == "malformed_edi_json"
+    )
+
     return {
         "mode": mode,
         "n": n,
         "scored_cases": n,
         "submitted_jobs_total": len(all_attempts),
         "llm_calls": sum(record["provider_attempts"] > 0 for record in all_attempts),
+        "zero_llm_cases": zero_llm_cases,
+        "malformed_edi_rejects": malformed_edi_rejects,
         "provider_attempts_total": sum(row["provider_attempts"] for row in rows),
         "fast_path_hits": sum(record["parsed_format"] == "structured_edi_json" for record in all_attempts),
         "cache_hits": sum(record["parsed_format"] == "replay_cache" for record in all_attempts),

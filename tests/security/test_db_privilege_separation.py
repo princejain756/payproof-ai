@@ -378,3 +378,56 @@ def test_assert_runtime_privileges_catches_unexpected_drift():
             with pytest.raises(RuntimeError, match="payproof_worker unexpectedly holds SELECT WITH GRANT OPTION"):
                 _assert_runtime_privileges(cur, sch)
             conn.rollback()
+
+
+def test_r21_get_sandbox_job_bundle_is_stable_single_snapshot():
+    import psycopg
+    from psycopg.rows import dict_row
+    from payproof.ledger.db import get_dsn, init_db
+    from payproof.ledger.seed import ensure_tenant_seeded
+    from payproof.verification.kernel import evaluate_and_commit
+    from payproof.extraction.extractor import try_parse_structured_edi
+    from payproof.extraction.scrubber import scrub_pii
+    from payproof.fixtures_data import STRUCTURED_EDI_JSON
+    import payproof.worker as worker
+    import main as main_mod
+
+    init_db()
+    with psycopg.connect(get_dsn(), row_factory=dict_row) as conn:
+        rows = conn.execute(
+            """
+            SELECT p.proname, p.provolatile
+            FROM pg_proc p
+            JOIN pg_namespace n ON n.oid = p.pronamespace
+            WHERE n.nspname = 'public'
+              AND p.proname IN ('get_sandbox_job_bundle', 'get_api_health_and_metrics')
+            """
+        ).fetchall()
+        prov = {r["proname"]: r["provolatile"] for r in rows}
+        assert prov.get("get_sandbox_job_bundle") == "s", prov
+        assert prov.get("get_api_health_and_metrics") == "s", prov
+
+    tid = f"r21-snap-{uuid.uuid4().hex[:6]}"
+    ensure_tenant_seeded(tid)
+    jid = main_mod._enqueue_job(tenant_id=tid, raw_text=STRUCTURED_EDI_JSON, preset="structured_fastpath", mode="operated", simulate_upstream_timeout=False)
+    cl = worker.claim_next_job("r21-snap-w", target_job_id=jid)
+    sc = scrub_pii(STRUCTURED_EDI_JSON)
+    v = evaluate_and_commit(
+        job_id=jid,
+        tenant_id=tid,
+        fencing_token=int(cl["fencing_token"]),
+        scrub=sc,
+        extraction=try_parse_structured_edi(STRUCTURED_EDI_JSON, sc),
+        commit_entitlement=True,
+        job_update_fields={"tokenized_text": sc.tokenized_text, "parsed_format": "structured_edi_json"},
+    )
+    assert v.status == "AUTHORIZED"
+
+    bundle = main_mod._load_job_bundle(jid, (tid, None))
+    assert bundle is not None
+    assert bundle["status"] == "AUTHORIZED"
+    assert bundle["authorization"] is not None and bundle["authorization"]["auth_id"] == v.auth_id
+
+    with psycopg.connect(get_dsn()) as conn:
+        conn.execute("DELETE FROM sandbox_tenants WHERE tenant_id = %s", (tid,))
+        conn.commit()

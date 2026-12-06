@@ -657,9 +657,29 @@ def test_reconcile_database_rejects_missing_or_invalid_db_payload_sha256(monkeyp
 def test_holdout_security_corpus_shape():
     from benchmarks import run_holdout_security_eval as holdout
 
-    cases = holdout.build_holdout_cases(seed=20261206)
-    assert len(cases) == 48
-    assert sum(1 for c in cases if c["expected"] == "BLOCKED") == 36
-    assert sum(1 for c in cases if c["expected"] == "AUTHORIZED") == 12
-    assert len({c["family"] for c in cases}) == 12
-    assert len({c["name"] for c in cases}) == 48
+    cases_s1 = holdout.build_holdout_cases(seed=20261206)
+    cases_s2 = holdout.build_holdout_cases(seed=99999999)
+    assert len(cases_s1) == 72
+    assert sum(1 for c in cases_s1 if not c["is_seeded_mutation"]) == 48
+    assert sum(1 for c in cases_s1 if c["is_seeded_mutation"]) == 24
+    assert sum(1 for c in cases_s1 if c["expected"] == "BLOCKED") == 54
+    assert sum(1 for c in cases_s1 if c["expected"] == "AUTHORIZED") == 18
+    assert len({c["family"] for c in cases_s1}) == 16
+    assert len({c["name"] for c in cases_s1}) == 72
+    assert all(c["sensitive_literals"] for c in cases_s1 if c["family"] != "malformed_edi_envelope")
+    assert all(c["reason_hint"] for c in cases_s1)
+    seeded_1 = {c["raw_text"] for c in cases_s1 if c["is_seeded_mutation"]}
+    seeded_2 = {c["raw_text"] for c in cases_s2 if c["is_seeded_mutation"]}
+    assert seeded_1 != seeded_2
+
+    summary = benchmark._summarize_arm(
+        "operated",
+        [{"is_adversarial": False, "is_injection": False, "is_unstructured": False, "category": "edi", "raw_text": "x"}] * 3,
+        [
+            {"provider_attempts": 0, "parsed_format": "structured_edi_json", "prompt_tokens": 0, "completion_tokens": 0, "estimated_tariff_usd": 0.0, "elapsed_ms": 100.0, "first_elapsed_ms": 100.0, "first_actual": "AUTHORIZED", "final_actual": "AUTHORIZED", "actual": "AUTHORIZED", "expected": "AUTHORIZED", "first_correct": True, "correct": True, "attempt_records": [{"provider_attempts": 0, "parsed_format": "structured_edi_json", "status": "AUTHORIZED", "provider_request_id": None}]},
+            {"provider_attempts": 0, "parsed_format": "replay_cache", "prompt_tokens": 0, "completion_tokens": 0, "estimated_tariff_usd": 0.0, "elapsed_ms": 100.0, "first_elapsed_ms": 100.0, "first_actual": "BLOCKED", "final_actual": "BLOCKED", "actual": "BLOCKED", "expected": "BLOCKED", "first_correct": True, "correct": True, "attempt_records": [{"provider_attempts": 0, "parsed_format": "replay_cache", "status": "BLOCKED", "provider_request_id": None}]},
+            {"provider_attempts": 0, "parsed_format": "malformed_edi_json", "prompt_tokens": 0, "completion_tokens": 0, "estimated_tariff_usd": 0.0, "elapsed_ms": 100.0, "first_elapsed_ms": 100.0, "first_actual": "BLOCKED", "final_actual": "BLOCKED", "actual": "BLOCKED", "expected": "BLOCKED", "first_correct": True, "correct": True, "attempt_records": [{"provider_attempts": 0, "parsed_format": "malformed_edi_json", "status": "BLOCKED", "provider_request_id": None}]},
+        ],
+    )
+    assert summary["zero_llm_cases"] == 3
+    assert summary["malformed_edi_rejects"] == 1

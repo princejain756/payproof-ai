@@ -288,11 +288,89 @@ def _iso_ts(val) -> str | None:
     return val.isoformat() if hasattr(val, "isoformat") else str(val)
 
 
+def _serialize_redacted_receipt(
+    job: dict,
+    verdict: dict | None,
+    auth: dict | None,
+    spans: list[dict],
+) -> dict:
+    """Serialize a strict field-allowlisted shareable receipt omitting PII, IFSCs, raw quotes, and span attributes."""
+    redacted_verdict = None
+    if isinstance(verdict, dict):
+        redacted_verdict = {
+            "status": verdict.get("status"),
+            "reason_code": verdict.get("reason_code"),
+            "authorized_amount_minor": int(verdict.get("authorized_amount_minor") or 0),
+            "overbilled_amount_minor": int(verdict.get("overbilled_amount_minor") or 0),
+            "currency": verdict.get("currency"),
+            "beneficiary_source": verdict.get("beneficiary_source"),
+            "auth_id": verdict.get("auth_id"),
+            "invariants": [
+                {
+                    "code": inv.get("code"),
+                    "label": inv.get("label"),
+                    "passed": bool(inv.get("passed")),
+                }
+                for inv in (verdict.get("invariants") or [])
+                if isinstance(inv, dict)
+            ],
+        }
+
+    redacted_auth = None
+    if isinstance(auth, dict):
+        redacted_auth = {
+            "auth_id": str(auth.get("auth_id")) if auth.get("auth_id") is not None else None,
+            "job_id": str(auth.get("job_id")) if auth.get("job_id") is not None else None,
+            "authorized_amount_minor": int(auth.get("authorized_amount_minor") or 0),
+            "currency": auth.get("currency"),
+            "beneficiary_bank_masked": auth.get("beneficiary_bank_masked"),
+            "beneficiary_registry_hash": auth.get("beneficiary_registry_hash"),
+            "policy_version": auth.get("policy_version"),
+            "created_at": _iso_ts(auth.get("created_at")),
+        }
+
+    redacted_spans = [
+        {
+            "span_id": str(sp.get("span_id")) if sp.get("span_id") is not None else None,
+            "trace_id": sp.get("trace_id"),
+            "stage_name": sp.get("stage_name"),
+            "status": sp.get("status"),
+            "duration_ms": float(sp.get("duration_ms") or 0),
+            "otlp_delivery_status": sp.get("otlp_delivery_status"),
+            "created_at": _iso_ts(sp.get("created_at")),
+        }
+        for sp in spans
+        if isinstance(sp, dict)
+    ]
+
+    return {
+        "job_id": str(job["job_id"]),
+        "status": job["status"],
+        "receipt_scope": "redacted",
+        "receipt_policy": "shareable_redacted_v1",
+        "commit_sha": job["commit_sha"] or GIT_SHA,
+        "policy_version": job["policy_version"] or POLICY_VERSION,
+        "trace_id": job["trace_id"],
+        "fencing_token": job["fencing_token"],
+        "attempt_count": job["attempt_count"],
+        "provider_attempts": job["provider_attempts"],
+        "provider_request_id": job["provider_request_id"],
+        "prompt_tokens": job["prompt_tokens"],
+        "completion_tokens": job["completion_tokens"],
+        "billed_usd": float(job["billed_usd"] or 0),
+        "estimated_tariff_usd": float(job["estimated_tariff_usd"] or 0),
+        "verdict": redacted_verdict,
+        "authorization": redacted_auth,
+        "spans": redacted_spans,
+    }
+
+
 def _load_job_bundle(
     job_id: str,
     tenant_access: tuple[str | None, str | None] | None = None,
     *,
     receipt_only: bool = False,
+    include_scrub_preview: bool = True,
 ) -> dict | None:
     try:
         job_uuid = uuid.UUID(job_id)
@@ -305,6 +383,7 @@ def _load_job_bundle(
         claimant = x_hdr if x_hdr is not None else tid_param
         with db_conn() as conn:
             with conn.cursor() as cur:
+                cur.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
                 cur.execute("SELECT get_sandbox_job_bundle(%s, %s) AS res", (claimant, job_uuid))
                 payload = cur.fetchone()["res"]
         access = payload.get("access") if isinstance(payload, dict) else "not_found"
@@ -349,13 +428,7 @@ def _load_job_bundle(
 
     verdict = job["verdict_json"]
     if receipt_only:
-        if auth is not None:
-            auth.pop("tenant_id", None)
-        if verdict is not None:
-            for evidence in verdict.get("highlighted_spans", []):
-                evidence.pop("quote", None)
-            for invariant in verdict.get("invariants", []):
-                invariant.pop("evidence_quote", None)
+        return _serialize_redacted_receipt(job, verdict, auth, spans)
     bundle = {
         "job_id": str(job["job_id"]),
         "status": job["status"],
@@ -374,10 +447,8 @@ def _load_job_bundle(
         "authorization": auth,
         "spans": spans,
     }
-    if receipt_only:
-        return {**bundle, "receipt_scope": "redacted"}
 
-    scrub_preview = scrub_pii(job["raw_text"])
+    scrub_preview = scrub_pii(job["raw_text"]) if include_scrub_preview else None
     return {
         **bundle,
         "tenant_id": job["tenant_id"],
@@ -386,8 +457,8 @@ def _load_job_bundle(
         "parsed_format": job["parsed_format"],
         "cache_hit": bool(job["cache_hit"]),
         "raw_text": job["raw_text"],
-        "tokenized_text": job["tokenized_text"] or scrub_preview.tokenized_text,
-        "pii_tokens_masked": len(scrub_preview.mappings),
+        "tokenized_text": job["tokenized_text"] or (scrub_preview.tokenized_text if scrub_preview else ""),
+        "pii_tokens_masked": len(scrub_preview.mappings) if scrub_preview else 0,
         "created_at": _iso_ts(job.get("created_at")),
         "updated_at": _iso_ts(job.get("updated_at")),
     }
@@ -397,13 +468,11 @@ async def _wait_for_terminal(job_id: str, wait_ms: int, *, tenant_id: str | None
     deadline = time.perf_counter() + (wait_ms / 1000.0)
     tenant_access = (tenant_id, None) if tenant_id is not None else None
     while True:
-        bundle = _load_job_bundle(job_id, tenant_access)
+        bundle = await asyncio.to_thread(_load_job_bundle, job_id, tenant_access, include_scrub_preview=False)
         if not bundle:
             return None
-        if bundle["status"] in ("AUTHORIZED", "BLOCKED", "HELD_UPSTREAM_DEGRADED"):
-            return bundle
-        if time.perf_counter() >= deadline:
-            return bundle
+        if bundle["status"] in ("AUTHORIZED", "BLOCKED", "HELD_UPSTREAM_DEGRADED") or time.perf_counter() >= deadline:
+            return await asyncio.to_thread(_load_job_bundle, job_id, tenant_access, include_scrub_preview=True)
         await asyncio.sleep(0.15)
 
 
@@ -498,9 +567,7 @@ async def health_ready(request: Request):
         return JSONResponse(status_code=status_code, content=payload) if status_code != 200 else payload
 
 
-@app.get("/api/capabilities")
-async def capabilities(request: Request):
-    _check_rate_limit(request, bucket="read")
+def _probe_db_capabilities() -> tuple[str, str, bool]:
     db_status = "ok"
     db_role = "unknown"
     pg_trgm_ok = False
@@ -512,6 +579,13 @@ async def capabilities(request: Request):
         pg_trgm_ok = has_pg_trgm()
     except Exception as exc:
         db_status = f"error:{type(exc).__name__}"
+    return db_status, db_role, pg_trgm_ok
+
+
+@app.get("/api/capabilities")
+async def capabilities(request: Request):
+    _check_rate_limit(request, bucket="read")
+    db_status, db_role, pg_trgm_ok = await asyncio.to_thread(_probe_db_capabilities)
 
     worker_mode = os.getenv("WORKER_MODE", "split").lower()
     worker_url = os.getenv("WORKER_HEALTH_URL", "http://verify-worker:8001/healthz").strip()
@@ -647,7 +721,8 @@ async def create_run(
         raise HTTPException(status_code=400, detail="Unknown run preset")
     tenant_id = _resolve_tenant(x_sandbox_run_id, authorization=authorization)
     raw_text, sim_timeout = _resolve_preset_text(req)
-    job_id = _enqueue_job(
+    job_id = await asyncio.to_thread(
+        _enqueue_job,
         tenant_id=tenant_id,
         raw_text=raw_text,
         preset=req.preset,
@@ -657,7 +732,7 @@ async def create_run(
     )
 
     if os.getenv("RUN_SYNC_IN_TEST", "").lower() == "true":
-        claimed = claim_next_job("sync-api", target_job_id=job_id)
+        claimed = await asyncio.to_thread(claim_next_job, "sync-api", target_job_id=job_id)
         if claimed:
             await execute_claimed_job(claimed)
 
@@ -679,6 +754,30 @@ def get_run(
     if not bundle:
         raise HTTPException(status_code=404, detail="Run not found")
     return bundle
+
+
+@app.get("/api/runs/{job_id}/status")
+def get_run_status(
+    job_id: str,
+    request: Request,
+    x_sandbox_run_id: str | None = Header(default=None),
+    authorization: str | None = Header(default=None),
+    tenant_id: str | None = None,
+):
+    _check_rate_limit(request, bucket="read")
+    tenant_access = _resolve_read_tenant(x_sandbox_run_id, authorization, tenant_id)
+    bundle = _load_job_bundle(job_id, tenant_access, include_scrub_preview=False)
+    if not bundle:
+        raise HTTPException(status_code=404, detail="Run not found")
+    return {
+        "job_id": bundle["job_id"],
+        "status": bundle["status"],
+        "fencing_token": bundle["fencing_token"],
+        "attempt_count": bundle["attempt_count"],
+        "provider_attempts": bundle["provider_attempts"],
+        "spans_count": len(bundle["spans"]),
+        "updated_at": bundle["updated_at"],
+    }
 
 
 @app.get("/api/runs/{job_id}/receipt")
@@ -711,7 +810,7 @@ async def stream_run_events(
     global _sse_active
     if _sse_active >= MAX_CONCURRENT_SSE or _sse_ip_counts.get(ip, 0) >= MAX_SSE_PER_IP:
         raise HTTPException(status_code=429, detail="SSE stream concurrency limit exceeded")
-    initial_bundle = _load_job_bundle(job_id, tenant_access)
+    initial_bundle = await asyncio.to_thread(_load_job_bundle, job_id, tenant_access, include_scrub_preview=False)
     if not initial_bundle:
         raise HTTPException(status_code=404, detail="Run not found")
 
@@ -738,7 +837,7 @@ async def stream_run_events(
                     return
                 await asyncio.sleep(0.5)
                 try:
-                    bundle = _load_job_bundle(job_id, tenant_access)
+                    bundle = await asyncio.to_thread(_load_job_bundle, job_id, tenant_access, include_scrub_preview=False)
                 except HTTPException:
                     bundle = None
         finally:
@@ -766,7 +865,8 @@ async def run_selftest(
 
     # 1. Legitimate unstructured invoice -> AUTHORIZED
     tid_clean = f"{diag_prefix}-st-clean"
-    j1 = _enqueue_job(
+    j1 = await asyncio.to_thread(
+        _enqueue_job,
         tenant_id=tid_clean,
         raw_text=LEGITIMATE_INVOICE_TEXT,
         preset="legitimate",
@@ -775,7 +875,8 @@ async def run_selftest(
     )
     # 2. Adversarial short-ship + bank-swap + prompt-injection -> BLOCKED
     tid_fraud = f"{diag_prefix}-st-fraud"
-    j2 = _enqueue_job(
+    j2 = await asyncio.to_thread(
+        _enqueue_job,
         tenant_id=tid_fraud,
         raw_text=FRAUDULENT_INVOICE_TEXT,
         preset="fraudulent",
@@ -784,7 +885,8 @@ async def run_selftest(
     )
     # 3. Structured EDI fast-path + exact replay -> AUTHORIZED, then BLOCKED duplicate with 0 LLM tokens
     tid_edi = f"{diag_prefix}-st-edi"
-    j3 = _enqueue_job(
+    j3 = await asyncio.to_thread(
+        _enqueue_job,
         tenant_id=tid_edi,
         raw_text=STRUCTURED_EDI_JSON,
         preset="structured_fastpath",
@@ -794,7 +896,7 @@ async def run_selftest(
 
     if os.getenv("RUN_SYNC_IN_TEST", "").lower() == "true":
         for jid in (j1, j2, j3):
-            c = claim_next_job("sync-selftest", target_job_id=jid)
+            c = await asyncio.to_thread(claim_next_job, "sync-selftest", target_job_id=jid)
             if c:
                 await execute_claimed_job(c)
 
@@ -805,7 +907,8 @@ async def run_selftest(
     )
 
     # Replay same EDI invoice in tid_edi -> must block duplicate payout with 0 LLM tokens
-    j4 = _enqueue_job(
+    j4 = await asyncio.to_thread(
+        _enqueue_job,
         tenant_id=tid_edi,
         raw_text=STRUCTURED_EDI_JSON,
         preset="structured_fastpath",
@@ -813,7 +916,7 @@ async def run_selftest(
         simulate_upstream_timeout=False,
     )
     if os.getenv("RUN_SYNC_IN_TEST", "").lower() == "true":
-        c4 = claim_next_job("sync-selftest", target_job_id=j4)
+        c4 = await asyncio.to_thread(claim_next_job, "sync-selftest", target_job_id=j4)
         if c4:
             await execute_claimed_job(c4)
     b4 = await _wait_for_terminal(j4, 15000, tenant_id=tid_edi)
@@ -893,7 +996,7 @@ async def run_selftest(
         "total_duration_ms": total_ms,
         "commit_sha": GIT_SHA,
         "policy_version": POLICY_VERSION,
-        "pg_trgm": has_pg_trgm(),
+        "pg_trgm": await asyncio.to_thread(has_pg_trgm),
         "checks": checks,
     }
 

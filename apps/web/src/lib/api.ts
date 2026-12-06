@@ -174,6 +174,8 @@ export interface AblationArmMetrics {
   mode: string;
   n: number;
   llm_calls: number;
+  zero_llm_cases?: number;
+  malformed_edi_rejects?: number;
   fast_path_hits: number;
   cache_hits: number;
   prompt_tokens_total: number;
@@ -191,7 +193,12 @@ export interface AblationArmMetrics {
   degraded_holds?: number;
   final_degraded_holds?: number;
   distinct_adversarial_vectors?: number;
-  items?: { correct: boolean; actual: string }[];
+  items?: {
+    correct: boolean;
+    actual: string;
+    provider_attempts?: number;
+    attempt_records?: { provider_attempts?: number }[];
+  }[];
   adversarial_count?: number;
   injection_bypasses: number;
   unstructured_p50_ms?: number | null;

@@ -17,6 +17,7 @@ import type {
   OperateMetricsResponse,
   VerificationRunBundle,
 } from "../lib/api";
+import { computeZeroLlmCases } from "../lib/ablationMetrics";
 import {
   formatCount,
   formatUSD,
@@ -163,7 +164,7 @@ export function OperateDrawer({
   const opFalseRejects = opArm?.false_rejects ?? 0;
   const opDistinctAdv = opArm?.distinct_adversarial_vectors ?? opArm?.adversarial_count ?? 0;
   const opInjBypass = opArm?.injection_bypasses ?? 0;
-  const opZeroLlm = (opArm?.fast_path_hits ?? 0) + (opArm?.cache_hits ?? 0);
+  const opZeroLlm = computeZeroLlmCases(opArm);
   const opDegraded = opArm ? (opArm.final_degraded_holds ?? opArm.degraded_holds ?? 0) : 0;
   const totalDegraded = arms.reduce((acc, arm) => acc + (
     arm.final_degraded_holds ?? arm.degraded_holds ?? arm.items?.filter((item) => item.actual === "HELD_UPSTREAM_DEGRADED").length ?? 0

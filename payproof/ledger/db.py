@@ -21,14 +21,34 @@ def get_dsn() -> str:
     return os.getenv("DATABASE_URL", "postgresql://payproof:payproof_local@localhost:5432/payproof")
 
 
+def _db_int_env(name: str, default: int, minimum: int) -> int:
+    raw = os.getenv(name, "").strip()
+    if not raw:
+        return default
+    try:
+        return max(minimum, int(raw))
+    except ValueError:
+        return default
+
+
 def get_pool() -> ConnectionPool:
     global _pool
     if _pool is None:
+        statement_timeout_ms = _db_int_env("PAYPROOF_DB_STATEMENT_TIMEOUT_MS", 15000, 1000)
+        lock_timeout_ms = _db_int_env("PAYPROOF_DB_LOCK_TIMEOUT_MS", 5000, 500)
+        connect_timeout_s = _db_int_env("PAYPROOF_DB_CONNECT_TIMEOUT_SECONDS", 5, 1)
+        pool_timeout_s = float(_db_int_env("PAYPROOF_DB_POOL_TIMEOUT_SECONDS", 10, 1))
         _pool = ConnectionPool(
             conninfo=get_dsn(),
             min_size=1,
             max_size=20,
-            kwargs={"row_factory": dict_row, "autocommit": False},
+            timeout=pool_timeout_s,
+            kwargs={
+                "row_factory": dict_row,
+                "autocommit": False,
+                "connect_timeout": connect_timeout_s,
+                "options": f"-c statement_timeout={statement_timeout_ms} -c lock_timeout={lock_timeout_ms}",
+            },
         )
     return _pool
 
@@ -443,64 +463,63 @@ def init_db() -> bool:
                         p_tenant_id TEXT,
                         p_job_id UUID
                     ) RETURNS JSONB
-                    LANGUAGE plpgsql
+                    LANGUAGE sql
+                    STABLE
                     SECURITY DEFINER
                     SET search_path = pg_catalog, {sch}, pg_temp
                     AS $fn$
-                    DECLARE
-                        v_job RECORD;
-                        v_active BOOLEAN := FALSE;
-                        v_spans JSONB;
-                        v_auth JSONB;
-                    BEGIN
-                        SELECT * INTO v_job
+                    WITH j AS (
+                        SELECT *
                         FROM {sch}.verification_jobs
-                        WHERE job_id = p_job_id;
-
-                        IF NOT FOUND THEN
-                            RETURN jsonb_build_object('access', 'not_found');
-                        END IF;
-
-                        SELECT COALESCE(bool_or(NOT is_demo OR expires_at IS NULL OR expires_at > NOW()), FALSE)
-                        INTO v_active
-                        FROM {sch}.sandbox_tenants
-                        WHERE tenant_id = v_job.tenant_id;
-
-                        IF NOT v_active THEN
-                            RETURN jsonb_build_object('access', 'not_found');
-                        END IF;
-
-                        IF p_tenant_id IS NULL OR v_job.tenant_id <> p_tenant_id THEN
-                            RETURN jsonb_build_object('access', 'forbidden');
-                        END IF;
-
-                        SELECT COALESCE(jsonb_agg(s ORDER BY s.created_at ASC), '[]'::jsonb)
-                        INTO v_spans
+                        WHERE job_id = p_job_id
+                    ),
+                    st AS (
+                        SELECT COALESCE(
+                            pg_catalog.bool_or(NOT s.is_demo OR s.expires_at IS NULL OR s.expires_at > NOW()),
+                            FALSE
+                        ) AS active
+                        FROM {sch}.sandbox_tenants s
+                        JOIN j ON j.tenant_id = s.tenant_id
+                    ),
+                    spans_agg AS (
+                        SELECT COALESCE(pg_catalog.jsonb_agg(sp ORDER BY sp.created_at ASC), '[]'::jsonb) AS spans
                         FROM (
                             SELECT span_id, trace_id, stage_name, status, duration_ms, start_time_ns, end_time_ns,
                                    attributes, otlp_delivery_status, created_at
                             FROM {sch}.ops_trace_spans
                             WHERE job_id = p_job_id
                             ORDER BY created_at ASC
-                        ) s;
-
-                        SELECT to_jsonb(a)
-                        INTO v_auth
+                        ) sp
+                    ),
+                    auth_row AS (
+                        SELECT pg_catalog.to_jsonb(a) AS auth
                         FROM {sch}.payment_authorizations a
-                        WHERE a.job_id = p_job_id;
-
-                        RETURN jsonb_build_object(
-                            'access', 'ok',
-                            'job', to_jsonb(v_job),
-                            'spans', v_spans,
-                            'authorization', v_auth
-                        );
-                    END;
+                        WHERE a.job_id = p_job_id
+                        LIMIT 1
+                    )
+                    SELECT COALESCE(
+                        (
+                            SELECT CASE
+                                WHEN NOT (SELECT active FROM st) THEN pg_catalog.jsonb_build_object('access', 'not_found')
+                                WHEN p_tenant_id IS NULL OR j.tenant_id <> p_tenant_id THEN pg_catalog.jsonb_build_object('access', 'forbidden')
+                                ELSE pg_catalog.jsonb_build_object(
+                                    'access', 'ok',
+                                    'job', pg_catalog.to_jsonb(j),
+                                    'spans', (SELECT spans FROM spans_agg),
+                                    'authorization', (SELECT auth FROM auth_row)
+                                )
+                            END
+                            FROM j
+                            LIMIT 1
+                        ),
+                        pg_catalog.jsonb_build_object('access', 'not_found')
+                    );
                     $fn$;
 
                     CREATE OR REPLACE FUNCTION {sch}.get_api_health_and_metrics()
                     RETURNS JSONB
                     LANGUAGE sql
+                    STABLE
                     SECURITY DEFINER
                     SET search_path = pg_catalog, {sch}, pg_temp
                     AS $fn$

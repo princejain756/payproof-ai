@@ -330,3 +330,113 @@ def test_ten_digit_bank_account_on_remit_line_never_loses_to_phone_classificatio
     assert verdict.status == "BLOCKED"
     assert verdict.reason_code == "UNREGISTERED_BANK_ACCOUNT"
     assert any(i["code"] == "B" and not i["passed"] for i in verdict.invariants)
+
+
+@pytest.mark.asyncio
+async def test_r21_redacted_receipt_strict_allowlist_and_zero_leak(monkeypatch):
+    from httpx import ASGITransport, AsyncClient
+    from main import app
+
+    monkeypatch.setenv("RUN_SYNC_IN_TEST", "true")
+    tid = f"sec-r21-rcpt-{uuid.uuid4().hex[:8]}"
+    headers = {"X-Sandbox-Run-Id": tid}
+
+    def _collect_key_paths(obj, prefix=""):
+        paths = set()
+        if isinstance(obj, dict):
+            for k, v in obj.items():
+                kp = f"{prefix}.{k}" if prefix else k
+                paths.add(kp)
+                paths.update(_collect_key_paths(v, kp))
+        elif isinstance(obj, list):
+            for item in obj:
+                paths.update(_collect_key_paths(item, f"{prefix}[]"))
+        return paths
+
+    allowed_paths = {
+        "job_id", "status", "receipt_scope", "receipt_policy", "commit_sha", "policy_version",
+        "trace_id", "fencing_token", "attempt_count", "provider_attempts", "provider_request_id",
+        "prompt_tokens", "completion_tokens", "billed_usd", "estimated_tariff_usd",
+        "verdict", "verdict.status", "verdict.reason_code", "verdict.authorized_amount_minor",
+        "verdict.overbilled_amount_minor", "verdict.currency", "verdict.beneficiary_source",
+        "verdict.auth_id", "verdict.invariants",
+        "verdict.invariants[].code", "verdict.invariants[].label", "verdict.invariants[].passed",
+        "authorization", "authorization.auth_id", "authorization.job_id",
+        "authorization.authorized_amount_minor", "authorization.currency",
+        "authorization.beneficiary_bank_masked", "authorization.beneficiary_registry_hash",
+        "authorization.policy_version", "authorization.created_at",
+        "spans", "spans[].span_id", "spans[].trace_id", "spans[].stage_name",
+        "spans[].status", "spans[].duration_ms", "spans[].otlp_delivery_status", "spans[].created_at",
+    }
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        for preset_payload in (
+            {"preset": "structured_fastpath"},
+            {"preset": "custom", "raw_text": "TAX INVOICE #INV-R21-BLK\nFrom: Sharma Industrial Supplies Pvt. Ltd. (GSTIN: 27AABCS1429B1Z5)\nPurchase Order Reference: PO-7782\nAccount Ref: [12/34/56/78/90/12]\nIFSC: ICIC0009182\nGrand Total Due: INR 2,48,508.00\n"},
+        ):
+            created = await client.post("/api/runs", headers=headers, json=preset_payload)
+            assert created.status_code == 200
+            jid = created.json()["job_id"]
+
+            r = await client.get(f"/api/runs/{jid}/receipt", headers=headers)
+            assert r.status_code == 200
+            body = r.json()
+            assert body["receipt_scope"] == "redacted"
+            assert body["receipt_policy"] == "shareable_redacted_v1"
+            paths = _collect_key_paths(body)
+            assert paths <= allowed_paths, f"Unexpected receipt fields: {paths - allowed_paths}"
+
+            for secret_or_internal in (
+                tid,
+                "409281734201",
+                "HDFC0001428",
+                "ICIC0009182",
+                "27AABCS1429B1Z5",
+                "12/34/56/78/90/12",
+                "INV-2026",
+                "INV-R21-BLK",
+                "PO-7782",
+                "GRN-4095",
+                "reconciliation_columns",
+                "highlighted_spans",
+                "evidence_quote",
+            ):
+                assert secret_or_internal not in r.text, f"Leaked {secret_or_internal} in redacted receipt"
+
+
+@pytest.mark.asyncio
+async def test_r21_async_health_live_responsive_under_db_lock_contention(monkeypatch):
+    import asyncio
+    import time
+    import psycopg
+    from httpx import ASGITransport, AsyncClient
+    from main import app
+    from payproof.ledger.db import get_dsn
+
+    tid = f"sec-r21-lock-{uuid.uuid4().hex[:8]}"
+    headers = {"X-Sandbox-Run-Id": tid}
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        created = await client.post("/api/runs", headers=headers, json={"preset": "structured_fastpath"})
+        assert created.status_code == 200
+        jid = created.json()["job_id"]
+
+        # Hold an exclusive row lock in a separate connection to force blocking inside DB call
+        with psycopg.connect(get_dsn(), autocommit=False) as lock_conn:
+            lock_conn.execute("SET lock_timeout = '5s'")
+            lock_conn.execute("SELECT job_id FROM verification_jobs WHERE job_id = %s FOR UPDATE", (jid,))
+
+            status_res = await client.get(f"/api/runs/{jid}/status", headers=headers)
+            assert status_res.status_code == 200
+            assert status_res.json()["status"] in ("QUEUED", "PROCESSING", "AUTHORIZED")
+
+            # Verify /health/live stays non-blocked on event loop concurrently
+            t0 = time.perf_counter()
+            r_status, r_live = await asyncio.gather(
+                client.get(f"/api/runs/{jid}/status", headers=headers),
+                client.get("/health/live"),
+            )
+            elapsed_ms = (time.perf_counter() - t0) * 1000.0
+            assert r_status.status_code == 200
+            assert r_live.status_code == 200
+            assert elapsed_ms < 250.0, f"Event loop stalled: {elapsed_ms:.1f}ms"
+            lock_conn.rollback()
