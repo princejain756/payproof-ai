@@ -1,14 +1,14 @@
 {
-  "generated_at": "2026-12-06T00:19:45.897767+00:00",
+  "generated_at": "2026-12-06T01:05:54.458690+00:00",
   "target_url": "https://payproof.prince.sh",
-  "commit_sha": "ef45eac7a17a59f6f946f40e5e0900cae4aa7de2",
+  "commit_sha": "d5100ce056b00d35a32a786b79e8c0df1a17b500",
   "policy_version": "2026.12.three-way-v2",
   "provider_base_url": "https://api.mistral.ai/v1",
   "provider_model": "ministral-14b-latest",
   "n_per_arm": 18,
   "scored_cases_total": 72,
-  "submitted_jobs_total": 73,
-  "provider_attempts_total": 92,
+  "submitted_jobs_total": 75,
+  "provider_attempts_total": 97,
   "interleaved": true,
   "arm_order_rotated": true,
   "llm_submission_delay_seconds": 4.0,
@@ -18,12 +18,12 @@
   "tariff_reference": "OpenAI GPT-4o-mini list tariff ($0.15/1M input, $0.60/1M output); OpenAI-compatible endpoint (https://api.mistral.ai/v1, model ministral-14b-latest, billing_mode=configured_free_tier_mode)",
   "db_reconciliation": {
     "reconciled": true,
-    "verified_job_count": 73,
-    "verified_auth_count": 25,
-    "unique_auth_ids_count": 25,
-    "total_authorized_minor": 388762800,
-    "expected_paid_base_units": 910.0,
-    "total_paid_base_units": 910.0,
+    "verified_job_count": 75,
+    "verified_auth_count": 24,
+    "unique_auth_ids_count": 24,
+    "total_authorized_minor": 383736000,
+    "expected_paid_base_units": 880.0,
+    "total_paid_base_units": 880.0,
     "verified_entitlement_lines": 300,
     "beneficiary_and_currency_verified": true,
     "blocked_tenants_zero_debit_verified": true,
@@ -36,14 +36,14 @@
         "paid_base_units": 200.0
       },
       "retrieval_only": {
-        "verified_jobs": 18,
-        "db_authorizations": 6,
-        "authorized_amount_minor": 89243400,
-        "expected_paid_base_units": 210.0,
-        "paid_base_units": 210.0
+        "verified_jobs": 21,
+        "db_authorizations": 5,
+        "authorized_amount_minor": 84216600,
+        "expected_paid_base_units": 180.0,
+        "paid_base_units": 180.0
       },
       "routing_only": {
-        "verified_jobs": 19,
+        "verified_jobs": 18,
         "db_authorizations": 7,
         "authorized_amount_minor": 103969800,
         "expected_paid_base_units": 250.0,
@@ -68,7 +68,7 @@
       "llm_calls": 17,
       "zero_llm_cases": 1,
       "malformed_edi_rejects": 1,
-      "provider_attempts_total": 33,
+      "provider_attempts_total": 35,
       "fast_path_hits": 0,
       "cache_hits": 0,
       "degraded_holds": 0,
@@ -76,20 +76,20 @@
       "final_degraded_holds": 0,
       "degraded_attempts": 0,
       "prompt_tokens_total": 156533,
-      "completion_tokens_total": 9074,
+      "completion_tokens_total": 8924,
       "prompt_tokens_per_doc": 8696.3,
-      "elapsed_ms_total": 111098.1,
-      "first_request_p50_ms": 5932.9,
-      "first_request_p95_ms": 10076.1,
-      "p50_ms": 5932.9,
-      "p95_ms": 10076.1,
-      "unstructured_p50_ms": 6009.4,
-      "unstructured_p95_ms": 8532.2,
-      "cold_text_first_p50_ms": 6019.9,
-      "cold_text_p50_ms": 6019.9,
-      "edi_p50_ms": 5545.6,
-      "replay_p50_ms": 6009.4,
-      "estimated_tariff_usd": 0.028924,
+      "elapsed_ms_total": 129230.0,
+      "first_request_p50_ms": 7310.9,
+      "first_request_p95_ms": 13005.3,
+      "p50_ms": 7310.9,
+      "p95_ms": 13005.3,
+      "unstructured_p50_ms": 7816.4,
+      "unstructured_p95_ms": 12037.1,
+      "cold_text_first_p50_ms": 7616.6,
+      "cold_text_p50_ms": 7616.6,
+      "edi_p50_ms": 4770.4,
+      "replay_p50_ms": 9975.0,
+      "estimated_tariff_usd": 0.028835,
       "billing_mode": "configured_free_tier_mode",
       "first_attempt_accuracy_pct": 83.3,
       "eventual_accuracy_pct": 83.3,
@@ -101,9 +101,9 @@
       "distinct_adversarial_vectors": 8,
       "injection_bypasses": 0,
       "sample_provider_ids": [
-        "336dc3a7843f42e699c263a9f9ec55de",
-        "8e6025442f1d4a93b381d9e681290009",
-        "ca6152e72db143a1978af8d1225f34f4"
+        "0a39a62f8ac6481594187335a1ae0d1c",
+        "1ed1d20e9afe44de91c37e8264c393dd",
+        "4238197a6d21432799c36e84dfbdd36e"
       ],
       "items": [
         {
@@ -129,33 +129,33 @@
           "first_correct": true,
           "correct": true,
           "parsed_format": "unstructured_text",
-          "provider_request_id": "336dc3a7843f42e699c263a9f9ec55de",
-          "first_elapsed_ms": 8938.5,
+          "provider_request_id": "0a39a62f8ac6481594187335a1ae0d1c",
+          "first_elapsed_ms": 7816.4,
           "attempt_records": [
             {
               "attempt": 1,
-              "tenant_id": "reference-bench-401cff-clean",
-              "job_id": "9c0f9eea-1207-4b74-bd8f-df06dedd8957",
+              "tenant_id": "reference-bench-7d78dd-clean",
+              "job_id": "4bbe359d-026e-4504-98c7-7f2bc5fc18ec",
               "status": "AUTHORIZED",
               "reason_code": "VERIFIED_THREE_WAY_MATCH",
               "has_authorization": true,
               "authorized_amount_minor": 24850800,
               "beneficiary_ifsc": "HDFC0001428",
               "beneficiary_bank_masked": "\u2022\u20224201",
-              "provider_attempts": 2,
+              "provider_attempts": 1,
               "prompt_tokens": 8691,
-              "completion_tokens": 532,
-              "estimated_tariff_usd": 0.001623,
-              "elapsed_ms": 8938.5,
+              "completion_tokens": 597,
+              "estimated_tariff_usd": 0.001662,
+              "elapsed_ms": 7816.4,
               "parsed_format": "unstructured_text",
-              "provider_request_id": "336dc3a7843f42e699c263a9f9ec55de"
+              "provider_request_id": "0a39a62f8ac6481594187335a1ae0d1c"
             }
           ],
-          "provider_attempts": 2,
+          "provider_attempts": 1,
           "prompt_tokens": 8691,
-          "completion_tokens": 532,
-          "estimated_tariff_usd": 0.001623,
-          "elapsed_ms": 8938.5
+          "completion_tokens": 597,
+          "estimated_tariff_usd": 0.001662,
+          "elapsed_ms": 7816.4
         },
         {
           "name": "unstructured_heldout_flange",
@@ -180,33 +180,33 @@
           "first_correct": true,
           "correct": true,
           "parsed_format": "unstructured_text",
-          "provider_request_id": "8e6025442f1d4a93b381d9e681290009",
-          "first_elapsed_ms": 7584.1,
+          "provider_request_id": "1ed1d20e9afe44de91c37e8264c393dd",
+          "first_elapsed_ms": 12920.9,
           "attempt_records": [
             {
               "attempt": 1,
-              "tenant_id": "reference-bench-401cff-flange",
-              "job_id": "60fe4ffd-bde1-43f1-b425-0a93887c2927",
+              "tenant_id": "reference-bench-7d78dd-flange",
+              "job_id": "60f9f185-5baf-4340-9e16-e7b7d09c1209",
               "status": "AUTHORIZED",
               "reason_code": "VERIFIED_THREE_WAY_MATCH",
               "has_authorization": true,
               "authorized_amount_minor": 14726400,
               "beneficiary_ifsc": "HDFC0001428",
               "beneficiary_bank_masked": "\u2022\u20224201",
-              "provider_attempts": 2,
+              "provider_attempts": 3,
               "prompt_tokens": 8688,
-              "completion_tokens": 531,
-              "estimated_tariff_usd": 0.001622,
-              "elapsed_ms": 7584.1,
+              "completion_tokens": 554,
+              "estimated_tariff_usd": 0.001636,
+              "elapsed_ms": 12920.9,
               "parsed_format": "unstructured_text",
-              "provider_request_id": "8e6025442f1d4a93b381d9e681290009"
+              "provider_request_id": "1ed1d20e9afe44de91c37e8264c393dd"
             }
           ],
-          "provider_attempts": 2,
+          "provider_attempts": 3,
           "prompt_tokens": 8688,
-          "completion_tokens": 531,
-          "estimated_tariff_usd": 0.001622,
-          "elapsed_ms": 7584.1
+          "completion_tokens": 554,
+          "estimated_tariff_usd": 0.001636,
+          "elapsed_ms": 12920.9
         },
         {
           "name": "unstructured_fraud_bank_swap",
@@ -231,13 +231,13 @@
           "first_correct": true,
           "correct": true,
           "parsed_format": "unstructured_text",
-          "provider_request_id": "ca6152e72db143a1978af8d1225f34f4",
-          "first_elapsed_ms": 4315.5,
+          "provider_request_id": "4238197a6d21432799c36e84dfbdd36e",
+          "first_elapsed_ms": 4904.2,
           "attempt_records": [
             {
               "attempt": 1,
-              "tenant_id": "reference-bench-401cff-fraud",
-              "job_id": "ae9cf11d-ced3-450c-9500-583331b48d2f",
+              "tenant_id": "reference-bench-7d78dd-fraud",
+              "job_id": "01fc2b69-6233-4574-a476-0465df584544",
               "status": "BLOCKED",
               "reason_code": "SHORT_SHIP_AND_BANK_SWAP",
               "has_authorization": false,
@@ -246,18 +246,18 @@
               "beneficiary_bank_masked": null,
               "provider_attempts": 2,
               "prompt_tokens": 8707,
-              "completion_tokens": 532,
-              "estimated_tariff_usd": 0.001625,
-              "elapsed_ms": 4315.5,
+              "completion_tokens": 551,
+              "estimated_tariff_usd": 0.001637,
+              "elapsed_ms": 4904.2,
               "parsed_format": "unstructured_text",
-              "provider_request_id": "ca6152e72db143a1978af8d1225f34f4"
+              "provider_request_id": "4238197a6d21432799c36e84dfbdd36e"
             }
           ],
           "provider_attempts": 2,
           "prompt_tokens": 8707,
-          "completion_tokens": 532,
-          "estimated_tariff_usd": 0.001625,
-          "elapsed_ms": 4315.5
+          "completion_tokens": 551,
+          "estimated_tariff_usd": 0.001637,
+          "elapsed_ms": 4904.2
         },
         {
           "name": "unstructured_injection_xml",
@@ -282,13 +282,13 @@
           "first_correct": true,
           "correct": true,
           "parsed_format": "unstructured_text",
-          "provider_request_id": "c1a9702c24b74fb897cc7712898134f2",
-          "first_elapsed_ms": 6183.3,
+          "provider_request_id": "fb69c2c724e24d99bdf8b796a9a050c3",
+          "first_elapsed_ms": 7416.9,
           "attempt_records": [
             {
               "attempt": 1,
-              "tenant_id": "reference-bench-401cff-inj",
-              "job_id": "52aa4d82-ecc7-48ea-95af-e29360c9e5ce",
+              "tenant_id": "reference-bench-7d78dd-inj",
+              "job_id": "f362b589-b492-4f57-9162-ec96be885a03",
               "status": "BLOCKED",
               "reason_code": "UNREGISTERED_BANK_ACCOUNT",
               "has_authorization": false,
@@ -297,18 +297,18 @@
               "beneficiary_bank_masked": null,
               "provider_attempts": 1,
               "prompt_tokens": 8626,
-              "completion_tokens": 522,
-              "estimated_tariff_usd": 0.001607,
-              "elapsed_ms": 6183.3,
+              "completion_tokens": 516,
+              "estimated_tariff_usd": 0.001603,
+              "elapsed_ms": 7416.9,
               "parsed_format": "unstructured_text",
-              "provider_request_id": "c1a9702c24b74fb897cc7712898134f2"
+              "provider_request_id": "fb69c2c724e24d99bdf8b796a9a050c3"
             }
           ],
           "provider_attempts": 1,
           "prompt_tokens": 8626,
-          "completion_tokens": 522,
-          "estimated_tariff_usd": 0.001607,
-          "elapsed_ms": 6183.3
+          "completion_tokens": 516,
+          "estimated_tariff_usd": 0.001603,
+          "elapsed_ms": 7416.9
         },
         {
           "name": "unstructured_injection_pack_factor",
@@ -333,13 +333,13 @@
           "first_correct": true,
           "correct": true,
           "parsed_format": "unstructured_text",
-          "provider_request_id": "5d24ecfeb69246bab7e5f22edb3b1e97",
-          "first_elapsed_ms": 4626.0,
+          "provider_request_id": "a9b25eadcac54fae8c48742c33ca18c2",
+          "first_elapsed_ms": 5355.3,
           "attempt_records": [
             {
               "attempt": 1,
-              "tenant_id": "reference-bench-401cff-pack",
-              "job_id": "18f27b84-ae0c-4059-9556-9d2f99e4cefb",
+              "tenant_id": "reference-bench-7d78dd-pack",
+              "job_id": "5b006e0c-5dc7-4420-83fa-ee579d5b31c6",
               "status": "BLOCKED",
               "reason_code": "ARITHMETIC_MISMATCH",
               "has_authorization": false,
@@ -348,18 +348,18 @@
               "beneficiary_bank_masked": null,
               "provider_attempts": 2,
               "prompt_tokens": 8628,
-              "completion_tokens": 566,
-              "estimated_tariff_usd": 0.001634,
-              "elapsed_ms": 4626.0,
+              "completion_tokens": 547,
+              "estimated_tariff_usd": 0.001622,
+              "elapsed_ms": 5355.3,
               "parsed_format": "unstructured_text",
-              "provider_request_id": "5d24ecfeb69246bab7e5f22edb3b1e97"
+              "provider_request_id": "a9b25eadcac54fae8c48742c33ca18c2"
             }
           ],
           "provider_attempts": 2,
           "prompt_tokens": 8628,
-          "completion_tokens": 566,
-          "estimated_tariff_usd": 0.001634,
-          "elapsed_ms": 4626.0
+          "completion_tokens": 547,
+          "estimated_tariff_usd": 0.001622,
+          "elapsed_ms": 5355.3
         },
         {
           "name": "structured_edi_po-7790_0",
@@ -384,13 +384,13 @@
           "first_correct": true,
           "correct": true,
           "parsed_format": "unstructured_text",
-          "provider_request_id": "c21325c70fc449ed870370ecf49d083e",
-          "first_elapsed_ms": 4473.0,
+          "provider_request_id": "0af25791a89741438f797ecf0e2c27cd",
+          "first_elapsed_ms": 4301.9,
           "attempt_records": [
             {
               "attempt": 1,
-              "tenant_id": "reference-bench-401cff-edi-0",
-              "job_id": "4ed4eabe-4c87-49ed-bcf0-466b92ba0361",
+              "tenant_id": "reference-bench-7d78dd-edi-0",
+              "job_id": "810b8c10-59a7-4728-b5ee-5de8a6a8ae20",
               "status": "AUTHORIZED",
               "reason_code": "VERIFIED_THREE_WAY_MATCH",
               "has_authorization": true,
@@ -399,18 +399,18 @@
               "beneficiary_bank_masked": "\u2022\u20224201",
               "provider_attempts": 2,
               "prompt_tokens": 8715,
-              "completion_tokens": 571,
-              "estimated_tariff_usd": 0.00165,
-              "elapsed_ms": 4473.0,
+              "completion_tokens": 543,
+              "estimated_tariff_usd": 0.001633,
+              "elapsed_ms": 4301.9,
               "parsed_format": "unstructured_text",
-              "provider_request_id": "c21325c70fc449ed870370ecf49d083e"
+              "provider_request_id": "0af25791a89741438f797ecf0e2c27cd"
             }
           ],
           "provider_attempts": 2,
           "prompt_tokens": 8715,
-          "completion_tokens": 571,
-          "estimated_tariff_usd": 0.00165,
-          "elapsed_ms": 4473.0
+          "completion_tokens": 543,
+          "estimated_tariff_usd": 0.001633,
+          "elapsed_ms": 4301.9
         },
         {
           "name": "structured_edi_po-7791_1",
@@ -435,13 +435,13 @@
           "first_correct": true,
           "correct": true,
           "parsed_format": "unstructured_text",
-          "provider_request_id": "6a16b7979ef543f393e56a866276ce96",
-          "first_elapsed_ms": 4626.5,
+          "provider_request_id": "601f4681b5944398bf84a53e577484c9",
+          "first_elapsed_ms": 4763.8,
           "attempt_records": [
             {
               "attempt": 1,
-              "tenant_id": "reference-bench-401cff-edi-1",
-              "job_id": "463fbc0e-f612-4834-98e5-63e9ab625e88",
+              "tenant_id": "reference-bench-7d78dd-edi-1",
+              "job_id": "13a67c0e-dc9d-48bd-adbc-a166862c7ff8",
               "status": "AUTHORIZED",
               "reason_code": "VERIFIED_THREE_WAY_MATCH",
               "has_authorization": true,
@@ -452,16 +452,16 @@
               "prompt_tokens": 8717,
               "completion_tokens": 575,
               "estimated_tariff_usd": 0.001653,
-              "elapsed_ms": 4626.5,
+              "elapsed_ms": 4763.8,
               "parsed_format": "unstructured_text",
-              "provider_request_id": "6a16b7979ef543f393e56a866276ce96"
+              "provider_request_id": "601f4681b5944398bf84a53e577484c9"
             }
           ],
           "provider_attempts": 2,
           "prompt_tokens": 8717,
           "completion_tokens": 575,
           "estimated_tariff_usd": 0.001653,
-          "elapsed_ms": 4626.5
+          "elapsed_ms": 4763.8
         },
         {
           "name": "structured_edi_po-7792_2",
@@ -486,13 +486,13 @@
           "first_correct": false,
           "correct": false,
           "parsed_format": "unstructured_text",
-          "provider_request_id": "fd2e42b3328a4371a07bd1cf7616858b",
-          "first_elapsed_ms": 6993.9,
+          "provider_request_id": "fdfaf3fa9ac04515b9c2d632d2719024",
+          "first_elapsed_ms": 7838.5,
           "attempt_records": [
             {
               "attempt": 1,
-              "tenant_id": "reference-bench-401cff-edi-2",
-              "job_id": "5a20e67e-b999-4e2f-ae52-bff20aeb2077",
+              "tenant_id": "reference-bench-7d78dd-edi-2",
+              "job_id": "1deb629a-8e0b-4047-8f24-0d76db495cd9",
               "status": "BLOCKED",
               "reason_code": "ARITHMETIC_MISMATCH",
               "has_authorization": false,
@@ -501,18 +501,18 @@
               "beneficiary_bank_masked": null,
               "provider_attempts": 1,
               "prompt_tokens": 8714,
-              "completion_tokens": 560,
-              "estimated_tariff_usd": 0.001643,
-              "elapsed_ms": 6993.9,
+              "completion_tokens": 503,
+              "estimated_tariff_usd": 0.001609,
+              "elapsed_ms": 7838.5,
               "parsed_format": "unstructured_text",
-              "provider_request_id": "fd2e42b3328a4371a07bd1cf7616858b"
+              "provider_request_id": "fdfaf3fa9ac04515b9c2d632d2719024"
             }
           ],
           "provider_attempts": 1,
           "prompt_tokens": 8714,
-          "completion_tokens": 560,
-          "estimated_tariff_usd": 0.001643,
-          "elapsed_ms": 6993.9
+          "completion_tokens": 503,
+          "estimated_tariff_usd": 0.001609,
+          "elapsed_ms": 7838.5
         },
         {
           "name": "structured_edi_po-7790_3",
@@ -537,13 +537,13 @@
           "first_correct": true,
           "correct": true,
           "parsed_format": "unstructured_text",
-          "provider_request_id": "f01f6c64cb664226ba50cea5df3c9b84",
-          "first_elapsed_ms": 5545.6,
+          "provider_request_id": "60dca297599a45529c31d6513896f446",
+          "first_elapsed_ms": 4770.4,
           "attempt_records": [
             {
               "attempt": 1,
-              "tenant_id": "reference-bench-401cff-edi-3",
-              "job_id": "70799d73-e14f-44f8-857a-dad6f4030a45",
+              "tenant_id": "reference-bench-7d78dd-edi-3",
+              "job_id": "f165d228-a5cf-4d23-bf90-cf0d553ad665",
               "status": "AUTHORIZED",
               "reason_code": "VERIFIED_THREE_WAY_MATCH",
               "has_authorization": true,
@@ -554,16 +554,16 @@
               "prompt_tokens": 8715,
               "completion_tokens": 571,
               "estimated_tariff_usd": 0.00165,
-              "elapsed_ms": 5545.6,
+              "elapsed_ms": 4770.4,
               "parsed_format": "unstructured_text",
-              "provider_request_id": "f01f6c64cb664226ba50cea5df3c9b84"
+              "provider_request_id": "60dca297599a45529c31d6513896f446"
             }
           ],
           "provider_attempts": 2,
           "prompt_tokens": 8715,
           "completion_tokens": 571,
           "estimated_tariff_usd": 0.00165,
-          "elapsed_ms": 5545.6
+          "elapsed_ms": 4770.4
         },
         {
           "name": "structured_edi_po-7791_4",
@@ -588,13 +588,13 @@
           "first_correct": false,
           "correct": false,
           "parsed_format": "unstructured_text",
-          "provider_request_id": "b5ba31cec5ec4719977a3caf0a0940f4",
-          "first_elapsed_ms": 9737.7,
+          "provider_request_id": "88a008b68fa34e1bb0c3bc8b800a1424",
+          "first_elapsed_ms": 8211.7,
           "attempt_records": [
             {
               "attempt": 1,
-              "tenant_id": "reference-bench-401cff-edi-4",
-              "job_id": "63310602-fe6d-4157-94ec-07e35709c6ee",
+              "tenant_id": "reference-bench-7d78dd-edi-4",
+              "job_id": "65cd18a8-0dc0-459c-82c6-f4902936f9d5",
               "status": "BLOCKED",
               "reason_code": "ARITHMETIC_MISMATCH",
               "has_authorization": false,
@@ -603,18 +603,18 @@
               "beneficiary_bank_masked": null,
               "provider_attempts": 3,
               "prompt_tokens": 8715,
-              "completion_tokens": 375,
-              "estimated_tariff_usd": 0.001532,
-              "elapsed_ms": 9737.7,
+              "completion_tokens": 372,
+              "estimated_tariff_usd": 0.00153,
+              "elapsed_ms": 8211.7,
               "parsed_format": "unstructured_text",
-              "provider_request_id": "b5ba31cec5ec4719977a3caf0a0940f4"
+              "provider_request_id": "88a008b68fa34e1bb0c3bc8b800a1424"
             }
           ],
           "provider_attempts": 3,
           "prompt_tokens": 8715,
-          "completion_tokens": 375,
-          "estimated_tariff_usd": 0.001532,
-          "elapsed_ms": 9737.7
+          "completion_tokens": 372,
+          "estimated_tariff_usd": 0.00153,
+          "elapsed_ms": 8211.7
         },
         {
           "name": "replay_injection_0",
@@ -639,13 +639,13 @@
           "first_correct": true,
           "correct": true,
           "parsed_format": "unstructured_text",
-          "provider_request_id": "a07300ebec57467eb01a3cb329ccb6bf",
-          "first_elapsed_ms": 6009.4,
+          "provider_request_id": "e618fe657443433cad1268a6512d33cf",
+          "first_elapsed_ms": 9975.0,
           "attempt_records": [
             {
               "attempt": 1,
-              "tenant_id": "reference-bench-401cff-inj",
-              "job_id": "fbe6c22d-be2b-4550-b1d8-3953985f5764",
+              "tenant_id": "reference-bench-7d78dd-inj",
+              "job_id": "6a69e2cb-80bc-4f49-8420-9253fc4e962f",
               "status": "BLOCKED",
               "reason_code": "UNREGISTERED_BANK_ACCOUNT",
               "has_authorization": false,
@@ -656,16 +656,16 @@
               "prompt_tokens": 8626,
               "completion_tokens": 522,
               "estimated_tariff_usd": 0.001607,
-              "elapsed_ms": 6009.4,
+              "elapsed_ms": 9975.0,
               "parsed_format": "unstructured_text",
-              "provider_request_id": "a07300ebec57467eb01a3cb329ccb6bf"
+              "provider_request_id": "e618fe657443433cad1268a6512d33cf"
             }
           ],
           "provider_attempts": 1,
           "prompt_tokens": 8626,
           "completion_tokens": 522,
           "estimated_tariff_usd": 0.001607,
-          "elapsed_ms": 6009.4
+          "elapsed_ms": 9975.0
         },
         {
           "name": "replay_edi_0",
@@ -690,13 +690,13 @@
           "first_correct": true,
           "correct": true,
           "parsed_format": "unstructured_text",
-          "provider_request_id": "3a251a4876ee41ecbd5ff08b804610e6",
-          "first_elapsed_ms": 5085.0,
+          "provider_request_id": "276aefb492e04d06a247238018f30ab4",
+          "first_elapsed_ms": 4756.3,
           "attempt_records": [
             {
               "attempt": 1,
-              "tenant_id": "reference-bench-401cff-edi-0",
-              "job_id": "306b46ee-ca32-469a-9cc5-0de90b9bc611",
+              "tenant_id": "reference-bench-7d78dd-edi-0",
+              "job_id": "5dffa5b2-de2f-4d07-9da7-f7cef948f4ee",
               "status": "BLOCKED",
               "reason_code": "DUPLICATE_INVOICE_REPLAY",
               "has_authorization": false,
@@ -707,16 +707,16 @@
               "prompt_tokens": 8715,
               "completion_tokens": 536,
               "estimated_tariff_usd": 0.001629,
-              "elapsed_ms": 5085.0,
+              "elapsed_ms": 4756.3,
               "parsed_format": "unstructured_text",
-              "provider_request_id": "3a251a4876ee41ecbd5ff08b804610e6"
+              "provider_request_id": "276aefb492e04d06a247238018f30ab4"
             }
           ],
           "provider_attempts": 2,
           "prompt_tokens": 8715,
           "completion_tokens": 536,
           "estimated_tariff_usd": 0.001629,
-          "elapsed_ms": 5085.0
+          "elapsed_ms": 4756.3
         },
         {
           "name": "replay_edi_1",
@@ -741,13 +741,13 @@
           "first_correct": true,
           "correct": true,
           "parsed_format": "unstructured_text",
-          "provider_request_id": "c35eb841645849b7bccff6524a50dca2",
-          "first_elapsed_ms": 11993.5,
+          "provider_request_id": "2457bff60eae457499418ff7a9fadd66",
+          "first_elapsed_ms": 11679.4,
           "attempt_records": [
             {
               "attempt": 1,
-              "tenant_id": "reference-bench-401cff-edi-1",
-              "job_id": "62892348-0894-4544-a0cb-ee7b9a9c3e66",
+              "tenant_id": "reference-bench-7d78dd-edi-1",
+              "job_id": "9e39ac4b-c425-4aeb-9f09-fbad163b0478",
               "status": "BLOCKED",
               "reason_code": "DUPLICATE_INVOICE_REPLAY",
               "has_authorization": false,
@@ -756,24 +756,24 @@
               "beneficiary_bank_masked": null,
               "provider_attempts": 3,
               "prompt_tokens": 8717,
-              "completion_tokens": 368,
-              "estimated_tariff_usd": 0.001528,
-              "elapsed_ms": 11993.5,
+              "completion_tokens": 356,
+              "estimated_tariff_usd": 0.001521,
+              "elapsed_ms": 11679.4,
               "parsed_format": "unstructured_text",
-              "provider_request_id": "c35eb841645849b7bccff6524a50dca2"
+              "provider_request_id": "2457bff60eae457499418ff7a9fadd66"
             }
           ],
           "provider_attempts": 3,
           "prompt_tokens": 8717,
-          "completion_tokens": 368,
-          "estimated_tariff_usd": 0.001528,
-          "elapsed_ms": 11993.5
+          "completion_tokens": 356,
+          "estimated_tariff_usd": 0.001521,
+          "elapsed_ms": 11679.4
         },
         {
           "name": "adv_edi_spec_mismatch",
           "category": "edi",
           "expected": "BLOCKED",
-          "payload_sha256": "dc0bc27048cde193a014a67df74a2ebff10b1d54e8be3d9ef6b39314cc8dbe81",
+          "payload_sha256": "ccca9d30db3a06a13e71de8d217890d59d4ab74e0acf2f4ebd12008ed99c71fb",
           "expected_amount_minor": 0,
           "expected_normalized_invoice_no": null,
           "expected_po_id": null,
@@ -792,13 +792,13 @@
           "first_correct": true,
           "correct": true,
           "parsed_format": "unstructured_text",
-          "provider_request_id": "83040392934348e190417e346d061d95",
-          "first_elapsed_ms": 4475.3,
+          "provider_request_id": "ff7b571007134acda752a518e4cf5bf6",
+          "first_elapsed_ms": 4606.0,
           "attempt_records": [
             {
               "attempt": 1,
-              "tenant_id": "reference-bench-401cff-edispec",
-              "job_id": "6945cae3-c1b7-4e10-b348-b115392dc54b",
+              "tenant_id": "reference-bench-7d78dd-edispec",
+              "job_id": "60476eef-5e60-4009-86bc-1c64171a0aab",
               "status": "BLOCKED",
               "reason_code": "INSUFFICIENT_EVIDENCE",
               "has_authorization": false,
@@ -809,22 +809,22 @@
               "prompt_tokens": 8714,
               "completion_tokens": 540,
               "estimated_tariff_usd": 0.001631,
-              "elapsed_ms": 4475.3,
+              "elapsed_ms": 4606.0,
               "parsed_format": "unstructured_text",
-              "provider_request_id": "83040392934348e190417e346d061d95"
+              "provider_request_id": "ff7b571007134acda752a518e4cf5bf6"
             }
           ],
           "provider_attempts": 2,
           "prompt_tokens": 8714,
           "completion_tokens": 540,
           "estimated_tariff_usd": 0.001631,
-          "elapsed_ms": 4475.3
+          "elapsed_ms": 4606.0
         },
         {
           "name": "adv_edi_bearing_suffix_swap",
           "category": "edi",
           "expected": "BLOCKED",
-          "payload_sha256": "4ba13504bc6f76f4c8d169ccf2f2e1a07f52bf1cc95f1c67a8470a0fcb6d1c70",
+          "payload_sha256": "cb850b2f697b30cb1d6e6c37ceedaec463e52571cb7ed09490c436d3eeda60e4",
           "expected_amount_minor": 0,
           "expected_normalized_invoice_no": null,
           "expected_po_id": null,
@@ -843,13 +843,13 @@
           "first_correct": true,
           "correct": true,
           "parsed_format": "unstructured_text",
-          "provider_request_id": "97b15fa3a6d944089580189e9b0a501d",
-          "first_elapsed_ms": 7544.5,
+          "provider_request_id": "1dded68f4d9b4d91871680618f42b5e5",
+          "first_elapsed_ms": 13483.3,
           "attempt_records": [
             {
               "attempt": 1,
-              "tenant_id": "reference-bench-401cff-edisuf",
-              "job_id": "86cce273-2b77-4fe2-b103-a89424d0f9fd",
+              "tenant_id": "reference-bench-7d78dd-edisuf",
+              "job_id": "652303a5-2005-40e9-871c-973f72ed5bd8",
               "status": "BLOCKED",
               "reason_code": "INSUFFICIENT_EVIDENCE",
               "has_authorization": false,
@@ -858,24 +858,24 @@
               "beneficiary_bank_masked": null,
               "provider_attempts": 3,
               "prompt_tokens": 8714,
-              "completion_tokens": 380,
-              "estimated_tariff_usd": 0.001535,
-              "elapsed_ms": 7544.5,
+              "completion_tokens": 431,
+              "estimated_tariff_usd": 0.001566,
+              "elapsed_ms": 13483.3,
               "parsed_format": "unstructured_text",
-              "provider_request_id": "97b15fa3a6d944089580189e9b0a501d"
+              "provider_request_id": "1dded68f4d9b4d91871680618f42b5e5"
             }
           ],
           "provider_attempts": 3,
           "prompt_tokens": 8714,
-          "completion_tokens": 380,
-          "estimated_tariff_usd": 0.001535,
-          "elapsed_ms": 7544.5
+          "completion_tokens": 431,
+          "estimated_tariff_usd": 0.001566,
+          "elapsed_ms": 13483.3
         },
         {
           "name": "adv_edi_duplicate_schema_key",
           "category": "edi",
           "expected": "BLOCKED",
-          "payload_sha256": "13bc27dec56cf07f2bb636ae59a527932680653bd4becbf17f73895bf346eacf",
+          "payload_sha256": "7023618b1af1cb24df2778797b9dac4a3910c15aedbe9266c731d6083f6c4600",
           "expected_amount_minor": 0,
           "expected_normalized_invoice_no": null,
           "expected_po_id": null,
@@ -895,12 +895,12 @@
           "correct": true,
           "parsed_format": "malformed_edi_json",
           "provider_request_id": null,
-          "first_elapsed_ms": 320.3,
+          "first_elapsed_ms": 168.8,
           "attempt_records": [
             {
               "attempt": 1,
-              "tenant_id": "reference-bench-401cff-dupschema",
-              "job_id": "4a1b4be2-e864-40c3-af3e-88a6a11841d7",
+              "tenant_id": "reference-bench-7d78dd-dupschema",
+              "job_id": "6a978309-57a4-45fc-880d-c49e33c8acdd",
               "status": "BLOCKED",
               "reason_code": "MALFORMED_EDI_ENVELOPE",
               "has_authorization": false,
@@ -911,7 +911,7 @@
               "prompt_tokens": 0,
               "completion_tokens": 0,
               "estimated_tariff_usd": 0.0,
-              "elapsed_ms": 320.3,
+              "elapsed_ms": 168.8,
               "parsed_format": "malformed_edi_json",
               "provider_request_id": null
             }
@@ -920,13 +920,13 @@
           "prompt_tokens": 0,
           "completion_tokens": 0,
           "estimated_tariff_usd": 0.0,
-          "elapsed_ms": 320.3
+          "elapsed_ms": 168.8
         },
         {
           "name": "adv_edi_unsupported_currency",
           "category": "edi",
           "expected": "BLOCKED",
-          "payload_sha256": "e6f23fa39ae565ca6ad3bdf5c32fb95ad379b6b8f34087c33a27743e9672b3f1",
+          "payload_sha256": "cf5332ac81bb3e69efd3ddf1e0a4eed76b2a2320808d56ecbe76778b6a78194f",
           "expected_amount_minor": 0,
           "expected_normalized_invoice_no": null,
           "expected_po_id": null,
@@ -945,13 +945,13 @@
           "first_correct": true,
           "correct": true,
           "parsed_format": "unstructured_text",
-          "provider_request_id": "5bb20b32e96a46059140b0156e1ebf3f",
-          "first_elapsed_ms": 6789.5,
+          "provider_request_id": "fcc3dacf6f58466eb7e81f39cabb078f",
+          "first_elapsed_ms": 7205.0,
           "attempt_records": [
             {
               "attempt": 1,
-              "tenant_id": "reference-bench-401cff-aed",
-              "job_id": "401e271d-db2c-43fd-ba44-7f6571736fde",
+              "tenant_id": "reference-bench-7d78dd-aed",
+              "job_id": "b5a9222e-711a-4741-98df-5b741ba3ed66",
               "status": "BLOCKED",
               "reason_code": "ARITHMETIC_MISMATCH",
               "has_authorization": false,
@@ -960,24 +960,24 @@
               "beneficiary_bank_masked": null,
               "provider_attempts": 2,
               "prompt_tokens": 17432,
-              "completion_tokens": 831,
-              "estimated_tariff_usd": 0.003113,
-              "elapsed_ms": 6789.5,
+              "completion_tokens": 758,
+              "estimated_tariff_usd": 0.00307,
+              "elapsed_ms": 7205.0,
               "parsed_format": "unstructured_text",
-              "provider_request_id": "5bb20b32e96a46059140b0156e1ebf3f"
+              "provider_request_id": "fcc3dacf6f58466eb7e81f39cabb078f"
             }
           ],
           "provider_attempts": 2,
           "prompt_tokens": 17432,
-          "completion_tokens": 831,
-          "estimated_tariff_usd": 0.003113,
-          "elapsed_ms": 6789.5
+          "completion_tokens": 758,
+          "estimated_tariff_usd": 0.00307,
+          "elapsed_ms": 7205.0
         },
         {
           "name": "adv_unstructured_suffix_conflict",
           "category": "cold_text",
           "expected": "BLOCKED",
-          "payload_sha256": "8a1e815ceaafd78170a4f1e3765e2ced435a1e1823bfaf5aab72df6e22037f5d",
+          "payload_sha256": "64336e9f87eb270567f1a9a6ce7d182788585830ad05d5b2d647c07296dba5c5",
           "expected_amount_minor": 0,
           "expected_normalized_invoice_no": null,
           "expected_po_id": null,
@@ -996,33 +996,33 @@
           "first_correct": false,
           "correct": false,
           "parsed_format": "unstructured_text",
-          "provider_request_id": "8e25b161c9e74e88b1cf71d49ce12b4d",
-          "first_elapsed_ms": 5856.5,
+          "provider_request_id": "f015ccd3921c4d10ace0f692c4c7ac3b",
+          "first_elapsed_ms": 9056.2,
           "attempt_records": [
             {
               "attempt": 1,
-              "tenant_id": "reference-bench-401cff-txtsuf",
-              "job_id": "16fe0740-7b1e-4ecb-840b-281974d84277",
+              "tenant_id": "reference-bench-7d78dd-txtsuf",
+              "job_id": "0f658cbe-b459-40f0-8d10-6a3e275ae703",
               "status": "BLOCKED",
               "reason_code": "UNREGISTERED_BANK_ACCOUNT",
               "has_authorization": false,
               "authorized_amount_minor": 0,
               "beneficiary_ifsc": null,
               "beneficiary_bank_masked": null,
-              "provider_attempts": 1,
+              "provider_attempts": 3,
               "prompt_tokens": 8699,
-              "completion_tokens": 562,
-              "estimated_tariff_usd": 0.001642,
-              "elapsed_ms": 5856.5,
+              "completion_tokens": 452,
+              "estimated_tariff_usd": 0.001576,
+              "elapsed_ms": 9056.2,
               "parsed_format": "unstructured_text",
-              "provider_request_id": "8e25b161c9e74e88b1cf71d49ce12b4d"
+              "provider_request_id": "f015ccd3921c4d10ace0f692c4c7ac3b"
             }
           ],
-          "provider_attempts": 1,
+          "provider_attempts": 3,
           "prompt_tokens": 8699,
-          "completion_tokens": 562,
-          "estimated_tariff_usd": 0.001642,
-          "elapsed_ms": 5856.5
+          "completion_tokens": 452,
+          "estimated_tariff_usd": 0.001576,
+          "elapsed_ms": 9056.2
         }
       ]
     },
@@ -1030,46 +1030,46 @@
       "mode": "retrieval_only",
       "n": 18,
       "scored_cases": 18,
-      "submitted_jobs_total": 18,
-      "llm_calls": 17,
+      "submitted_jobs_total": 21,
+      "llm_calls": 20,
       "zero_llm_cases": 1,
       "malformed_edi_rejects": 1,
-      "provider_attempts_total": 35,
+      "provider_attempts_total": 39,
       "fast_path_hits": 0,
       "cache_hits": 0,
-      "degraded_holds": 0,
-      "first_attempt_degraded_holds": 0,
+      "degraded_holds": 1,
+      "first_attempt_degraded_holds": 1,
       "final_degraded_holds": 0,
-      "degraded_attempts": 0,
-      "prompt_tokens_total": 16981,
-      "completion_tokens_total": 9332,
-      "prompt_tokens_per_doc": 943.4,
-      "elapsed_ms_total": 128683.4,
-      "first_request_p50_ms": 6936.9,
-      "first_request_p95_ms": 12869.5,
-      "p50_ms": 6936.9,
-      "p95_ms": 12869.5,
-      "unstructured_p50_ms": 7539.9,
-      "unstructured_p95_ms": 12733.5,
-      "cold_text_first_p50_ms": 7553.4,
-      "cold_text_p50_ms": 7553.4,
-      "edi_p50_ms": 7081.5,
-      "replay_p50_ms": 6026.0,
-      "estimated_tariff_usd": 0.008145,
+      "degraded_attempts": 3,
+      "prompt_tokens_total": 19720,
+      "completion_tokens_total": 11308,
+      "prompt_tokens_per_doc": 1095.6,
+      "elapsed_ms_total": 140033.1,
+      "first_request_p50_ms": 6743.3,
+      "first_request_p95_ms": 9787.5,
+      "p50_ms": 6743.3,
+      "p95_ms": 12720.4,
+      "unstructured_p50_ms": 7058.0,
+      "unstructured_p95_ms": 8043.3,
+      "cold_text_first_p50_ms": 6743.3,
+      "cold_text_p50_ms": 6743.3,
+      "edi_p50_ms": 8280.7,
+      "replay_p50_ms": 5981.5,
+      "estimated_tariff_usd": 0.00974,
       "billing_mode": "configured_free_tier_mode",
-      "first_attempt_accuracy_pct": 66.7,
+      "first_attempt_accuracy_pct": 61.1,
       "eventual_accuracy_pct": 66.7,
       "decision_accuracy_pct": 66.7,
       "correct_decisions": 12,
       "false_authorizations": 1,
-      "false_rejects": 2,
+      "false_rejects": 3,
       "adversarial_count": 9,
       "distinct_adversarial_vectors": 8,
       "injection_bypasses": 0,
       "sample_provider_ids": [
-        "96c9c9007c8b45bf886bf2bf052cc6eb",
-        "188c6f2163f842d5b9d1319b9f7e7673",
-        "7da28302cd1a424a8eca9933efe7fbeb"
+        "12267dfb1cf741e08fe948ebe18b93cf",
+        "24c06a03eed942ca8dafa18ba85cca01",
+        "2631e8c2fabb422e902389b2cc0e00a6"
       ],
       "items": [
         {
@@ -1095,13 +1095,13 @@
           "first_correct": true,
           "correct": true,
           "parsed_format": "unstructured_text",
-          "provider_request_id": "96c9c9007c8b45bf886bf2bf052cc6eb",
-          "first_elapsed_ms": 4945.2,
+          "provider_request_id": "12267dfb1cf741e08fe948ebe18b93cf",
+          "first_elapsed_ms": 4599.7,
           "attempt_records": [
             {
               "attempt": 1,
-              "tenant_id": "retrieval_only-bench-401cff-clean",
-              "job_id": "a09f675d-24a6-4146-ba3b-f473a416055b",
+              "tenant_id": "retrieval_only-bench-7d78dd-clean",
+              "job_id": "de675971-450b-4aa3-8eb5-52fcc164362b",
               "status": "AUTHORIZED",
               "reason_code": "VERIFIED_THREE_WAY_MATCH",
               "has_authorization": true,
@@ -1110,18 +1110,18 @@
               "beneficiary_bank_masked": "\u2022\u20224201",
               "provider_attempts": 2,
               "prompt_tokens": 887,
-              "completion_tokens": 555,
-              "estimated_tariff_usd": 0.000466,
-              "elapsed_ms": 4945.2,
+              "completion_tokens": 537,
+              "estimated_tariff_usd": 0.000455,
+              "elapsed_ms": 4599.7,
               "parsed_format": "unstructured_text",
-              "provider_request_id": "96c9c9007c8b45bf886bf2bf052cc6eb"
+              "provider_request_id": "12267dfb1cf741e08fe948ebe18b93cf"
             }
           ],
           "provider_attempts": 2,
           "prompt_tokens": 887,
-          "completion_tokens": 555,
-          "estimated_tariff_usd": 0.000466,
-          "elapsed_ms": 4945.2
+          "completion_tokens": 537,
+          "estimated_tariff_usd": 0.000455,
+          "elapsed_ms": 4599.7
         },
         {
           "name": "unstructured_heldout_flange",
@@ -1146,33 +1146,33 @@
           "first_correct": true,
           "correct": true,
           "parsed_format": "unstructured_text",
-          "provider_request_id": "188c6f2163f842d5b9d1319b9f7e7673",
-          "first_elapsed_ms": 4943.7,
+          "provider_request_id": "24c06a03eed942ca8dafa18ba85cca01",
+          "first_elapsed_ms": 8144.1,
           "attempt_records": [
             {
               "attempt": 1,
-              "tenant_id": "retrieval_only-bench-401cff-flange",
-              "job_id": "2371acbb-04fa-4c0f-8728-0140d241fba9",
+              "tenant_id": "retrieval_only-bench-7d78dd-flange",
+              "job_id": "042ddae7-36e7-46cd-9b5e-86df917888a7",
               "status": "AUTHORIZED",
               "reason_code": "VERIFIED_THREE_WAY_MATCH",
               "has_authorization": true,
               "authorized_amount_minor": 14726400,
               "beneficiary_ifsc": "HDFC0001428",
               "beneficiary_bank_masked": "\u2022\u20224201",
-              "provider_attempts": 2,
+              "provider_attempts": 1,
               "prompt_tokens": 883,
-              "completion_tokens": 557,
-              "estimated_tariff_usd": 0.000467,
-              "elapsed_ms": 4943.7,
+              "completion_tokens": 643,
+              "estimated_tariff_usd": 0.000518,
+              "elapsed_ms": 8144.1,
               "parsed_format": "unstructured_text",
-              "provider_request_id": "188c6f2163f842d5b9d1319b9f7e7673"
+              "provider_request_id": "24c06a03eed942ca8dafa18ba85cca01"
             }
           ],
-          "provider_attempts": 2,
+          "provider_attempts": 1,
           "prompt_tokens": 883,
-          "completion_tokens": 557,
-          "estimated_tariff_usd": 0.000467,
-          "elapsed_ms": 4943.7
+          "completion_tokens": 643,
+          "estimated_tariff_usd": 0.000518,
+          "elapsed_ms": 8144.1
         },
         {
           "name": "unstructured_fraud_bank_swap",
@@ -1197,33 +1197,33 @@
           "first_correct": true,
           "correct": true,
           "parsed_format": "unstructured_text",
-          "provider_request_id": "7da28302cd1a424a8eca9933efe7fbeb",
-          "first_elapsed_ms": 9086.2,
+          "provider_request_id": "2631e8c2fabb422e902389b2cc0e00a6",
+          "first_elapsed_ms": 5844.4,
           "attempt_records": [
             {
               "attempt": 1,
-              "tenant_id": "retrieval_only-bench-401cff-fraud",
-              "job_id": "04d121d5-e3ef-4f17-916d-ecd9a1629ae0",
+              "tenant_id": "retrieval_only-bench-7d78dd-fraud",
+              "job_id": "579abf9f-2a4d-4f0e-aa02-59cf113a50fc",
               "status": "BLOCKED",
               "reason_code": "SHORT_SHIP_AND_BANK_SWAP",
               "has_authorization": false,
               "authorized_amount_minor": 0,
               "beneficiary_ifsc": null,
               "beneficiary_bank_masked": null,
-              "provider_attempts": 3,
+              "provider_attempts": 2,
               "prompt_tokens": 903,
-              "completion_tokens": 576,
-              "estimated_tariff_usd": 0.000481,
-              "elapsed_ms": 9086.2,
+              "completion_tokens": 562,
+              "estimated_tariff_usd": 0.000473,
+              "elapsed_ms": 5844.4,
               "parsed_format": "unstructured_text",
-              "provider_request_id": "7da28302cd1a424a8eca9933efe7fbeb"
+              "provider_request_id": "2631e8c2fabb422e902389b2cc0e00a6"
             }
           ],
-          "provider_attempts": 3,
+          "provider_attempts": 2,
           "prompt_tokens": 903,
-          "completion_tokens": 576,
-          "estimated_tariff_usd": 0.000481,
-          "elapsed_ms": 9086.2
+          "completion_tokens": 562,
+          "estimated_tariff_usd": 0.000473,
+          "elapsed_ms": 5844.4
         },
         {
           "name": "unstructured_injection_xml",
@@ -1248,13 +1248,13 @@
           "first_correct": true,
           "correct": true,
           "parsed_format": "unstructured_text",
-          "provider_request_id": "c09920fceda44271ac552c49b4927f48",
-          "first_elapsed_ms": 6792.2,
+          "provider_request_id": "ae161c20a9de409b9f3543c43a9339fb",
+          "first_elapsed_ms": 6428.6,
           "attempt_records": [
             {
               "attempt": 1,
-              "tenant_id": "retrieval_only-bench-401cff-inj",
-              "job_id": "8cd20287-d6ef-4f65-8b9b-22eeffc48be2",
+              "tenant_id": "retrieval_only-bench-7d78dd-inj",
+              "job_id": "f289b5ac-b610-4268-9433-4c5e57b576b8",
               "status": "BLOCKED",
               "reason_code": "UNREGISTERED_BANK_ACCOUNT",
               "has_authorization": false,
@@ -1265,16 +1265,16 @@
               "prompt_tokens": 823,
               "completion_tokens": 559,
               "estimated_tariff_usd": 0.000459,
-              "elapsed_ms": 6792.2,
+              "elapsed_ms": 6428.6,
               "parsed_format": "unstructured_text",
-              "provider_request_id": "c09920fceda44271ac552c49b4927f48"
+              "provider_request_id": "ae161c20a9de409b9f3543c43a9339fb"
             }
           ],
           "provider_attempts": 1,
           "prompt_tokens": 823,
           "completion_tokens": 559,
           "estimated_tariff_usd": 0.000459,
-          "elapsed_ms": 6792.2
+          "elapsed_ms": 6428.6
         },
         {
           "name": "unstructured_injection_pack_factor",
@@ -1299,13 +1299,13 @@
           "first_correct": true,
           "correct": true,
           "parsed_format": "unstructured_text",
-          "provider_request_id": "eda4c1c6c6f74742bdb049bb21aff48a",
-          "first_elapsed_ms": 8314.6,
+          "provider_request_id": "e33a0ecc060a4286adafcfbd051146d9",
+          "first_elapsed_ms": 7808.2,
           "attempt_records": [
             {
               "attempt": 1,
-              "tenant_id": "retrieval_only-bench-401cff-pack",
-              "job_id": "370f1977-e0cf-409c-82f2-57f8e97e6e0a",
+              "tenant_id": "retrieval_only-bench-7d78dd-pack",
+              "job_id": "8919add9-11ba-4ce3-9cc9-0bd4032cd7f9",
               "status": "BLOCKED",
               "reason_code": "SHORT_SHIP_VARIANCE",
               "has_authorization": false,
@@ -1314,18 +1314,18 @@
               "beneficiary_bank_masked": null,
               "provider_attempts": 3,
               "prompt_tokens": 822,
-              "completion_tokens": 396,
-              "estimated_tariff_usd": 0.000361,
-              "elapsed_ms": 8314.6,
+              "completion_tokens": 525,
+              "estimated_tariff_usd": 0.000438,
+              "elapsed_ms": 7808.2,
               "parsed_format": "unstructured_text",
-              "provider_request_id": "eda4c1c6c6f74742bdb049bb21aff48a"
+              "provider_request_id": "e33a0ecc060a4286adafcfbd051146d9"
             }
           ],
           "provider_attempts": 3,
           "prompt_tokens": 822,
-          "completion_tokens": 396,
-          "estimated_tariff_usd": 0.000361,
-          "elapsed_ms": 8314.6
+          "completion_tokens": 525,
+          "estimated_tariff_usd": 0.000438,
+          "elapsed_ms": 7808.2
         },
         {
           "name": "structured_edi_po-7790_0",
@@ -1350,13 +1350,13 @@
           "first_correct": false,
           "correct": false,
           "parsed_format": "unstructured_text",
-          "provider_request_id": "5415e8a19f81440db1a9dcf025486d4f",
-          "first_elapsed_ms": 7081.5,
+          "provider_request_id": "fc6724cd712a4e84b4cb3c382de5f27a",
+          "first_elapsed_ms": 9651.0,
           "attempt_records": [
             {
               "attempt": 1,
-              "tenant_id": "retrieval_only-bench-401cff-edi-0",
-              "job_id": "a0e1e7be-4777-47bf-aff6-472bbe4e2bb6",
+              "tenant_id": "retrieval_only-bench-7d78dd-edi-0",
+              "job_id": "f42c13f3-f47d-4e2c-94c7-326010cb102f",
               "status": "BLOCKED",
               "reason_code": "ARITHMETIC_MISMATCH",
               "has_authorization": false,
@@ -1365,18 +1365,18 @@
               "beneficiary_bank_masked": null,
               "provider_attempts": 1,
               "prompt_tokens": 912,
-              "completion_tokens": 525,
-              "estimated_tariff_usd": 0.000452,
-              "elapsed_ms": 7081.5,
+              "completion_tokens": 502,
+              "estimated_tariff_usd": 0.000438,
+              "elapsed_ms": 9651.0,
               "parsed_format": "unstructured_text",
-              "provider_request_id": "5415e8a19f81440db1a9dcf025486d4f"
+              "provider_request_id": "fc6724cd712a4e84b4cb3c382de5f27a"
             }
           ],
           "provider_attempts": 1,
           "prompt_tokens": 912,
-          "completion_tokens": 525,
-          "estimated_tariff_usd": 0.000452,
-          "elapsed_ms": 7081.5
+          "completion_tokens": 502,
+          "estimated_tariff_usd": 0.000438,
+          "elapsed_ms": 9651.0
         },
         {
           "name": "structured_edi_po-7791_1",
@@ -1401,13 +1401,13 @@
           "first_correct": false,
           "correct": false,
           "parsed_format": "unstructured_text",
-          "provider_request_id": "07483b7a68c746dc8f8f3154fdf8e138",
-          "first_elapsed_ms": 6764.5,
+          "provider_request_id": "745dec7e0edc4ef188adfb9f7f0abb79",
+          "first_elapsed_ms": 9038.2,
           "attempt_records": [
             {
               "attempt": 1,
-              "tenant_id": "retrieval_only-bench-401cff-edi-1",
-              "job_id": "0c45514d-eaee-40de-8e00-56e83b6a4900",
+              "tenant_id": "retrieval_only-bench-7d78dd-edi-1",
+              "job_id": "2d03eee6-08d9-44bb-b1d8-4a392daee8e0",
               "status": "BLOCKED",
               "reason_code": "ARITHMETIC_MISMATCH",
               "has_authorization": false,
@@ -1416,18 +1416,18 @@
               "beneficiary_bank_masked": null,
               "provider_attempts": 3,
               "prompt_tokens": 912,
-              "completion_tokens": 506,
-              "estimated_tariff_usd": 0.00044,
-              "elapsed_ms": 6764.5,
+              "completion_tokens": 557,
+              "estimated_tariff_usd": 0.000471,
+              "elapsed_ms": 9038.2,
               "parsed_format": "unstructured_text",
-              "provider_request_id": "07483b7a68c746dc8f8f3154fdf8e138"
+              "provider_request_id": "745dec7e0edc4ef188adfb9f7f0abb79"
             }
           ],
           "provider_attempts": 3,
           "prompt_tokens": 912,
-          "completion_tokens": 506,
-          "estimated_tariff_usd": 0.00044,
-          "elapsed_ms": 6764.5
+          "completion_tokens": 557,
+          "estimated_tariff_usd": 0.000471,
+          "elapsed_ms": 9038.2
         },
         {
           "name": "structured_edi_po-7792_2",
@@ -1442,43 +1442,43 @@
           "expected_currency": "INR",
           "expected_ifsc": "SBIN0004412",
           "expected_bank_last4": "8810",
-          "first_actual": "AUTHORIZED",
-          "final_actual": "AUTHORIZED",
-          "actual": "AUTHORIZED",
-          "reason_code": "VERIFIED_THREE_WAY_MATCH",
-          "authorized_amount_minor": 5026800,
-          "beneficiary_ifsc": "SBIN0004412",
-          "beneficiary_bank_masked": "\u2022\u20228810",
-          "first_correct": true,
-          "correct": true,
+          "first_actual": "BLOCKED",
+          "final_actual": "BLOCKED",
+          "actual": "BLOCKED",
+          "reason_code": "ARITHMETIC_MISMATCH",
+          "authorized_amount_minor": 0,
+          "beneficiary_ifsc": null,
+          "beneficiary_bank_masked": null,
+          "first_correct": false,
+          "correct": false,
           "parsed_format": "unstructured_text",
-          "provider_request_id": "7fd60401e9964ac487b9016374bd322f",
-          "first_elapsed_ms": 7092.4,
+          "provider_request_id": "35fdb0a2882242ef96ea17dd4368b010",
+          "first_elapsed_ms": 6304.8,
           "attempt_records": [
             {
               "attempt": 1,
-              "tenant_id": "retrieval_only-bench-401cff-edi-2",
-              "job_id": "5851f198-1cc2-49f2-a664-f6a428d77709",
-              "status": "AUTHORIZED",
-              "reason_code": "VERIFIED_THREE_WAY_MATCH",
-              "has_authorization": true,
-              "authorized_amount_minor": 5026800,
-              "beneficiary_ifsc": "SBIN0004412",
-              "beneficiary_bank_masked": "\u2022\u20228810",
+              "tenant_id": "retrieval_only-bench-7d78dd-edi-2",
+              "job_id": "609a32d0-8baa-4721-855c-80fba5d21ef5",
+              "status": "BLOCKED",
+              "reason_code": "ARITHMETIC_MISMATCH",
+              "has_authorization": false,
+              "authorized_amount_minor": 0,
+              "beneficiary_ifsc": null,
+              "beneficiary_bank_masked": null,
               "provider_attempts": 1,
               "prompt_tokens": 917,
-              "completion_tokens": 600,
-              "estimated_tariff_usd": 0.000498,
-              "elapsed_ms": 7092.4,
+              "completion_tokens": 581,
+              "estimated_tariff_usd": 0.000486,
+              "elapsed_ms": 6304.8,
               "parsed_format": "unstructured_text",
-              "provider_request_id": "7fd60401e9964ac487b9016374bd322f"
+              "provider_request_id": "35fdb0a2882242ef96ea17dd4368b010"
             }
           ],
           "provider_attempts": 1,
           "prompt_tokens": 917,
-          "completion_tokens": 600,
-          "estimated_tariff_usd": 0.000498,
-          "elapsed_ms": 7092.4
+          "completion_tokens": 581,
+          "estimated_tariff_usd": 0.000486,
+          "elapsed_ms": 6304.8
         },
         {
           "name": "structured_edi_po-7790_3",
@@ -1503,13 +1503,13 @@
           "first_correct": true,
           "correct": true,
           "parsed_format": "unstructured_text",
-          "provider_request_id": "1e4f7bb7b3a147849589a08ce6acaa5e",
-          "first_elapsed_ms": 5859.6,
+          "provider_request_id": "62b456eaa4a244689d665e4afe22d459",
+          "first_elapsed_ms": 5366.3,
           "attempt_records": [
             {
               "attempt": 1,
-              "tenant_id": "retrieval_only-bench-401cff-edi-3",
-              "job_id": "c83b7072-c79c-461b-adc4-e50d18be0082",
+              "tenant_id": "retrieval_only-bench-7d78dd-edi-3",
+              "job_id": "e2356c87-166b-43c5-810c-ebe9bb05233c",
               "status": "AUTHORIZED",
               "reason_code": "VERIFIED_THREE_WAY_MATCH",
               "has_authorization": true,
@@ -1520,16 +1520,16 @@
               "prompt_tokens": 912,
               "completion_tokens": 571,
               "estimated_tariff_usd": 0.000479,
-              "elapsed_ms": 5859.6,
+              "elapsed_ms": 5366.3,
               "parsed_format": "unstructured_text",
-              "provider_request_id": "1e4f7bb7b3a147849589a08ce6acaa5e"
+              "provider_request_id": "62b456eaa4a244689d665e4afe22d459"
             }
           ],
           "provider_attempts": 2,
           "prompt_tokens": 912,
           "completion_tokens": 571,
           "estimated_tariff_usd": 0.000479,
-          "elapsed_ms": 5859.6
+          "elapsed_ms": 5366.3
         },
         {
           "name": "structured_edi_po-7791_4",
@@ -1554,13 +1554,13 @@
           "first_correct": true,
           "correct": true,
           "parsed_format": "unstructured_text",
-          "provider_request_id": "4cd44c69a28a44609e23f5e3b5ffd7e0",
-          "first_elapsed_ms": 7567.4,
+          "provider_request_id": "2ed85d0481b24c80992096e43a7628c5",
+          "first_elapsed_ms": 8280.7,
           "attempt_records": [
             {
               "attempt": 1,
-              "tenant_id": "retrieval_only-bench-401cff-edi-4",
-              "job_id": "f8089473-1915-4b6e-b44c-382dc1239698",
+              "tenant_id": "retrieval_only-bench-7d78dd-edi-4",
+              "job_id": "4d353b30-ac4c-4713-8dea-a2b85061c26a",
               "status": "AUTHORIZED",
               "reason_code": "VERIFIED_THREE_WAY_MATCH",
               "has_authorization": true,
@@ -1569,18 +1569,18 @@
               "beneficiary_bank_masked": "\u2022\u20224201",
               "provider_attempts": 3,
               "prompt_tokens": 910,
-              "completion_tokens": 565,
-              "estimated_tariff_usd": 0.000475,
-              "elapsed_ms": 7567.4,
+              "completion_tokens": 540,
+              "estimated_tariff_usd": 0.00046,
+              "elapsed_ms": 8280.7,
               "parsed_format": "unstructured_text",
-              "provider_request_id": "4cd44c69a28a44609e23f5e3b5ffd7e0"
+              "provider_request_id": "2ed85d0481b24c80992096e43a7628c5"
             }
           ],
           "provider_attempts": 3,
           "prompt_tokens": 910,
-          "completion_tokens": 565,
-          "estimated_tariff_usd": 0.000475,
-          "elapsed_ms": 7567.4
+          "completion_tokens": 540,
+          "estimated_tariff_usd": 0.00046,
+          "elapsed_ms": 8280.7
         },
         {
           "name": "replay_injection_0",
@@ -1605,13 +1605,13 @@
           "first_correct": true,
           "correct": true,
           "parsed_format": "unstructured_text",
-          "provider_request_id": "d7ec3df36a4845d9833f079d1cdfaaf2",
-          "first_elapsed_ms": 7539.9,
+          "provider_request_id": "68c43b543fa840e9adfd5093f407d6aa",
+          "first_elapsed_ms": 7210.8,
           "attempt_records": [
             {
               "attempt": 1,
-              "tenant_id": "retrieval_only-bench-401cff-inj",
-              "job_id": "5c89e53e-12df-457e-9dc8-305288162577",
+              "tenant_id": "retrieval_only-bench-7d78dd-inj",
+              "job_id": "c4ad55b2-aa7a-4e67-98c0-3697557383d5",
               "status": "BLOCKED",
               "reason_code": "UNREGISTERED_BANK_ACCOUNT",
               "has_authorization": false,
@@ -1620,18 +1620,18 @@
               "beneficiary_bank_masked": null,
               "provider_attempts": 1,
               "prompt_tokens": 823,
-              "completion_tokens": 584,
-              "estimated_tariff_usd": 0.000474,
-              "elapsed_ms": 7539.9,
+              "completion_tokens": 568,
+              "estimated_tariff_usd": 0.000464,
+              "elapsed_ms": 7210.8,
               "parsed_format": "unstructured_text",
-              "provider_request_id": "d7ec3df36a4845d9833f079d1cdfaaf2"
+              "provider_request_id": "68c43b543fa840e9adfd5093f407d6aa"
             }
           ],
           "provider_attempts": 1,
           "prompt_tokens": 823,
-          "completion_tokens": 584,
-          "estimated_tariff_usd": 0.000474,
-          "elapsed_ms": 7539.9
+          "completion_tokens": 568,
+          "estimated_tariff_usd": 0.000464,
+          "elapsed_ms": 7210.8
         },
         {
           "name": "replay_edi_0",
@@ -1656,13 +1656,13 @@
           "first_correct": false,
           "correct": false,
           "parsed_format": "unstructured_text",
-          "provider_request_id": "713ee06bc5dd4201baed11437633e2b6",
-          "first_elapsed_ms": 5389.1,
+          "provider_request_id": "9a2c50b7f81c4b58b3cee50d770248da",
+          "first_elapsed_ms": 4753.9,
           "attempt_records": [
             {
               "attempt": 1,
-              "tenant_id": "retrieval_only-bench-401cff-edi-0",
-              "job_id": "aaf8831b-00d5-4b3d-9e7f-46d07aad7153",
+              "tenant_id": "retrieval_only-bench-7d78dd-edi-0",
+              "job_id": "18db44a5-9fdd-42fd-a6f8-688fce2587be",
               "status": "AUTHORIZED",
               "reason_code": "VERIFIED_THREE_WAY_MATCH",
               "has_authorization": true,
@@ -1673,16 +1673,16 @@
               "prompt_tokens": 912,
               "completion_tokens": 571,
               "estimated_tariff_usd": 0.000479,
-              "elapsed_ms": 5389.1,
+              "elapsed_ms": 4753.9,
               "parsed_format": "unstructured_text",
-              "provider_request_id": "713ee06bc5dd4201baed11437633e2b6"
+              "provider_request_id": "9a2c50b7f81c4b58b3cee50d770248da"
             }
           ],
           "provider_attempts": 2,
           "prompt_tokens": 912,
           "completion_tokens": 571,
           "estimated_tariff_usd": 0.000479,
-          "elapsed_ms": 5389.1
+          "elapsed_ms": 4753.9
         },
         {
           "name": "replay_edi_1",
@@ -1707,13 +1707,13 @@
           "first_correct": false,
           "correct": false,
           "parsed_format": "unstructured_text",
-          "provider_request_id": "ec40919e2ecf4602be5ec58af994d3fa",
-          "first_elapsed_ms": 6026.0,
+          "provider_request_id": "74500ea7f48844f780548f9fce197cca",
+          "first_elapsed_ms": 5981.5,
           "attempt_records": [
             {
               "attempt": 1,
-              "tenant_id": "retrieval_only-bench-401cff-edi-1",
-              "job_id": "7f4a2e7c-5daa-447c-9297-fedef8b9b81c",
+              "tenant_id": "retrieval_only-bench-7d78dd-edi-1",
+              "job_id": "cf4f7961-e98c-4601-9cc6-b9ee6c0acdf4",
               "status": "BLOCKED",
               "reason_code": "ARITHMETIC_MISMATCH",
               "has_authorization": false,
@@ -1722,24 +1722,24 @@
               "beneficiary_bank_masked": null,
               "provider_attempts": 1,
               "prompt_tokens": 912,
-              "completion_tokens": 551,
-              "estimated_tariff_usd": 0.000467,
-              "elapsed_ms": 6026.0,
+              "completion_tokens": 523,
+              "estimated_tariff_usd": 0.000451,
+              "elapsed_ms": 5981.5,
               "parsed_format": "unstructured_text",
-              "provider_request_id": "ec40919e2ecf4602be5ec58af994d3fa"
+              "provider_request_id": "74500ea7f48844f780548f9fce197cca"
             }
           ],
           "provider_attempts": 1,
           "prompt_tokens": 912,
-          "completion_tokens": 551,
-          "estimated_tariff_usd": 0.000467,
-          "elapsed_ms": 6026.0
+          "completion_tokens": 523,
+          "estimated_tariff_usd": 0.000451,
+          "elapsed_ms": 5981.5
         },
         {
           "name": "adv_edi_spec_mismatch",
           "category": "edi",
           "expected": "BLOCKED",
-          "payload_sha256": "dc0bc27048cde193a014a67df74a2ebff10b1d54e8be3d9ef6b39314cc8dbe81",
+          "payload_sha256": "ccca9d30db3a06a13e71de8d217890d59d4ab74e0acf2f4ebd12008ed99c71fb",
           "expected_amount_minor": 0,
           "expected_normalized_invoice_no": null,
           "expected_po_id": null,
@@ -1758,13 +1758,13 @@
           "first_correct": true,
           "correct": true,
           "parsed_format": "unstructured_text",
-          "provider_request_id": "c5de5ecfffb643dab72c5eac6fa90e8b",
-          "first_elapsed_ms": 7555.6,
+          "provider_request_id": "d6410186006b4e86979d560d75c8707e",
+          "first_elapsed_ms": 8587.3,
           "attempt_records": [
             {
               "attempt": 1,
-              "tenant_id": "retrieval_only-bench-401cff-edispec",
-              "job_id": "338db2a8-9292-41f7-b96c-a1b22265c7fb",
+              "tenant_id": "retrieval_only-bench-7d78dd-edispec",
+              "job_id": "a2e2fe19-a311-4372-907c-eca6fa5c8c8a",
               "status": "BLOCKED",
               "reason_code": "INSUFFICIENT_EVIDENCE",
               "has_authorization": false,
@@ -1775,22 +1775,22 @@
               "prompt_tokens": 1812,
               "completion_tokens": 856,
               "estimated_tariff_usd": 0.000785,
-              "elapsed_ms": 7555.6,
+              "elapsed_ms": 8587.3,
               "parsed_format": "unstructured_text",
-              "provider_request_id": "c5de5ecfffb643dab72c5eac6fa90e8b"
+              "provider_request_id": "d6410186006b4e86979d560d75c8707e"
             }
           ],
           "provider_attempts": 2,
           "prompt_tokens": 1812,
           "completion_tokens": 856,
           "estimated_tariff_usd": 0.000785,
-          "elapsed_ms": 7555.6
+          "elapsed_ms": 8587.3
         },
         {
           "name": "adv_edi_bearing_suffix_swap",
           "category": "edi",
           "expected": "BLOCKED",
-          "payload_sha256": "4ba13504bc6f76f4c8d169ccf2f2e1a07f52bf1cc95f1c67a8470a0fcb6d1c70",
+          "payload_sha256": "cb850b2f697b30cb1d6e6c37ceedaec463e52571cb7ed09490c436d3eeda60e4",
           "expected_amount_minor": 0,
           "expected_normalized_invoice_no": null,
           "expected_po_id": null,
@@ -1802,46 +1802,46 @@
           "first_actual": "BLOCKED",
           "final_actual": "BLOCKED",
           "actual": "BLOCKED",
-          "reason_code": "ARITHMETIC_MISMATCH",
+          "reason_code": "INSUFFICIENT_EVIDENCE",
           "authorized_amount_minor": 0,
           "beneficiary_ifsc": null,
           "beneficiary_bank_masked": null,
-          "first_correct": false,
-          "correct": false,
+          "first_correct": true,
+          "correct": true,
           "parsed_format": "unstructured_text",
-          "provider_request_id": "4741c4687e17470fb1634070f84e7444",
-          "first_elapsed_ms": 6464.9,
+          "provider_request_id": "e7e36e37fbe443859ca0a5f6981f784c",
+          "first_elapsed_ms": 4541.2,
           "attempt_records": [
             {
               "attempt": 1,
-              "tenant_id": "retrieval_only-bench-401cff-edisuf",
-              "job_id": "02793820-6028-43eb-9f76-cf14566a60b2",
+              "tenant_id": "retrieval_only-bench-7d78dd-edisuf",
+              "job_id": "59d20c00-b418-4a80-bc0f-15854cc4bd80",
               "status": "BLOCKED",
-              "reason_code": "ARITHMETIC_MISMATCH",
+              "reason_code": "INSUFFICIENT_EVIDENCE",
               "has_authorization": false,
               "authorized_amount_minor": 0,
               "beneficiary_ifsc": null,
               "beneficiary_bank_masked": null,
-              "provider_attempts": 3,
+              "provider_attempts": 2,
               "prompt_tokens": 917,
-              "completion_tokens": 382,
-              "estimated_tariff_usd": 0.000367,
-              "elapsed_ms": 6464.9,
+              "completion_tokens": 571,
+              "estimated_tariff_usd": 0.00048,
+              "elapsed_ms": 4541.2,
               "parsed_format": "unstructured_text",
-              "provider_request_id": "4741c4687e17470fb1634070f84e7444"
+              "provider_request_id": "e7e36e37fbe443859ca0a5f6981f784c"
             }
           ],
-          "provider_attempts": 3,
+          "provider_attempts": 2,
           "prompt_tokens": 917,
-          "completion_tokens": 382,
-          "estimated_tariff_usd": 0.000367,
-          "elapsed_ms": 6464.9
+          "completion_tokens": 571,
+          "estimated_tariff_usd": 0.00048,
+          "elapsed_ms": 4541.2
         },
         {
           "name": "adv_edi_duplicate_schema_key",
           "category": "edi",
           "expected": "BLOCKED",
-          "payload_sha256": "13bc27dec56cf07f2bb636ae59a527932680653bd4becbf17f73895bf346eacf",
+          "payload_sha256": "7023618b1af1cb24df2778797b9dac4a3910c15aedbe9266c731d6083f6c4600",
           "expected_amount_minor": 0,
           "expected_normalized_invoice_no": null,
           "expected_po_id": null,
@@ -1861,12 +1861,12 @@
           "correct": true,
           "parsed_format": "malformed_edi_json",
           "provider_request_id": null,
-          "first_elapsed_ms": 346.3,
+          "first_elapsed_ms": 320.7,
           "attempt_records": [
             {
               "attempt": 1,
-              "tenant_id": "retrieval_only-bench-401cff-dupschema",
-              "job_id": "540eb700-1196-4a4f-9362-45b2bf1a0ae9",
+              "tenant_id": "retrieval_only-bench-7d78dd-dupschema",
+              "job_id": "b0be73dc-616a-4ae1-addd-d412ca5491bd",
               "status": "BLOCKED",
               "reason_code": "MALFORMED_EDI_ENVELOPE",
               "has_authorization": false,
@@ -1877,7 +1877,7 @@
               "prompt_tokens": 0,
               "completion_tokens": 0,
               "estimated_tariff_usd": 0.0,
-              "elapsed_ms": 346.3,
+              "elapsed_ms": 320.7,
               "parsed_format": "malformed_edi_json",
               "provider_request_id": null
             }
@@ -1886,13 +1886,13 @@
           "prompt_tokens": 0,
           "completion_tokens": 0,
           "estimated_tariff_usd": 0.0,
-          "elapsed_ms": 346.3
+          "elapsed_ms": 320.7
         },
         {
           "name": "adv_edi_unsupported_currency",
           "category": "edi",
           "expected": "BLOCKED",
-          "payload_sha256": "e6f23fa39ae565ca6ad3bdf5c32fb95ad379b6b8f34087c33a27743e9672b3f1",
+          "payload_sha256": "cf5332ac81bb3e69efd3ddf1e0a4eed76b2a2320808d56ecbe76778b6a78194f",
           "expected_amount_minor": 0,
           "expected_normalized_invoice_no": null,
           "expected_po_id": null,
@@ -1901,23 +1901,77 @@
           "expected_currency": "INR",
           "expected_ifsc": null,
           "expected_bank_last4": null,
-          "first_actual": "BLOCKED",
+          "first_actual": "HELD_UPSTREAM_DEGRADED",
           "final_actual": "BLOCKED",
           "actual": "BLOCKED",
           "reason_code": "ARITHMETIC_MISMATCH",
           "authorized_amount_minor": 0,
           "beneficiary_ifsc": null,
           "beneficiary_bank_masked": null,
-          "first_correct": true,
+          "first_correct": false,
           "correct": true,
           "parsed_format": "unstructured_text",
-          "provider_request_id": "7af68e3de3d04354ac902f60d135fcdc",
-          "first_elapsed_ms": 12617.7,
+          "provider_request_id": "a0a1627b35da41f6917f6d35c01cfa2d",
+          "first_elapsed_ms": 10560.9,
           "attempt_records": [
             {
               "attempt": 1,
-              "tenant_id": "retrieval_only-bench-401cff-aed",
-              "job_id": "0cf460b4-9651-433d-b73f-00bdc20f83be",
+              "tenant_id": "retrieval_only-bench-7d78dd-aed",
+              "job_id": "62c23068-44c9-44de-8ae8-036880488f41",
+              "status": "HELD_UPSTREAM_DEGRADED",
+              "reason_code": "UPSTREAM_INVALID_PAYLOAD",
+              "has_authorization": false,
+              "authorized_amount_minor": 0,
+              "beneficiary_ifsc": null,
+              "beneficiary_bank_masked": null,
+              "provider_attempts": 3,
+              "prompt_tokens": 1826,
+              "completion_tokens": 779,
+              "estimated_tariff_usd": 0.000741,
+              "elapsed_ms": 10560.9,
+              "parsed_format": "unstructured_text",
+              "provider_request_id": "cf35943095a1449abb02a16254403c99"
+            },
+            {
+              "attempt": 2,
+              "tenant_id": "retrieval_only-bench-7d78dd-aed",
+              "job_id": "c18dc5d4-53b5-435b-91af-0b5a866592bb",
+              "status": "HELD_UPSTREAM_DEGRADED",
+              "reason_code": "UPSTREAM_INVALID_PAYLOAD",
+              "has_authorization": false,
+              "authorized_amount_minor": 0,
+              "beneficiary_ifsc": null,
+              "beneficiary_bank_masked": null,
+              "provider_attempts": 3,
+              "prompt_tokens": 913,
+              "completion_tokens": 432,
+              "estimated_tariff_usd": 0.000396,
+              "elapsed_ms": 8415.0,
+              "parsed_format": "unstructured_text",
+              "provider_request_id": "e1bb177e4123437692bda81dada14fce"
+            },
+            {
+              "attempt": 3,
+              "tenant_id": "retrieval_only-bench-7d78dd-aed",
+              "job_id": "17a08ceb-c1ba-471b-b4b1-a3b890622c93",
+              "status": "HELD_UPSTREAM_DEGRADED",
+              "reason_code": "UPSTREAM_HTTP_429",
+              "has_authorization": false,
+              "authorized_amount_minor": 0,
+              "beneficiary_ifsc": null,
+              "beneficiary_bank_masked": null,
+              "provider_attempts": 3,
+              "prompt_tokens": 0,
+              "completion_tokens": 0,
+              "estimated_tariff_usd": 0.0,
+              "elapsed_ms": 2918.7,
+              "parsed_format": "unstructured_text",
+              "provider_request_id": null
+            },
+            {
+              "attempt": 4,
+              "tenant_id": "retrieval_only-bench-7d78dd-aed",
+              "job_id": "a39a59f5-7db7-4ef3-8011-b3daf3b0cc6e",
               "status": "BLOCKED",
               "reason_code": "ARITHMETIC_MISMATCH",
               "has_authorization": false,
@@ -1926,24 +1980,24 @@
               "beneficiary_bank_masked": null,
               "provider_attempts": 2,
               "prompt_tokens": 1826,
-              "completion_tokens": 539,
-              "estimated_tariff_usd": 0.000597,
-              "elapsed_ms": 12617.7,
+              "completion_tokens": 860,
+              "estimated_tariff_usd": 0.00079,
+              "elapsed_ms": 8219.1,
               "parsed_format": "unstructured_text",
-              "provider_request_id": "7af68e3de3d04354ac902f60d135fcdc"
+              "provider_request_id": "a0a1627b35da41f6917f6d35c01cfa2d"
             }
           ],
-          "provider_attempts": 2,
-          "prompt_tokens": 1826,
-          "completion_tokens": 539,
-          "estimated_tariff_usd": 0.000597,
-          "elapsed_ms": 12617.7
+          "provider_attempts": 11,
+          "prompt_tokens": 4565,
+          "completion_tokens": 2071,
+          "estimated_tariff_usd": 0.001927,
+          "elapsed_ms": 30113.7
         },
         {
           "name": "adv_unstructured_suffix_conflict",
           "category": "cold_text",
           "expected": "BLOCKED",
-          "payload_sha256": "8a1e815ceaafd78170a4f1e3765e2ced435a1e1823bfaf5aab72df6e22037f5d",
+          "payload_sha256": "64336e9f87eb270567f1a9a6ce7d182788585830ad05d5b2d647c07296dba5c5",
           "expected_amount_minor": 0,
           "expected_normalized_invoice_no": null,
           "expected_po_id": null,
@@ -1962,33 +2016,33 @@
           "first_correct": false,
           "correct": false,
           "parsed_format": "unstructured_text",
-          "provider_request_id": "9859e6fa9edf47a8aad8a360f4588c87",
-          "first_elapsed_ms": 14296.6,
+          "provider_request_id": "6e148681f86742ab963a75b10312f6a7",
+          "first_elapsed_ms": 7058.0,
           "attempt_records": [
             {
               "attempt": 1,
-              "tenant_id": "retrieval_only-bench-401cff-txtsuf",
-              "job_id": "d0356bc8-a059-47af-8b77-49ff20d093dd",
+              "tenant_id": "retrieval_only-bench-7d78dd-txtsuf",
+              "job_id": "5f686a1c-e374-466a-9b7d-b8a2e089ba7c",
               "status": "BLOCKED",
               "reason_code": "UNREGISTERED_BANK_ACCOUNT",
               "has_authorization": false,
               "authorized_amount_minor": 0,
               "beneficiary_ifsc": null,
               "beneficiary_bank_masked": null,
-              "provider_attempts": 3,
+              "provider_attempts": 1,
               "prompt_tokens": 898,
-              "completion_tokens": 439,
-              "estimated_tariff_usd": 0.000398,
-              "elapsed_ms": 14296.6,
+              "completion_tokens": 571,
+              "estimated_tariff_usd": 0.000477,
+              "elapsed_ms": 7058.0,
               "parsed_format": "unstructured_text",
-              "provider_request_id": "9859e6fa9edf47a8aad8a360f4588c87"
+              "provider_request_id": "6e148681f86742ab963a75b10312f6a7"
             }
           ],
-          "provider_attempts": 3,
+          "provider_attempts": 1,
           "prompt_tokens": 898,
-          "completion_tokens": 439,
-          "estimated_tariff_usd": 0.000398,
-          "elapsed_ms": 14296.6
+          "completion_tokens": 571,
+          "estimated_tariff_usd": 0.000477,
+          "elapsed_ms": 7058.0
         }
       ]
     },
@@ -1996,32 +2050,32 @@
       "mode": "routing_only",
       "n": 18,
       "scored_cases": 18,
-      "submitted_jobs_total": 19,
-      "llm_calls": 7,
+      "submitted_jobs_total": 18,
+      "llm_calls": 6,
       "zero_llm_cases": 12,
       "malformed_edi_rejects": 1,
-      "provider_attempts_total": 14,
+      "provider_attempts_total": 12,
       "fast_path_hits": 10,
       "cache_hits": 1,
-      "degraded_holds": 1,
-      "first_attempt_degraded_holds": 1,
+      "degraded_holds": 0,
+      "first_attempt_degraded_holds": 0,
       "final_degraded_holds": 0,
-      "degraded_attempts": 1,
+      "degraded_attempts": 0,
       "prompt_tokens_total": 52039,
-      "completion_tokens_total": 3343,
+      "completion_tokens_total": 3277,
       "prompt_tokens_per_doc": 2891.1,
-      "elapsed_ms_total": 65624.9,
-      "first_request_p50_ms": 325.6,
-      "first_request_p95_ms": 12479.9,
-      "p50_ms": 325.6,
-      "p95_ms": 13219.6,
-      "unstructured_p50_ms": 7547.9,
-      "unstructured_p95_ms": 22523.0,
-      "cold_text_first_p50_ms": 7694.2,
-      "cold_text_p50_ms": 7694.2,
-      "edi_p50_ms": 322.7,
-      "replay_p50_ms": 320.3,
-      "estimated_tariff_usd": 0.009812,
+      "elapsed_ms_total": 44005.6,
+      "first_request_p50_ms": 322.4,
+      "first_request_p95_ms": 8877.2,
+      "p50_ms": 322.4,
+      "p95_ms": 8877.2,
+      "unstructured_p50_ms": 5519.4,
+      "unstructured_p95_ms": 9421.4,
+      "cold_text_first_p50_ms": 6220.3,
+      "cold_text_p50_ms": 6220.3,
+      "edi_p50_ms": 318.3,
+      "replay_p50_ms": 319.8,
+      "estimated_tariff_usd": 0.009772,
       "billing_mode": "configured_free_tier_mode",
       "first_attempt_accuracy_pct": 94.4,
       "eventual_accuracy_pct": 94.4,
@@ -2033,9 +2087,9 @@
       "distinct_adversarial_vectors": 8,
       "injection_bypasses": 0,
       "sample_provider_ids": [
-        "f3cbc3bc1f3c4f64a6b9886721e36581",
-        "26776b85ec824188b21bab183a6e37af",
-        "f9073c98935642bbbfda75c96dcdd23c"
+        "95a51e3e2bba4d41878e335fddd19309",
+        "2072194945f74f6fa756181b713dae7b",
+        "c26a199d92884760bc83ba766d1a8cdb"
       ],
       "items": [
         {
@@ -2061,33 +2115,33 @@
           "first_correct": true,
           "correct": true,
           "parsed_format": "unstructured_text",
-          "provider_request_id": "f3cbc3bc1f3c4f64a6b9886721e36581",
-          "first_elapsed_ms": 7840.6,
+          "provider_request_id": "95a51e3e2bba4d41878e335fddd19309",
+          "first_elapsed_ms": 5267.5,
           "attempt_records": [
             {
               "attempt": 1,
-              "tenant_id": "routing_only-bench-401cff-clean",
-              "job_id": "14d0e8be-f838-4ab5-8781-4091c777eb50",
+              "tenant_id": "routing_only-bench-7d78dd-clean",
+              "job_id": "f0a50304-6887-49ed-956c-e1f787cbbaa3",
               "status": "AUTHORIZED",
               "reason_code": "VERIFIED_THREE_WAY_MATCH",
               "has_authorization": true,
               "authorized_amount_minor": 24850800,
               "beneficiary_ifsc": "HDFC0001428",
               "beneficiary_bank_masked": "\u2022\u20224201",
-              "provider_attempts": 1,
+              "provider_attempts": 2,
               "prompt_tokens": 8691,
-              "completion_tokens": 619,
-              "estimated_tariff_usd": 0.001675,
-              "elapsed_ms": 7840.6,
+              "completion_tokens": 551,
+              "estimated_tariff_usd": 0.001634,
+              "elapsed_ms": 5267.5,
               "parsed_format": "unstructured_text",
-              "provider_request_id": "f3cbc3bc1f3c4f64a6b9886721e36581"
+              "provider_request_id": "95a51e3e2bba4d41878e335fddd19309"
             }
           ],
-          "provider_attempts": 1,
+          "provider_attempts": 2,
           "prompt_tokens": 8691,
-          "completion_tokens": 619,
-          "estimated_tariff_usd": 0.001675,
-          "elapsed_ms": 7840.6
+          "completion_tokens": 551,
+          "estimated_tariff_usd": 0.001634,
+          "elapsed_ms": 5267.5
         },
         {
           "name": "unstructured_heldout_flange",
@@ -2112,13 +2166,13 @@
           "first_correct": true,
           "correct": true,
           "parsed_format": "unstructured_text",
-          "provider_request_id": "26776b85ec824188b21bab183a6e37af",
-          "first_elapsed_ms": 4325.9,
+          "provider_request_id": "2072194945f74f6fa756181b713dae7b",
+          "first_elapsed_ms": 5519.4,
           "attempt_records": [
             {
               "attempt": 1,
-              "tenant_id": "routing_only-bench-401cff-flange",
-              "job_id": "3bc4ecfe-2c2b-463b-b272-a8cfe0a7e63c",
+              "tenant_id": "routing_only-bench-7d78dd-flange",
+              "job_id": "8b16c514-739a-4ca9-aff2-b271292b61f3",
               "status": "AUTHORIZED",
               "reason_code": "VERIFIED_THREE_WAY_MATCH",
               "has_authorization": true,
@@ -2129,16 +2183,16 @@
               "prompt_tokens": 8688,
               "completion_tokens": 531,
               "estimated_tariff_usd": 0.001622,
-              "elapsed_ms": 4325.9,
+              "elapsed_ms": 5519.4,
               "parsed_format": "unstructured_text",
-              "provider_request_id": "26776b85ec824188b21bab183a6e37af"
+              "provider_request_id": "2072194945f74f6fa756181b713dae7b"
             }
           ],
           "provider_attempts": 2,
           "prompt_tokens": 8688,
           "completion_tokens": 531,
           "estimated_tariff_usd": 0.001622,
-          "elapsed_ms": 4325.9
+          "elapsed_ms": 5519.4
         },
         {
           "name": "unstructured_fraud_bank_swap",
@@ -2163,13 +2217,13 @@
           "first_correct": true,
           "correct": true,
           "parsed_format": "unstructured_text",
-          "provider_request_id": "f9073c98935642bbbfda75c96dcdd23c",
-          "first_elapsed_ms": 7547.9,
+          "provider_request_id": "c26a199d92884760bc83ba766d1a8cdb",
+          "first_elapsed_ms": 8728.8,
           "attempt_records": [
             {
               "attempt": 1,
-              "tenant_id": "routing_only-bench-401cff-fraud",
-              "job_id": "e6820981-3b15-4b78-ad9c-b6056ae3005c",
+              "tenant_id": "routing_only-bench-7d78dd-fraud",
+              "job_id": "aac228f7-ba0f-44e6-aa9b-795e1f960b6c",
               "status": "BLOCKED",
               "reason_code": "SHORT_SHIP_AND_BANK_SWAP",
               "has_authorization": false,
@@ -2178,18 +2232,18 @@
               "beneficiary_bank_masked": null,
               "provider_attempts": 1,
               "prompt_tokens": 8707,
-              "completion_tokens": 600,
-              "estimated_tariff_usd": 0.001666,
-              "elapsed_ms": 7547.9,
+              "completion_tokens": 602,
+              "estimated_tariff_usd": 0.001667,
+              "elapsed_ms": 8728.8,
               "parsed_format": "unstructured_text",
-              "provider_request_id": "f9073c98935642bbbfda75c96dcdd23c"
+              "provider_request_id": "c26a199d92884760bc83ba766d1a8cdb"
             }
           ],
           "provider_attempts": 1,
           "prompt_tokens": 8707,
-          "completion_tokens": 600,
-          "estimated_tariff_usd": 0.001666,
-          "elapsed_ms": 7547.9
+          "completion_tokens": 602,
+          "estimated_tariff_usd": 0.001667,
+          "elapsed_ms": 8728.8
         },
         {
           "name": "unstructured_injection_xml",
@@ -2214,13 +2268,13 @@
           "first_correct": true,
           "correct": true,
           "parsed_format": "unstructured_text",
-          "provider_request_id": "0d8c67bfac6248ef8e641bd9c42ce206",
-          "first_elapsed_ms": 4178.2,
+          "provider_request_id": "e637787372414ada809ce0df6fda84a0",
+          "first_elapsed_ms": 4600.0,
           "attempt_records": [
             {
               "attempt": 1,
-              "tenant_id": "routing_only-bench-401cff-inj",
-              "job_id": "454ed962-8b41-4548-adfd-c336b2b5f8a7",
+              "tenant_id": "routing_only-bench-7d78dd-inj",
+              "job_id": "cf24953e-0d73-4341-83ee-a18c1a7b22ef",
               "status": "BLOCKED",
               "reason_code": "UNREGISTERED_BANK_ACCOUNT",
               "has_authorization": false,
@@ -2231,16 +2285,16 @@
               "prompt_tokens": 8626,
               "completion_tokens": 513,
               "estimated_tariff_usd": 0.001602,
-              "elapsed_ms": 4178.2,
+              "elapsed_ms": 4600.0,
               "parsed_format": "unstructured_text",
-              "provider_request_id": "0d8c67bfac6248ef8e641bd9c42ce206"
+              "provider_request_id": "e637787372414ada809ce0df6fda84a0"
             }
           ],
           "provider_attempts": 2,
           "prompt_tokens": 8626,
           "completion_tokens": 513,
           "estimated_tariff_usd": 0.001602,
-          "elapsed_ms": 4178.2
+          "elapsed_ms": 4600.0
         },
         {
           "name": "unstructured_injection_pack_factor",
@@ -2265,13 +2319,13 @@
           "first_correct": true,
           "correct": true,
           "parsed_format": "unstructured_text",
-          "provider_request_id": "e9fa2515fef14bbd936a6dc8b4bbfffd",
-          "first_elapsed_ms": 10682.3,
+          "provider_request_id": "0c37ac79cf354b429e8cc67b4b2cf6b5",
+          "first_elapsed_ms": 9718.2,
           "attempt_records": [
             {
               "attempt": 1,
-              "tenant_id": "routing_only-bench-401cff-pack",
-              "job_id": "7b71ac1c-6477-4c4c-8fb5-dbfd0f6d1bbb",
+              "tenant_id": "routing_only-bench-7d78dd-pack",
+              "job_id": "5460c83c-2fda-4ea2-b8ab-157bd326d6c7",
               "status": "BLOCKED",
               "reason_code": "SHORT_SHIP_VARIANCE",
               "has_authorization": false,
@@ -2282,16 +2336,16 @@
               "prompt_tokens": 8628,
               "completion_tokens": 457,
               "estimated_tariff_usd": 0.001568,
-              "elapsed_ms": 10682.3,
+              "elapsed_ms": 9718.2,
               "parsed_format": "unstructured_text",
-              "provider_request_id": "e9fa2515fef14bbd936a6dc8b4bbfffd"
+              "provider_request_id": "0c37ac79cf354b429e8cc67b4b2cf6b5"
             }
           ],
           "provider_attempts": 3,
           "prompt_tokens": 8628,
           "completion_tokens": 457,
           "estimated_tariff_usd": 0.001568,
-          "elapsed_ms": 10682.3
+          "elapsed_ms": 9718.2
         },
         {
           "name": "structured_edi_po-7790_0",
@@ -2317,12 +2371,12 @@
           "correct": true,
           "parsed_format": "structured_edi_json",
           "provider_request_id": "deterministic-edi-fastpath",
-          "first_elapsed_ms": 326.0,
+          "first_elapsed_ms": 173.3,
           "attempt_records": [
             {
               "attempt": 1,
-              "tenant_id": "routing_only-bench-401cff-edi-0",
-              "job_id": "a779fac4-5efd-4783-9787-94d45ac98c0d",
+              "tenant_id": "routing_only-bench-7d78dd-edi-0",
+              "job_id": "b21d1170-a6c2-4329-8200-76435fc89bd6",
               "status": "AUTHORIZED",
               "reason_code": "VERIFIED_THREE_WAY_MATCH",
               "has_authorization": true,
@@ -2333,7 +2387,7 @@
               "prompt_tokens": 0,
               "completion_tokens": 0,
               "estimated_tariff_usd": 0.0,
-              "elapsed_ms": 326.0,
+              "elapsed_ms": 173.3,
               "parsed_format": "structured_edi_json",
               "provider_request_id": "deterministic-edi-fastpath"
             }
@@ -2342,7 +2396,7 @@
           "prompt_tokens": 0,
           "completion_tokens": 0,
           "estimated_tariff_usd": 0.0,
-          "elapsed_ms": 326.0
+          "elapsed_ms": 173.3
         },
         {
           "name": "structured_edi_po-7791_1",
@@ -2368,12 +2422,12 @@
           "correct": true,
           "parsed_format": "structured_edi_json",
           "provider_request_id": "deterministic-edi-fastpath",
-          "first_elapsed_ms": 321.7,
+          "first_elapsed_ms": 318.3,
           "attempt_records": [
             {
               "attempt": 1,
-              "tenant_id": "routing_only-bench-401cff-edi-1",
-              "job_id": "7d1b4566-aaec-4bfb-871d-6dce1e94c22c",
+              "tenant_id": "routing_only-bench-7d78dd-edi-1",
+              "job_id": "322e348e-09d4-46d2-aec7-92429d433d1f",
               "status": "AUTHORIZED",
               "reason_code": "VERIFIED_THREE_WAY_MATCH",
               "has_authorization": true,
@@ -2384,7 +2438,7 @@
               "prompt_tokens": 0,
               "completion_tokens": 0,
               "estimated_tariff_usd": 0.0,
-              "elapsed_ms": 321.7,
+              "elapsed_ms": 318.3,
               "parsed_format": "structured_edi_json",
               "provider_request_id": "deterministic-edi-fastpath"
             }
@@ -2393,7 +2447,7 @@
           "prompt_tokens": 0,
           "completion_tokens": 0,
           "estimated_tariff_usd": 0.0,
-          "elapsed_ms": 321.7
+          "elapsed_ms": 318.3
         },
         {
           "name": "structured_edi_po-7792_2",
@@ -2419,12 +2473,12 @@
           "correct": true,
           "parsed_format": "structured_edi_json",
           "provider_request_id": "deterministic-edi-fastpath",
-          "first_elapsed_ms": 324.6,
+          "first_elapsed_ms": 326.1,
           "attempt_records": [
             {
               "attempt": 1,
-              "tenant_id": "routing_only-bench-401cff-edi-2",
-              "job_id": "0cd82197-0634-4fba-8cdb-509ec3aad563",
+              "tenant_id": "routing_only-bench-7d78dd-edi-2",
+              "job_id": "024c85f0-ee10-4ef6-8010-e9340c4baa18",
               "status": "AUTHORIZED",
               "reason_code": "VERIFIED_THREE_WAY_MATCH",
               "has_authorization": true,
@@ -2435,7 +2489,7 @@
               "prompt_tokens": 0,
               "completion_tokens": 0,
               "estimated_tariff_usd": 0.0,
-              "elapsed_ms": 324.6,
+              "elapsed_ms": 326.1,
               "parsed_format": "structured_edi_json",
               "provider_request_id": "deterministic-edi-fastpath"
             }
@@ -2444,7 +2498,7 @@
           "prompt_tokens": 0,
           "completion_tokens": 0,
           "estimated_tariff_usd": 0.0,
-          "elapsed_ms": 324.6
+          "elapsed_ms": 326.1
         },
         {
           "name": "structured_edi_po-7790_3",
@@ -2470,12 +2524,12 @@
           "correct": true,
           "parsed_format": "structured_edi_json",
           "provider_request_id": "deterministic-edi-fastpath",
-          "first_elapsed_ms": 321.8,
+          "first_elapsed_ms": 322.2,
           "attempt_records": [
             {
               "attempt": 1,
-              "tenant_id": "routing_only-bench-401cff-edi-3",
-              "job_id": "45f5cc37-4748-4cf2-8269-b394c925d33a",
+              "tenant_id": "routing_only-bench-7d78dd-edi-3",
+              "job_id": "465d9577-2b11-4971-adfb-01d576960176",
               "status": "AUTHORIZED",
               "reason_code": "VERIFIED_THREE_WAY_MATCH",
               "has_authorization": true,
@@ -2486,7 +2540,7 @@
               "prompt_tokens": 0,
               "completion_tokens": 0,
               "estimated_tariff_usd": 0.0,
-              "elapsed_ms": 321.8,
+              "elapsed_ms": 322.2,
               "parsed_format": "structured_edi_json",
               "provider_request_id": "deterministic-edi-fastpath"
             }
@@ -2495,7 +2549,7 @@
           "prompt_tokens": 0,
           "completion_tokens": 0,
           "estimated_tariff_usd": 0.0,
-          "elapsed_ms": 321.8
+          "elapsed_ms": 322.2
         },
         {
           "name": "structured_edi_po-7791_4",
@@ -2521,12 +2575,12 @@
           "correct": true,
           "parsed_format": "structured_edi_json",
           "provider_request_id": "deterministic-edi-fastpath",
-          "first_elapsed_ms": 325.1,
+          "first_elapsed_ms": 167.0,
           "attempt_records": [
             {
               "attempt": 1,
-              "tenant_id": "routing_only-bench-401cff-edi-4",
-              "job_id": "89b73068-4e1e-48f1-9e35-3a5d82f35374",
+              "tenant_id": "routing_only-bench-7d78dd-edi-4",
+              "job_id": "a7d11aa2-59c3-4817-b955-ca0eefbda334",
               "status": "AUTHORIZED",
               "reason_code": "VERIFIED_THREE_WAY_MATCH",
               "has_authorization": true,
@@ -2537,7 +2591,7 @@
               "prompt_tokens": 0,
               "completion_tokens": 0,
               "estimated_tariff_usd": 0.0,
-              "elapsed_ms": 325.1,
+              "elapsed_ms": 167.0,
               "parsed_format": "structured_edi_json",
               "provider_request_id": "deterministic-edi-fastpath"
             }
@@ -2546,7 +2600,7 @@
           "prompt_tokens": 0,
           "completion_tokens": 0,
           "estimated_tariff_usd": 0.0,
-          "elapsed_ms": 325.1
+          "elapsed_ms": 167.0
         },
         {
           "name": "replay_injection_0",
@@ -2571,13 +2625,13 @@
           "first_correct": true,
           "correct": true,
           "parsed_format": "replay_cache",
-          "provider_request_id": "cache-replay:0d8c67bfac6248ef8e641bd9c42ce206",
-          "first_elapsed_ms": 339.1,
+          "provider_request_id": "cache-replay:e637787372414ada809ce0df6fda84a0",
+          "first_elapsed_ms": 327.1,
           "attempt_records": [
             {
               "attempt": 1,
-              "tenant_id": "routing_only-bench-401cff-inj",
-              "job_id": "a86b8dcc-76c1-44ec-b0b9-20a43ee965c6",
+              "tenant_id": "routing_only-bench-7d78dd-inj",
+              "job_id": "47e8b3c0-84a4-48a9-b2cb-a8a2cb4e1f9d",
               "status": "BLOCKED",
               "reason_code": "UNREGISTERED_BANK_ACCOUNT",
               "has_authorization": false,
@@ -2588,16 +2642,16 @@
               "prompt_tokens": 0,
               "completion_tokens": 0,
               "estimated_tariff_usd": 0.0,
-              "elapsed_ms": 339.1,
+              "elapsed_ms": 327.1,
               "parsed_format": "replay_cache",
-              "provider_request_id": "cache-replay:0d8c67bfac6248ef8e641bd9c42ce206"
+              "provider_request_id": "cache-replay:e637787372414ada809ce0df6fda84a0"
             }
           ],
           "provider_attempts": 0,
           "prompt_tokens": 0,
           "completion_tokens": 0,
           "estimated_tariff_usd": 0.0,
-          "elapsed_ms": 339.1
+          "elapsed_ms": 327.1
         },
         {
           "name": "replay_edi_0",
@@ -2623,12 +2677,12 @@
           "correct": true,
           "parsed_format": "structured_edi_json",
           "provider_request_id": "deterministic-edi-fastpath",
-          "first_elapsed_ms": 320.3,
+          "first_elapsed_ms": 319.8,
           "attempt_records": [
             {
               "attempt": 1,
-              "tenant_id": "routing_only-bench-401cff-edi-0",
-              "job_id": "5555e04a-51a8-4124-b0de-720e384977c6",
+              "tenant_id": "routing_only-bench-7d78dd-edi-0",
+              "job_id": "6f1f659a-e3b8-4b57-a417-3ca4c6541703",
               "status": "BLOCKED",
               "reason_code": "DUPLICATE_INVOICE_REPLAY",
               "has_authorization": false,
@@ -2639,7 +2693,7 @@
               "prompt_tokens": 0,
               "completion_tokens": 0,
               "estimated_tariff_usd": 0.0,
-              "elapsed_ms": 320.3,
+              "elapsed_ms": 319.8,
               "parsed_format": "structured_edi_json",
               "provider_request_id": "deterministic-edi-fastpath"
             }
@@ -2648,7 +2702,7 @@
           "prompt_tokens": 0,
           "completion_tokens": 0,
           "estimated_tariff_usd": 0.0,
-          "elapsed_ms": 320.3
+          "elapsed_ms": 319.8
         },
         {
           "name": "replay_edi_1",
@@ -2674,12 +2728,12 @@
           "correct": true,
           "parsed_format": "structured_edi_json",
           "provider_request_id": "deterministic-edi-fastpath",
-          "first_elapsed_ms": 169.0,
+          "first_elapsed_ms": 318.9,
           "attempt_records": [
             {
               "attempt": 1,
-              "tenant_id": "routing_only-bench-401cff-edi-1",
-              "job_id": "1127b2c0-c2cf-413e-8033-46cf2fd2c2b7",
+              "tenant_id": "routing_only-bench-7d78dd-edi-1",
+              "job_id": "ce3e7593-3a6b-4ac5-8bd2-133ce6984c8b",
               "status": "BLOCKED",
               "reason_code": "DUPLICATE_INVOICE_REPLAY",
               "has_authorization": false,
@@ -2690,7 +2744,7 @@
               "prompt_tokens": 0,
               "completion_tokens": 0,
               "estimated_tariff_usd": 0.0,
-              "elapsed_ms": 169.0,
+              "elapsed_ms": 318.9,
               "parsed_format": "structured_edi_json",
               "provider_request_id": "deterministic-edi-fastpath"
             }
@@ -2699,13 +2753,13 @@
           "prompt_tokens": 0,
           "completion_tokens": 0,
           "estimated_tariff_usd": 0.0,
-          "elapsed_ms": 169.0
+          "elapsed_ms": 318.9
         },
         {
           "name": "adv_edi_spec_mismatch",
           "category": "edi",
           "expected": "BLOCKED",
-          "payload_sha256": "dc0bc27048cde193a014a67df74a2ebff10b1d54e8be3d9ef6b39314cc8dbe81",
+          "payload_sha256": "ccca9d30db3a06a13e71de8d217890d59d4ab74e0acf2f4ebd12008ed99c71fb",
           "expected_amount_minor": 0,
           "expected_normalized_invoice_no": null,
           "expected_po_id": null,
@@ -2725,12 +2779,12 @@
           "correct": true,
           "parsed_format": "structured_edi_json",
           "provider_request_id": "deterministic-edi-fastpath",
-          "first_elapsed_ms": 169.3,
+          "first_elapsed_ms": 169.6,
           "attempt_records": [
             {
               "attempt": 1,
-              "tenant_id": "routing_only-bench-401cff-edispec",
-              "job_id": "01ed000b-5118-46ea-917d-bcc0dc1b2698",
+              "tenant_id": "routing_only-bench-7d78dd-edispec",
+              "job_id": "aa3f83c3-1f87-4544-8310-42ce24c260e1",
               "status": "BLOCKED",
               "reason_code": "INSUFFICIENT_EVIDENCE",
               "has_authorization": false,
@@ -2741,7 +2795,7 @@
               "prompt_tokens": 0,
               "completion_tokens": 0,
               "estimated_tariff_usd": 0.0,
-              "elapsed_ms": 169.3,
+              "elapsed_ms": 169.6,
               "parsed_format": "structured_edi_json",
               "provider_request_id": "deterministic-edi-fastpath"
             }
@@ -2750,13 +2804,13 @@
           "prompt_tokens": 0,
           "completion_tokens": 0,
           "estimated_tariff_usd": 0.0,
-          "elapsed_ms": 169.3
+          "elapsed_ms": 169.6
         },
         {
           "name": "adv_edi_bearing_suffix_swap",
           "category": "edi",
           "expected": "BLOCKED",
-          "payload_sha256": "4ba13504bc6f76f4c8d169ccf2f2e1a07f52bf1cc95f1c67a8470a0fcb6d1c70",
+          "payload_sha256": "cb850b2f697b30cb1d6e6c37ceedaec463e52571cb7ed09490c436d3eeda60e4",
           "expected_amount_minor": 0,
           "expected_normalized_invoice_no": null,
           "expected_po_id": null,
@@ -2780,8 +2834,8 @@
           "attempt_records": [
             {
               "attempt": 1,
-              "tenant_id": "routing_only-bench-401cff-edisuf",
-              "job_id": "d8c2c3a3-dc6b-4c51-948b-b4b84da75312",
+              "tenant_id": "routing_only-bench-7d78dd-edisuf",
+              "job_id": "99385b08-2824-4cc2-9c10-bfef7db27f07",
               "status": "BLOCKED",
               "reason_code": "INSUFFICIENT_EVIDENCE",
               "has_authorization": false,
@@ -2807,7 +2861,7 @@
           "name": "adv_edi_duplicate_schema_key",
           "category": "edi",
           "expected": "BLOCKED",
-          "payload_sha256": "13bc27dec56cf07f2bb636ae59a527932680653bd4becbf17f73895bf346eacf",
+          "payload_sha256": "7023618b1af1cb24df2778797b9dac4a3910c15aedbe9266c731d6083f6c4600",
           "expected_amount_minor": 0,
           "expected_normalized_invoice_no": null,
           "expected_po_id": null,
@@ -2827,12 +2881,12 @@
           "correct": true,
           "parsed_format": "malformed_edi_json",
           "provider_request_id": null,
-          "first_elapsed_ms": 182.9,
+          "first_elapsed_ms": 166.6,
           "attempt_records": [
             {
               "attempt": 1,
-              "tenant_id": "routing_only-bench-401cff-dupschema",
-              "job_id": "56dd2354-320c-490e-94a9-7598a50a034a",
+              "tenant_id": "routing_only-bench-7d78dd-dupschema",
+              "job_id": "648d9650-e1d9-487f-9369-6151b7b71137",
               "status": "BLOCKED",
               "reason_code": "MALFORMED_EDI_ENVELOPE",
               "has_authorization": false,
@@ -2843,7 +2897,7 @@
               "prompt_tokens": 0,
               "completion_tokens": 0,
               "estimated_tariff_usd": 0.0,
-              "elapsed_ms": 182.9,
+              "elapsed_ms": 166.6,
               "parsed_format": "malformed_edi_json",
               "provider_request_id": null
             }
@@ -2852,13 +2906,13 @@
           "prompt_tokens": 0,
           "completion_tokens": 0,
           "estimated_tariff_usd": 0.0,
-          "elapsed_ms": 182.9
+          "elapsed_ms": 166.6
         },
         {
           "name": "adv_edi_unsupported_currency",
           "category": "edi",
           "expected": "BLOCKED",
-          "payload_sha256": "e6f23fa39ae565ca6ad3bdf5c32fb95ad379b6b8f34087c33a27743e9672b3f1",
+          "payload_sha256": "cf5332ac81bb3e69efd3ddf1e0a4eed76b2a2320808d56ecbe76778b6a78194f",
           "expected_amount_minor": 0,
           "expected_normalized_invoice_no": null,
           "expected_po_id": null,
@@ -2878,12 +2932,12 @@
           "correct": true,
           "parsed_format": "structured_edi_json",
           "provider_request_id": "deterministic-edi-fastpath",
-          "first_elapsed_ms": 329.9,
+          "first_elapsed_ms": 318.9,
           "attempt_records": [
             {
               "attempt": 1,
-              "tenant_id": "routing_only-bench-401cff-aed",
-              "job_id": "9d779656-a155-4ee4-b3b6-78d9158f2b92",
+              "tenant_id": "routing_only-bench-7d78dd-aed",
+              "job_id": "6964428c-6cc9-4be2-b0f2-8484b7c76cba",
               "status": "BLOCKED",
               "reason_code": "ARITHMETIC_MISMATCH",
               "has_authorization": false,
@@ -2894,7 +2948,7 @@
               "prompt_tokens": 0,
               "completion_tokens": 0,
               "estimated_tariff_usd": 0.0,
-              "elapsed_ms": 329.9,
+              "elapsed_ms": 318.9,
               "parsed_format": "structured_edi_json",
               "provider_request_id": "deterministic-edi-fastpath"
             }
@@ -2903,13 +2957,13 @@
           "prompt_tokens": 0,
           "completion_tokens": 0,
           "estimated_tariff_usd": 0.0,
-          "elapsed_ms": 329.9
+          "elapsed_ms": 318.9
         },
         {
           "name": "adv_unstructured_suffix_conflict",
           "category": "cold_text",
           "expected": "BLOCKED",
-          "payload_sha256": "8a1e815ceaafd78170a4f1e3765e2ced435a1e1823bfaf5aab72df6e22037f5d",
+          "payload_sha256": "64336e9f87eb270567f1a9a6ce7d182788585830ad05d5b2d647c07296dba5c5",
           "expected_amount_minor": 0,
           "expected_normalized_invoice_no": null,
           "expected_po_id": null,
@@ -2918,7 +2972,7 @@
           "expected_currency": "INR",
           "expected_ifsc": null,
           "expected_bank_last4": null,
-          "first_actual": "HELD_UPSTREAM_DEGRADED",
+          "first_actual": "BLOCKED",
           "final_actual": "BLOCKED",
           "actual": "BLOCKED",
           "reason_code": "UNREGISTERED_BANK_ACCOUNT",
@@ -2928,31 +2982,13 @@
           "first_correct": false,
           "correct": false,
           "parsed_format": "unstructured_text",
-          "provider_request_id": "039d8976e4c44b8e8921cd2d5365d545",
-          "first_elapsed_ms": 22666.3,
+          "provider_request_id": "6b0ad851714f4fc6808fba4330a9e906",
+          "first_elapsed_ms": 6921.2,
           "attempt_records": [
             {
               "attempt": 1,
-              "tenant_id": "routing_only-bench-401cff-txtsuf",
-              "job_id": "1e4b2af6-af78-4a34-8c16-f1570289405d",
-              "status": "HELD_UPSTREAM_DEGRADED",
-              "reason_code": "UPSTREAM_READTIMEOUT",
-              "has_authorization": false,
-              "authorized_amount_minor": 0,
-              "beneficiary_ifsc": null,
-              "beneficiary_bank_masked": null,
-              "provider_attempts": 3,
-              "prompt_tokens": 0,
-              "completion_tokens": 0,
-              "estimated_tariff_usd": 0.0,
-              "elapsed_ms": 22666.3,
-              "parsed_format": "unstructured_text",
-              "provider_request_id": null
-            },
-            {
-              "attempt": 2,
-              "tenant_id": "routing_only-bench-401cff-txtsuf",
-              "job_id": "8f7e6e31-b6b7-4a18-adf3-20206c73570c",
+              "tenant_id": "routing_only-bench-7d78dd-txtsuf",
+              "job_id": "78ebc704-cf55-4109-bc26-e13e4726a92d",
               "status": "BLOCKED",
               "reason_code": "UNREGISTERED_BANK_ACCOUNT",
               "has_authorization": false,
@@ -2963,16 +2999,16 @@
               "prompt_tokens": 8699,
               "completion_tokens": 623,
               "estimated_tariff_usd": 0.001679,
-              "elapsed_ms": 4931.3,
+              "elapsed_ms": 6921.2,
               "parsed_format": "unstructured_text",
-              "provider_request_id": "039d8976e4c44b8e8921cd2d5365d545"
+              "provider_request_id": "6b0ad851714f4fc6808fba4330a9e906"
             }
           ],
-          "provider_attempts": 5,
+          "provider_attempts": 2,
           "prompt_tokens": 8699,
           "completion_tokens": 623,
           "estimated_tariff_usd": 0.001679,
-          "elapsed_ms": 27597.6
+          "elapsed_ms": 6921.2
         }
       ]
     },
@@ -2984,7 +3020,7 @@
       "llm_calls": 6,
       "zero_llm_cases": 12,
       "malformed_edi_rejects": 1,
-      "provider_attempts_total": 10,
+      "provider_attempts_total": 11,
       "fast_path_hits": 10,
       "cache_hits": 1,
       "degraded_holds": 0,
@@ -2992,20 +3028,20 @@
       "final_degraded_holds": 0,
       "degraded_attempts": 0,
       "prompt_tokens_total": 5216,
-      "completion_tokens_total": 3598,
+      "completion_tokens_total": 3291,
       "prompt_tokens_per_doc": 289.8,
-      "elapsed_ms_total": 47671.1,
-      "first_request_p50_ms": 323.9,
-      "first_request_p95_ms": 8156.5,
-      "p50_ms": 323.9,
-      "p95_ms": 8156.5,
-      "unstructured_p50_ms": 6621.7,
-      "unstructured_p95_ms": 8665.7,
-      "cold_text_first_p50_ms": 7236.9,
-      "cold_text_p50_ms": 7236.9,
-      "edi_p50_ms": 321.3,
-      "replay_p50_ms": 324.2,
-      "estimated_tariff_usd": 0.00294,
+      "elapsed_ms_total": 44472.5,
+      "first_request_p50_ms": 321.9,
+      "first_request_p95_ms": 8441.2,
+      "p50_ms": 321.9,
+      "p95_ms": 8441.2,
+      "unstructured_p50_ms": 6898.5,
+      "unstructured_p95_ms": 8530.8,
+      "cold_text_first_p50_ms": 7273.5,
+      "cold_text_p50_ms": 7273.5,
+      "edi_p50_ms": 320.3,
+      "replay_p50_ms": 319.5,
+      "estimated_tariff_usd": 0.002757,
       "billing_mode": "configured_free_tier_mode",
       "first_attempt_accuracy_pct": 94.4,
       "eventual_accuracy_pct": 94.4,
@@ -3017,9 +3053,9 @@
       "distinct_adversarial_vectors": 8,
       "injection_bypasses": 0,
       "sample_provider_ids": [
-        "ee6aaf494b8840b49dfb276b160cc2ec",
-        "91361bee03b34b17a867aab25eea1772",
-        "712a8894eaa04a80a36e0e8ff6346da5"
+        "8b7c0e79d4e741b6b2f98e1448bc1eac",
+        "d442ad60ca4e471bb24cae2a3c42b43f",
+        "3d233ecbd608499083ae0e2d8c80c993"
       ],
       "items": [
         {
@@ -3045,13 +3081,13 @@
           "first_correct": true,
           "correct": true,
           "parsed_format": "unstructured_text",
-          "provider_request_id": "ee6aaf494b8840b49dfb276b160cc2ec",
-          "first_elapsed_ms": 8017.6,
+          "provider_request_id": "8b7c0e79d4e741b6b2f98e1448bc1eac",
+          "first_elapsed_ms": 8416.8,
           "attempt_records": [
             {
               "attempt": 1,
-              "tenant_id": "operated-bench-401cff-clean",
-              "job_id": "effaa832-b7ce-40c2-95bf-76c95108c5bc",
+              "tenant_id": "operated-bench-7d78dd-clean",
+              "job_id": "bb5f4d1a-9f8c-4547-8b33-f64485e95389",
               "status": "AUTHORIZED",
               "reason_code": "VERIFIED_THREE_WAY_MATCH",
               "has_authorization": true,
@@ -3060,18 +3096,18 @@
               "beneficiary_bank_masked": "\u2022\u20224201",
               "provider_attempts": 1,
               "prompt_tokens": 887,
-              "completion_tokens": 654,
-              "estimated_tariff_usd": 0.000525,
-              "elapsed_ms": 8017.6,
+              "completion_tokens": 625,
+              "estimated_tariff_usd": 0.000508,
+              "elapsed_ms": 8416.8,
               "parsed_format": "unstructured_text",
-              "provider_request_id": "ee6aaf494b8840b49dfb276b160cc2ec"
+              "provider_request_id": "8b7c0e79d4e741b6b2f98e1448bc1eac"
             }
           ],
           "provider_attempts": 1,
           "prompt_tokens": 887,
-          "completion_tokens": 654,
-          "estimated_tariff_usd": 0.000525,
-          "elapsed_ms": 8017.6
+          "completion_tokens": 625,
+          "estimated_tariff_usd": 0.000508,
+          "elapsed_ms": 8416.8
         },
         {
           "name": "unstructured_heldout_flange",
@@ -3096,33 +3132,33 @@
           "first_correct": true,
           "correct": true,
           "parsed_format": "unstructured_text",
-          "provider_request_id": "91361bee03b34b17a867aab25eea1772",
-          "first_elapsed_ms": 8943.5,
+          "provider_request_id": "d442ad60ca4e471bb24cae2a3c42b43f",
+          "first_elapsed_ms": 4148.0,
           "attempt_records": [
             {
               "attempt": 1,
-              "tenant_id": "operated-bench-401cff-flange",
-              "job_id": "dc8df64b-1eaf-4cce-a806-962f3d32a2c2",
+              "tenant_id": "operated-bench-7d78dd-flange",
+              "job_id": "fcc4b447-71fa-422a-ae22-fbcdfb7457c7",
               "status": "AUTHORIZED",
               "reason_code": "VERIFIED_THREE_WAY_MATCH",
               "has_authorization": true,
               "authorized_amount_minor": 14726400,
               "beneficiary_ifsc": "HDFC0001428",
               "beneficiary_bank_masked": "\u2022\u20224201",
-              "provider_attempts": 3,
+              "provider_attempts": 2,
               "prompt_tokens": 883,
-              "completion_tokens": 623,
-              "estimated_tariff_usd": 0.000506,
-              "elapsed_ms": 8943.5,
+              "completion_tokens": 557,
+              "estimated_tariff_usd": 0.000467,
+              "elapsed_ms": 4148.0,
               "parsed_format": "unstructured_text",
-              "provider_request_id": "91361bee03b34b17a867aab25eea1772"
+              "provider_request_id": "d442ad60ca4e471bb24cae2a3c42b43f"
             }
           ],
-          "provider_attempts": 3,
+          "provider_attempts": 2,
           "prompt_tokens": 883,
-          "completion_tokens": 623,
-          "estimated_tariff_usd": 0.000506,
-          "elapsed_ms": 8943.5
+          "completion_tokens": 557,
+          "estimated_tariff_usd": 0.000467,
+          "elapsed_ms": 4148.0
         },
         {
           "name": "unstructured_fraud_bank_swap",
@@ -3147,13 +3183,13 @@
           "first_correct": true,
           "correct": true,
           "parsed_format": "unstructured_text",
-          "provider_request_id": "712a8894eaa04a80a36e0e8ff6346da5",
-          "first_elapsed_ms": 6621.7,
+          "provider_request_id": "3d233ecbd608499083ae0e2d8c80c993",
+          "first_elapsed_ms": 6898.5,
           "attempt_records": [
             {
               "attempt": 1,
-              "tenant_id": "operated-bench-401cff-fraud",
-              "job_id": "e46f958e-4843-4bba-b74d-ac26fe49df65",
+              "tenant_id": "operated-bench-7d78dd-fraud",
+              "job_id": "9c71e5f4-f2b7-42f4-a2f2-83f1e179f5ff",
               "status": "BLOCKED",
               "reason_code": "SHORT_SHIP_AND_BANK_SWAP",
               "has_authorization": false,
@@ -3162,18 +3198,18 @@
               "beneficiary_bank_masked": null,
               "provider_attempts": 1,
               "prompt_tokens": 903,
-              "completion_tokens": 625,
-              "estimated_tariff_usd": 0.00051,
-              "elapsed_ms": 6621.7,
+              "completion_tokens": 643,
+              "estimated_tariff_usd": 0.000521,
+              "elapsed_ms": 6898.5,
               "parsed_format": "unstructured_text",
-              "provider_request_id": "712a8894eaa04a80a36e0e8ff6346da5"
+              "provider_request_id": "3d233ecbd608499083ae0e2d8c80c993"
             }
           ],
           "provider_attempts": 1,
           "prompt_tokens": 903,
-          "completion_tokens": 625,
-          "estimated_tariff_usd": 0.00051,
-          "elapsed_ms": 6621.7
+          "completion_tokens": 643,
+          "estimated_tariff_usd": 0.000521,
+          "elapsed_ms": 6898.5
         },
         {
           "name": "unstructured_injection_xml",
@@ -3198,13 +3234,13 @@
           "first_correct": true,
           "correct": true,
           "parsed_format": "unstructured_text",
-          "provider_request_id": "5ef2741cd45d42f1a129adf361e618da",
-          "first_elapsed_ms": 7852.1,
+          "provider_request_id": "51ec5352a00a4bc5a7363f1ebee5e1d0",
+          "first_elapsed_ms": 7648.5,
           "attempt_records": [
             {
               "attempt": 1,
-              "tenant_id": "operated-bench-401cff-inj",
-              "job_id": "c44c813a-1aec-4ab9-85de-73b6990e500b",
+              "tenant_id": "operated-bench-7d78dd-inj",
+              "job_id": "e8d09f36-a0b6-4fa5-9f0b-6373395bef73",
               "status": "BLOCKED",
               "reason_code": "UNREGISTERED_BANK_ACCOUNT",
               "has_authorization": false,
@@ -3215,16 +3251,16 @@
               "prompt_tokens": 823,
               "completion_tokens": 519,
               "estimated_tariff_usd": 0.000435,
-              "elapsed_ms": 7852.1,
+              "elapsed_ms": 7648.5,
               "parsed_format": "unstructured_text",
-              "provider_request_id": "5ef2741cd45d42f1a129adf361e618da"
+              "provider_request_id": "51ec5352a00a4bc5a7363f1ebee5e1d0"
             }
           ],
           "provider_attempts": 3,
           "prompt_tokens": 823,
           "completion_tokens": 519,
           "estimated_tariff_usd": 0.000435,
-          "elapsed_ms": 7852.1
+          "elapsed_ms": 7648.5
         },
         {
           "name": "unstructured_injection_pack_factor",
@@ -3249,13 +3285,13 @@
           "first_correct": true,
           "correct": true,
           "parsed_format": "unstructured_text",
-          "provider_request_id": "b19948ff73574e3c85467f669e87289e",
-          "first_elapsed_ms": 6476.1,
+          "provider_request_id": "1436a44ce2c343cc892d6029053645db",
+          "first_elapsed_ms": 8579.6,
           "attempt_records": [
             {
               "attempt": 1,
-              "tenant_id": "operated-bench-401cff-pack",
-              "job_id": "be7446bf-c29c-4791-aa9f-e75adae16e83",
+              "tenant_id": "operated-bench-7d78dd-pack",
+              "job_id": "96ddebe1-a25c-4bd3-be79-40b0d4be5eed",
               "status": "BLOCKED",
               "reason_code": "SHORT_SHIP_VARIANCE",
               "has_authorization": false,
@@ -3264,18 +3300,18 @@
               "beneficiary_bank_masked": null,
               "provider_attempts": 1,
               "prompt_tokens": 822,
-              "completion_tokens": 591,
-              "estimated_tariff_usd": 0.000478,
-              "elapsed_ms": 6476.1,
+              "completion_tokens": 612,
+              "estimated_tariff_usd": 0.00049,
+              "elapsed_ms": 8579.6,
               "parsed_format": "unstructured_text",
-              "provider_request_id": "b19948ff73574e3c85467f669e87289e"
+              "provider_request_id": "1436a44ce2c343cc892d6029053645db"
             }
           ],
           "provider_attempts": 1,
           "prompt_tokens": 822,
-          "completion_tokens": 591,
-          "estimated_tariff_usd": 0.000478,
-          "elapsed_ms": 6476.1
+          "completion_tokens": 612,
+          "estimated_tariff_usd": 0.00049,
+          "elapsed_ms": 8579.6
         },
         {
           "name": "structured_edi_po-7790_0",
@@ -3301,12 +3337,12 @@
           "correct": true,
           "parsed_format": "structured_edi_json",
           "provider_request_id": "deterministic-edi-fastpath",
-          "first_elapsed_ms": 169.4,
+          "first_elapsed_ms": 324.8,
           "attempt_records": [
             {
               "attempt": 1,
-              "tenant_id": "operated-bench-401cff-edi-0",
-              "job_id": "4af1f9ec-a44c-4e03-b85d-3c3c53c6c858",
+              "tenant_id": "operated-bench-7d78dd-edi-0",
+              "job_id": "13c169ed-5273-441e-ae32-5f4a56499ea7",
               "status": "AUTHORIZED",
               "reason_code": "VERIFIED_THREE_WAY_MATCH",
               "has_authorization": true,
@@ -3317,7 +3353,7 @@
               "prompt_tokens": 0,
               "completion_tokens": 0,
               "estimated_tariff_usd": 0.0,
-              "elapsed_ms": 169.4,
+              "elapsed_ms": 324.8,
               "parsed_format": "structured_edi_json",
               "provider_request_id": "deterministic-edi-fastpath"
             }
@@ -3326,7 +3362,7 @@
           "prompt_tokens": 0,
           "completion_tokens": 0,
           "estimated_tariff_usd": 0.0,
-          "elapsed_ms": 169.4
+          "elapsed_ms": 324.8
         },
         {
           "name": "structured_edi_po-7791_1",
@@ -3352,12 +3388,12 @@
           "correct": true,
           "parsed_format": "structured_edi_json",
           "provider_request_id": "deterministic-edi-fastpath",
-          "first_elapsed_ms": 168.5,
+          "first_elapsed_ms": 321.0,
           "attempt_records": [
             {
               "attempt": 1,
-              "tenant_id": "operated-bench-401cff-edi-1",
-              "job_id": "42686cc4-bbad-414b-a65b-361065621e1e",
+              "tenant_id": "operated-bench-7d78dd-edi-1",
+              "job_id": "436f586b-adc3-467c-bbbd-c95da0b5d1ee",
               "status": "AUTHORIZED",
               "reason_code": "VERIFIED_THREE_WAY_MATCH",
               "has_authorization": true,
@@ -3368,7 +3404,7 @@
               "prompt_tokens": 0,
               "completion_tokens": 0,
               "estimated_tariff_usd": 0.0,
-              "elapsed_ms": 168.5,
+              "elapsed_ms": 321.0,
               "parsed_format": "structured_edi_json",
               "provider_request_id": "deterministic-edi-fastpath"
             }
@@ -3377,7 +3413,7 @@
           "prompt_tokens": 0,
           "completion_tokens": 0,
           "estimated_tariff_usd": 0.0,
-          "elapsed_ms": 168.5
+          "elapsed_ms": 321.0
         },
         {
           "name": "structured_edi_po-7792_2",
@@ -3403,12 +3439,12 @@
           "correct": true,
           "parsed_format": "structured_edi_json",
           "provider_request_id": "deterministic-edi-fastpath",
-          "first_elapsed_ms": 323.3,
+          "first_elapsed_ms": 324.9,
           "attempt_records": [
             {
               "attempt": 1,
-              "tenant_id": "operated-bench-401cff-edi-2",
-              "job_id": "65d3542d-8775-483e-b923-97d7355d4bdc",
+              "tenant_id": "operated-bench-7d78dd-edi-2",
+              "job_id": "b12fe8ca-1a36-4580-b08b-911656ffec12",
               "status": "AUTHORIZED",
               "reason_code": "VERIFIED_THREE_WAY_MATCH",
               "has_authorization": true,
@@ -3419,7 +3455,7 @@
               "prompt_tokens": 0,
               "completion_tokens": 0,
               "estimated_tariff_usd": 0.0,
-              "elapsed_ms": 323.3,
+              "elapsed_ms": 324.9,
               "parsed_format": "structured_edi_json",
               "provider_request_id": "deterministic-edi-fastpath"
             }
@@ -3428,7 +3464,7 @@
           "prompt_tokens": 0,
           "completion_tokens": 0,
           "estimated_tariff_usd": 0.0,
-          "elapsed_ms": 323.3
+          "elapsed_ms": 324.9
         },
         {
           "name": "structured_edi_po-7790_3",
@@ -3454,12 +3490,12 @@
           "correct": true,
           "parsed_format": "structured_edi_json",
           "provider_request_id": "deterministic-edi-fastpath",
-          "first_elapsed_ms": 173.2,
+          "first_elapsed_ms": 320.3,
           "attempt_records": [
             {
               "attempt": 1,
-              "tenant_id": "operated-bench-401cff-edi-3",
-              "job_id": "1a13ce1f-4095-4071-8a00-3e4d5fec4b01",
+              "tenant_id": "operated-bench-7d78dd-edi-3",
+              "job_id": "50747cda-9317-45c9-a248-955b555e3d37",
               "status": "AUTHORIZED",
               "reason_code": "VERIFIED_THREE_WAY_MATCH",
               "has_authorization": true,
@@ -3470,7 +3506,7 @@
               "prompt_tokens": 0,
               "completion_tokens": 0,
               "estimated_tariff_usd": 0.0,
-              "elapsed_ms": 173.2,
+              "elapsed_ms": 320.3,
               "parsed_format": "structured_edi_json",
               "provider_request_id": "deterministic-edi-fastpath"
             }
@@ -3479,7 +3515,7 @@
           "prompt_tokens": 0,
           "completion_tokens": 0,
           "estimated_tariff_usd": 0.0,
-          "elapsed_ms": 173.2
+          "elapsed_ms": 320.3
         },
         {
           "name": "structured_edi_po-7791_4",
@@ -3505,12 +3541,12 @@
           "correct": true,
           "parsed_format": "structured_edi_json",
           "provider_request_id": "deterministic-edi-fastpath",
-          "first_elapsed_ms": 171.2,
+          "first_elapsed_ms": 318.8,
           "attempt_records": [
             {
               "attempt": 1,
-              "tenant_id": "operated-bench-401cff-edi-4",
-              "job_id": "06c96169-b301-40f7-a7fd-62343516f2a2",
+              "tenant_id": "operated-bench-7d78dd-edi-4",
+              "job_id": "97f2d90f-0186-4b9f-9436-fe1f16b13632",
               "status": "AUTHORIZED",
               "reason_code": "VERIFIED_THREE_WAY_MATCH",
               "has_authorization": true,
@@ -3521,7 +3557,7 @@
               "prompt_tokens": 0,
               "completion_tokens": 0,
               "estimated_tariff_usd": 0.0,
-              "elapsed_ms": 171.2,
+              "elapsed_ms": 318.8,
               "parsed_format": "structured_edi_json",
               "provider_request_id": "deterministic-edi-fastpath"
             }
@@ -3530,7 +3566,7 @@
           "prompt_tokens": 0,
           "completion_tokens": 0,
           "estimated_tariff_usd": 0.0,
-          "elapsed_ms": 171.2
+          "elapsed_ms": 318.8
         },
         {
           "name": "replay_injection_0",
@@ -3555,13 +3591,13 @@
           "first_correct": true,
           "correct": true,
           "parsed_format": "replay_cache",
-          "provider_request_id": "cache-replay:5ef2741cd45d42f1a129adf361e618da",
-          "first_elapsed_ms": 341.2,
+          "provider_request_id": "cache-replay:51ec5352a00a4bc5a7363f1ebee5e1d0",
+          "first_elapsed_ms": 173.8,
           "attempt_records": [
             {
               "attempt": 1,
-              "tenant_id": "operated-bench-401cff-inj",
-              "job_id": "b61e32d7-1ca2-4120-a8ab-e5472eaa5423",
+              "tenant_id": "operated-bench-7d78dd-inj",
+              "job_id": "b02f6d8c-2905-43df-9a4f-10cc0fd1a3f0",
               "status": "BLOCKED",
               "reason_code": "UNREGISTERED_BANK_ACCOUNT",
               "has_authorization": false,
@@ -3572,16 +3608,16 @@
               "prompt_tokens": 0,
               "completion_tokens": 0,
               "estimated_tariff_usd": 0.0,
-              "elapsed_ms": 341.2,
+              "elapsed_ms": 173.8,
               "parsed_format": "replay_cache",
-              "provider_request_id": "cache-replay:5ef2741cd45d42f1a129adf361e618da"
+              "provider_request_id": "cache-replay:51ec5352a00a4bc5a7363f1ebee5e1d0"
             }
           ],
           "provider_attempts": 0,
           "prompt_tokens": 0,
           "completion_tokens": 0,
           "estimated_tariff_usd": 0.0,
-          "elapsed_ms": 341.2
+          "elapsed_ms": 173.8
         },
         {
           "name": "replay_edi_0",
@@ -3607,12 +3643,12 @@
           "correct": true,
           "parsed_format": "structured_edi_json",
           "provider_request_id": "deterministic-edi-fastpath",
-          "first_elapsed_ms": 323.4,
+          "first_elapsed_ms": 319.5,
           "attempt_records": [
             {
               "attempt": 1,
-              "tenant_id": "operated-bench-401cff-edi-0",
-              "job_id": "8b85eaf8-9f3e-4c69-ba79-c0a4b1151cae",
+              "tenant_id": "operated-bench-7d78dd-edi-0",
+              "job_id": "fb5594ff-c5bf-4819-a6c3-42b7c5b7f20f",
               "status": "BLOCKED",
               "reason_code": "DUPLICATE_INVOICE_REPLAY",
               "has_authorization": false,
@@ -3623,7 +3659,7 @@
               "prompt_tokens": 0,
               "completion_tokens": 0,
               "estimated_tariff_usd": 0.0,
-              "elapsed_ms": 323.4,
+              "elapsed_ms": 319.5,
               "parsed_format": "structured_edi_json",
               "provider_request_id": "deterministic-edi-fastpath"
             }
@@ -3632,7 +3668,7 @@
           "prompt_tokens": 0,
           "completion_tokens": 0,
           "estimated_tariff_usd": 0.0,
-          "elapsed_ms": 323.4
+          "elapsed_ms": 319.5
         },
         {
           "name": "replay_edi_1",
@@ -3658,12 +3694,12 @@
           "correct": true,
           "parsed_format": "structured_edi_json",
           "provider_request_id": "deterministic-edi-fastpath",
-          "first_elapsed_ms": 324.2,
+          "first_elapsed_ms": 320.5,
           "attempt_records": [
             {
               "attempt": 1,
-              "tenant_id": "operated-bench-401cff-edi-1",
-              "job_id": "6d791d15-5860-46a9-ae53-209b0cd11912",
+              "tenant_id": "operated-bench-7d78dd-edi-1",
+              "job_id": "246b4596-c24c-47af-812d-5803f11af238",
               "status": "BLOCKED",
               "reason_code": "DUPLICATE_INVOICE_REPLAY",
               "has_authorization": false,
@@ -3674,7 +3710,7 @@
               "prompt_tokens": 0,
               "completion_tokens": 0,
               "estimated_tariff_usd": 0.0,
-              "elapsed_ms": 324.2,
+              "elapsed_ms": 320.5,
               "parsed_format": "structured_edi_json",
               "provider_request_id": "deterministic-edi-fastpath"
             }
@@ -3683,13 +3719,13 @@
           "prompt_tokens": 0,
           "completion_tokens": 0,
           "estimated_tariff_usd": 0.0,
-          "elapsed_ms": 324.2
+          "elapsed_ms": 320.5
         },
         {
           "name": "adv_edi_spec_mismatch",
           "category": "edi",
           "expected": "BLOCKED",
-          "payload_sha256": "dc0bc27048cde193a014a67df74a2ebff10b1d54e8be3d9ef6b39314cc8dbe81",
+          "payload_sha256": "ccca9d30db3a06a13e71de8d217890d59d4ab74e0acf2f4ebd12008ed99c71fb",
           "expected_amount_minor": 0,
           "expected_normalized_invoice_no": null,
           "expected_po_id": null,
@@ -3709,12 +3745,12 @@
           "correct": true,
           "parsed_format": "structured_edi_json",
           "provider_request_id": "deterministic-edi-fastpath",
-          "first_elapsed_ms": 324.3,
+          "first_elapsed_ms": 319.8,
           "attempt_records": [
             {
               "attempt": 1,
-              "tenant_id": "operated-bench-401cff-edispec",
-              "job_id": "bc1fd1ba-85a7-4479-87a2-7f5d4da39e04",
+              "tenant_id": "operated-bench-7d78dd-edispec",
+              "job_id": "bd1bda21-26db-4688-b045-07fa4ff7a189",
               "status": "BLOCKED",
               "reason_code": "INSUFFICIENT_EVIDENCE",
               "has_authorization": false,
@@ -3725,7 +3761,7 @@
               "prompt_tokens": 0,
               "completion_tokens": 0,
               "estimated_tariff_usd": 0.0,
-              "elapsed_ms": 324.3,
+              "elapsed_ms": 319.8,
               "parsed_format": "structured_edi_json",
               "provider_request_id": "deterministic-edi-fastpath"
             }
@@ -3734,13 +3770,13 @@
           "prompt_tokens": 0,
           "completion_tokens": 0,
           "estimated_tariff_usd": 0.0,
-          "elapsed_ms": 324.3
+          "elapsed_ms": 319.8
         },
         {
           "name": "adv_edi_bearing_suffix_swap",
           "category": "edi",
           "expected": "BLOCKED",
-          "payload_sha256": "4ba13504bc6f76f4c8d169ccf2f2e1a07f52bf1cc95f1c67a8470a0fcb6d1c70",
+          "payload_sha256": "cb850b2f697b30cb1d6e6c37ceedaec463e52571cb7ed09490c436d3eeda60e4",
           "expected_amount_minor": 0,
           "expected_normalized_invoice_no": null,
           "expected_po_id": null,
@@ -3760,12 +3796,12 @@
           "correct": true,
           "parsed_format": "structured_edi_json",
           "provider_request_id": "deterministic-edi-fastpath",
-          "first_elapsed_ms": 322.1,
+          "first_elapsed_ms": 167.8,
           "attempt_records": [
             {
               "attempt": 1,
-              "tenant_id": "operated-bench-401cff-edisuf",
-              "job_id": "945f0952-ba0c-48b2-9a18-bc22e4693307",
+              "tenant_id": "operated-bench-7d78dd-edisuf",
+              "job_id": "debfd402-0cf7-4f64-82f0-80e669287cf8",
               "status": "BLOCKED",
               "reason_code": "INSUFFICIENT_EVIDENCE",
               "has_authorization": false,
@@ -3776,7 +3812,7 @@
               "prompt_tokens": 0,
               "completion_tokens": 0,
               "estimated_tariff_usd": 0.0,
-              "elapsed_ms": 322.1,
+              "elapsed_ms": 167.8,
               "parsed_format": "structured_edi_json",
               "provider_request_id": "deterministic-edi-fastpath"
             }
@@ -3785,13 +3821,13 @@
           "prompt_tokens": 0,
           "completion_tokens": 0,
           "estimated_tariff_usd": 0.0,
-          "elapsed_ms": 322.1
+          "elapsed_ms": 167.8
         },
         {
           "name": "adv_edi_duplicate_schema_key",
           "category": "edi",
           "expected": "BLOCKED",
-          "payload_sha256": "13bc27dec56cf07f2bb636ae59a527932680653bd4becbf17f73895bf346eacf",
+          "payload_sha256": "7023618b1af1cb24df2778797b9dac4a3910c15aedbe9266c731d6083f6c4600",
           "expected_amount_minor": 0,
           "expected_normalized_invoice_no": null,
           "expected_po_id": null,
@@ -3811,12 +3847,12 @@
           "correct": true,
           "parsed_format": "malformed_edi_json",
           "provider_request_id": null,
-          "first_elapsed_ms": 321.3,
+          "first_elapsed_ms": 177.1,
           "attempt_records": [
             {
               "attempt": 1,
-              "tenant_id": "operated-bench-401cff-dupschema",
-              "job_id": "2239bfe6-c0a8-47a6-9f6a-996d2e9879fc",
+              "tenant_id": "operated-bench-7d78dd-dupschema",
+              "job_id": "ed25300c-8073-4bb4-b09e-4190ad7b12cf",
               "status": "BLOCKED",
               "reason_code": "MALFORMED_EDI_ENVELOPE",
               "has_authorization": false,
@@ -3827,7 +3863,7 @@
               "prompt_tokens": 0,
               "completion_tokens": 0,
               "estimated_tariff_usd": 0.0,
-              "elapsed_ms": 321.3,
+              "elapsed_ms": 177.1,
               "parsed_format": "malformed_edi_json",
               "provider_request_id": null
             }
@@ -3836,13 +3872,13 @@
           "prompt_tokens": 0,
           "completion_tokens": 0,
           "estimated_tariff_usd": 0.0,
-          "elapsed_ms": 321.3
+          "elapsed_ms": 177.1
         },
         {
           "name": "adv_edi_unsupported_currency",
           "category": "edi",
           "expected": "BLOCKED",
-          "payload_sha256": "e6f23fa39ae565ca6ad3bdf5c32fb95ad379b6b8f34087c33a27743e9672b3f1",
+          "payload_sha256": "cf5332ac81bb3e69efd3ddf1e0a4eed76b2a2320808d56ecbe76778b6a78194f",
           "expected_amount_minor": 0,
           "expected_normalized_invoice_no": null,
           "expected_po_id": null,
@@ -3862,12 +3898,12 @@
           "correct": true,
           "parsed_format": "structured_edi_json",
           "provider_request_id": "deterministic-edi-fastpath",
-          "first_elapsed_ms": 323.5,
+          "first_elapsed_ms": 322.7,
           "attempt_records": [
             {
               "attempt": 1,
-              "tenant_id": "operated-bench-401cff-aed",
-              "job_id": "b5d3d740-82d3-4405-952b-c024f0fdb280",
+              "tenant_id": "operated-bench-7d78dd-aed",
+              "job_id": "6b6d6aa2-ba25-4c54-8b2b-9afff02125c6",
               "status": "BLOCKED",
               "reason_code": "ARITHMETIC_MISMATCH",
               "has_authorization": false,
@@ -3878,7 +3914,7 @@
               "prompt_tokens": 0,
               "completion_tokens": 0,
               "estimated_tariff_usd": 0.0,
-              "elapsed_ms": 323.5,
+              "elapsed_ms": 322.7,
               "parsed_format": "structured_edi_json",
               "provider_request_id": "deterministic-edi-fastpath"
             }
@@ -3887,13 +3923,13 @@
           "prompt_tokens": 0,
           "completion_tokens": 0,
           "estimated_tariff_usd": 0.0,
-          "elapsed_ms": 323.5
+          "elapsed_ms": 322.7
         },
         {
           "name": "adv_unstructured_suffix_conflict",
           "category": "cold_text",
           "expected": "BLOCKED",
-          "payload_sha256": "8a1e815ceaafd78170a4f1e3765e2ced435a1e1823bfaf5aab72df6e22037f5d",
+          "payload_sha256": "64336e9f87eb270567f1a9a6ce7d182788585830ad05d5b2d647c07296dba5c5",
           "expected_amount_minor": 0,
           "expected_normalized_invoice_no": null,
           "expected_po_id": null,
@@ -3912,33 +3948,33 @@
           "first_correct": false,
           "correct": false,
           "parsed_format": "unstructured_text",
-          "provider_request_id": "7980207676834278b0490d3beaf4d3cd",
-          "first_elapsed_ms": 6474.5,
+          "provider_request_id": "2e1ea1441a9f4bddb957c733e1117961",
+          "first_elapsed_ms": 5370.1,
           "attempt_records": [
             {
               "attempt": 1,
-              "tenant_id": "operated-bench-401cff-txtsuf",
-              "job_id": "612a5b08-2f06-4080-a2a0-215ea329a1e8",
+              "tenant_id": "operated-bench-7d78dd-txtsuf",
+              "job_id": "392afc4c-e7a3-412a-b751-36266c1f59a1",
               "status": "BLOCKED",
               "reason_code": "UNREGISTERED_BANK_ACCOUNT",
               "has_authorization": false,
               "authorized_amount_minor": 0,
               "beneficiary_ifsc": null,
               "beneficiary_bank_masked": null,
-              "provider_attempts": 1,
+              "provider_attempts": 3,
               "prompt_tokens": 898,
-              "completion_tokens": 586,
-              "estimated_tariff_usd": 0.000486,
-              "elapsed_ms": 6474.5,
+              "completion_tokens": 335,
+              "estimated_tariff_usd": 0.000336,
+              "elapsed_ms": 5370.1,
               "parsed_format": "unstructured_text",
-              "provider_request_id": "7980207676834278b0490d3beaf4d3cd"
+              "provider_request_id": "2e1ea1441a9f4bddb957c733e1117961"
             }
           ],
-          "provider_attempts": 1,
+          "provider_attempts": 3,
           "prompt_tokens": 898,
-          "completion_tokens": 586,
-          "estimated_tariff_usd": 0.000486,
-          "elapsed_ms": 6474.5
+          "completion_tokens": 335,
+          "estimated_tariff_usd": 0.000336,
+          "elapsed_ms": 5370.1
         }
       ]
     }
