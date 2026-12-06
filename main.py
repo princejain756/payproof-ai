@@ -5,6 +5,7 @@ import hashlib
 import hmac
 import json
 import os
+import re
 import sys
 import time
 import uuid
@@ -30,6 +31,7 @@ from payproof.ledger.db import close_pool, db_conn, has_pg_trgm, init_db
 from payproof.ledger.seed import ensure_catalog_seeded
 from payproof.worker import (
     CRASH_PROBE_PRESET,
+    HOLDOUT_EVAL_PRESET,
     MAX_DEMO_LLM_CALLS,
     MAX_GLOBAL_LLM_CALLS,
     MAX_TENANT_LLM_CALLS,
@@ -282,10 +284,22 @@ def _verify_tenant_access(job_row_or_bundle, x_sandbox_run_id, tenant_id_param):
         raise HTTPException(status_code=403, detail="Sandbox tenant does not match the run")
 
 
+_RECEIPT_ID_RE = re.compile(r"^[A-Za-z0-9._:-]{1,128}$")
+
+
 def _iso_ts(val) -> str | None:
     if val is None:
         return None
     return val.isoformat() if hasattr(val, "isoformat") else str(val)
+
+
+def _sanitize_receipt_id(val: object) -> str | None:
+    if val is None:
+        return None
+    text = str(val).strip()
+    if not text or not _RECEIPT_ID_RE.fullmatch(text):
+        return None
+    return text
 
 
 def _serialize_redacted_receipt(
@@ -294,7 +308,7 @@ def _serialize_redacted_receipt(
     auth: dict | None,
     spans: list[dict],
 ) -> dict:
-    """Serialize a strict field-allowlisted shareable receipt omitting PII, IFSCs, raw quotes, and span attributes."""
+    """Serialize a strict field-allowlisted pseudonymized receipt omitting PII, IFSCs, raw quotes, and span attributes."""
     redacted_verdict = None
     if isinstance(verdict, dict):
         redacted_verdict = {
@@ -304,7 +318,7 @@ def _serialize_redacted_receipt(
             "overbilled_amount_minor": int(verdict.get("overbilled_amount_minor") or 0),
             "currency": verdict.get("currency"),
             "beneficiary_source": verdict.get("beneficiary_source"),
-            "auth_id": verdict.get("auth_id"),
+            "auth_id": _sanitize_receipt_id(verdict.get("auth_id")),
             "invariants": [
                 {
                     "code": inv.get("code"),
@@ -319,8 +333,8 @@ def _serialize_redacted_receipt(
     redacted_auth = None
     if isinstance(auth, dict):
         redacted_auth = {
-            "auth_id": str(auth.get("auth_id")) if auth.get("auth_id") is not None else None,
-            "job_id": str(auth.get("job_id")) if auth.get("job_id") is not None else None,
+            "auth_id": _sanitize_receipt_id(auth.get("auth_id")),
+            "job_id": _sanitize_receipt_id(auth.get("job_id")),
             "authorized_amount_minor": int(auth.get("authorized_amount_minor") or 0),
             "currency": auth.get("currency"),
             "beneficiary_bank_masked": auth.get("beneficiary_bank_masked"),
@@ -331,8 +345,8 @@ def _serialize_redacted_receipt(
 
     redacted_spans = [
         {
-            "span_id": str(sp.get("span_id")) if sp.get("span_id") is not None else None,
-            "trace_id": sp.get("trace_id"),
+            "span_id": _sanitize_receipt_id(sp.get("span_id")),
+            "trace_id": _sanitize_receipt_id(sp.get("trace_id")),
             "stage_name": sp.get("stage_name"),
             "status": sp.get("status"),
             "duration_ms": float(sp.get("duration_ms") or 0),
@@ -347,14 +361,15 @@ def _serialize_redacted_receipt(
         "job_id": str(job["job_id"]),
         "status": job["status"],
         "receipt_scope": "redacted",
-        "receipt_policy": "shareable_redacted_v1",
+        "receipt_policy": "shareable_redacted_pseudonymized_v1",
+        "receipt_anonymity": "pseudonymized_audit_correlation",
         "commit_sha": job["commit_sha"] or GIT_SHA,
         "policy_version": job["policy_version"] or POLICY_VERSION,
-        "trace_id": job["trace_id"],
+        "trace_id": _sanitize_receipt_id(job.get("trace_id")),
         "fencing_token": job["fencing_token"],
         "attempt_count": job["attempt_count"],
         "provider_attempts": job["provider_attempts"],
-        "provider_request_id": job["provider_request_id"],
+        "provider_request_id": _sanitize_receipt_id(job.get("provider_request_id")),
         "prompt_tokens": job["prompt_tokens"],
         "completion_tokens": job["completion_tokens"],
         "billed_usd": float(job["billed_usd"] or 0),
@@ -464,14 +479,76 @@ def _load_job_bundle(
     }
 
 
+def _load_job_status(
+    job_id: str,
+    tenant_access: tuple[str | None, str | None] | None = None,
+) -> dict | None:
+    """Fetch only lightweight status fields via dedicated STABLE SQL projection without loading payload blobs."""
+    try:
+        job_uuid = uuid.UUID(job_id)
+    except ValueError:
+        return None
+    if tenant_access is not None:
+        x_hdr, tid_param = tenant_access
+        if x_hdr is not None and tid_param is not None and x_hdr != tid_param:
+            raise HTTPException(status_code=403, detail="Sandbox tenant does not match the run")
+        claimant = x_hdr if x_hdr is not None else tid_param
+        with db_conn() as conn:
+            with conn.cursor() as cur:
+                cur.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+                cur.execute("SELECT get_sandbox_job_status(%s, %s) AS res", (claimant, job_uuid))
+                payload = cur.fetchone()["res"]
+        access = payload.get("access") if isinstance(payload, dict) else "not_found"
+        if access == "not_found":
+            return None
+        if access == "forbidden":
+            raise HTTPException(status_code=403, detail="Sandbox tenant does not match the run")
+        return {
+            "job_id": str(payload["job_id"]),
+            "status": payload["status"],
+            "fencing_token": payload["fencing_token"],
+            "attempt_count": payload["attempt_count"],
+            "provider_attempts": payload["provider_attempts"],
+            "spans_count": int(payload.get("spans_count") or 0),
+            "updated_at": _iso_ts(payload.get("updated_at")),
+        }
+
+    with db_conn() as conn:
+        with conn.cursor() as cur:
+            cur.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+            cur.execute(
+                """
+                SELECT j.job_id, j.status, j.fencing_token, j.attempt_count, j.provider_attempts, j.updated_at,
+                       (SELECT COUNT(*)::bigint FROM ops_trace_spans s WHERE s.job_id = j.job_id) AS spans_count
+                FROM verification_jobs j
+                JOIN sandbox_tenants t USING (tenant_id)
+                WHERE j.job_id = %s
+                  AND (NOT t.is_demo OR t.expires_at IS NULL OR t.expires_at > NOW())
+                """,
+                (job_uuid,),
+            )
+            row = cur.fetchone()
+    if not row:
+        return None
+    return {
+        "job_id": str(row["job_id"]),
+        "status": row["status"],
+        "fencing_token": row["fencing_token"],
+        "attempt_count": row["attempt_count"],
+        "provider_attempts": row["provider_attempts"],
+        "spans_count": int(row.get("spans_count") or 0),
+        "updated_at": _iso_ts(row.get("updated_at")),
+    }
+
+
 async def _wait_for_terminal(job_id: str, wait_ms: int, *, tenant_id: str | None = None) -> dict | None:
     deadline = time.perf_counter() + (wait_ms / 1000.0)
     tenant_access = (tenant_id, None) if tenant_id is not None else None
     while True:
-        bundle = await asyncio.to_thread(_load_job_bundle, job_id, tenant_access, include_scrub_preview=False)
-        if not bundle:
+        status_row = await asyncio.to_thread(_load_job_status, job_id, tenant_access)
+        if not status_row:
             return None
-        if bundle["status"] in ("AUTHORIZED", "BLOCKED", "HELD_UPSTREAM_DEGRADED") or time.perf_counter() >= deadline:
+        if status_row["status"] in ("AUTHORIZED", "BLOCKED", "HELD_UPSTREAM_DEGRADED") or time.perf_counter() >= deadline:
             return await asyncio.to_thread(_load_job_bundle, job_id, tenant_access, include_scrub_preview=True)
         await asyncio.sleep(0.15)
 
@@ -717,7 +794,7 @@ async def create_run(
     authorization: str | None = Header(default=None),
 ):
     _check_rate_limit(request)
-    if req.preset == CRASH_PROBE_PRESET:
+    if req.preset in (CRASH_PROBE_PRESET, HOLDOUT_EVAL_PRESET):
         raise HTTPException(status_code=400, detail="Unknown run preset")
     tenant_id = _resolve_tenant(x_sandbox_run_id, authorization=authorization)
     raw_text, sim_timeout = _resolve_preset_text(req)
@@ -741,7 +818,7 @@ async def create_run(
 
 
 @app.get("/api/runs/{job_id}")
-def get_run(
+async def get_run(
     job_id: str,
     request: Request,
     x_sandbox_run_id: str | None = Header(default=None),
@@ -750,14 +827,14 @@ def get_run(
 ):
     _check_rate_limit(request, bucket="read")
     tenant_access = _resolve_read_tenant(x_sandbox_run_id, authorization, tenant_id)
-    bundle = _load_job_bundle(job_id, tenant_access)
+    bundle = await asyncio.to_thread(_load_job_bundle, job_id, tenant_access)
     if not bundle:
         raise HTTPException(status_code=404, detail="Run not found")
     return bundle
 
 
 @app.get("/api/runs/{job_id}/status")
-def get_run_status(
+async def get_run_status(
     job_id: str,
     request: Request,
     x_sandbox_run_id: str | None = Header(default=None),
@@ -766,22 +843,14 @@ def get_run_status(
 ):
     _check_rate_limit(request, bucket="read")
     tenant_access = _resolve_read_tenant(x_sandbox_run_id, authorization, tenant_id)
-    bundle = _load_job_bundle(job_id, tenant_access, include_scrub_preview=False)
-    if not bundle:
+    status_row = await asyncio.to_thread(_load_job_status, job_id, tenant_access)
+    if not status_row:
         raise HTTPException(status_code=404, detail="Run not found")
-    return {
-        "job_id": bundle["job_id"],
-        "status": bundle["status"],
-        "fencing_token": bundle["fencing_token"],
-        "attempt_count": bundle["attempt_count"],
-        "provider_attempts": bundle["provider_attempts"],
-        "spans_count": len(bundle["spans"]),
-        "updated_at": bundle["updated_at"],
-    }
+    return status_row
 
 
 @app.get("/api/runs/{job_id}/receipt")
-def get_run_receipt(
+async def get_run_receipt(
     job_id: str,
     request: Request,
     x_sandbox_run_id: str | None = Header(default=None),
@@ -790,10 +859,20 @@ def get_run_receipt(
 ):
     _check_rate_limit(request, bucket="read")
     tenant_access = _resolve_read_tenant(x_sandbox_run_id, authorization, tenant_id)
-    bundle = _load_job_bundle(job_id, tenant_access, receipt_only=True)
+    bundle = await asyncio.to_thread(_load_job_bundle, job_id, tenant_access, receipt_only=True)
     if not bundle:
         raise HTTPException(status_code=404, detail="Run not found")
     return bundle
+
+
+def _release_sse_slot(ip: str) -> None:
+    global _sse_active
+    _sse_active = max(0, _sse_active - 1)
+    remaining = _sse_ip_counts.get(ip, 0) - 1
+    if remaining <= 0:
+        _sse_ip_counts.pop(ip, None)
+    else:
+        _sse_ip_counts[ip] = remaining
 
 
 @app.get("/api/runs/{job_id}/events")
@@ -810,45 +889,47 @@ async def stream_run_events(
     global _sse_active
     if _sse_active >= MAX_CONCURRENT_SSE or _sse_ip_counts.get(ip, 0) >= MAX_SSE_PER_IP:
         raise HTTPException(status_code=429, detail="SSE stream concurrency limit exceeded")
-    initial_bundle = await asyncio.to_thread(_load_job_bundle, job_id, tenant_access, include_scrub_preview=False)
-    if not initial_bundle:
-        raise HTTPException(status_code=404, detail="Run not found")
-
     _sse_active += 1
     _sse_ip_counts[ip] = _sse_ip_counts.get(ip, 0) + 1
+    slot_handed_to_stream = False
+    try:
+        initial_bundle = await asyncio.to_thread(_load_job_bundle, job_id, tenant_access, include_scrub_preview=False)
+        if not initial_bundle:
+            raise HTTPException(status_code=404, detail="Run not found")
 
-    async def event_gen():
-        global _sse_active
-        try:
-            seen_spans = set()
-            deadline = time.perf_counter() + 20.0
-            bundle = initial_bundle
-            while time.perf_counter() < deadline:
-                if not bundle:
-                    yield f"event: error\ndata: {json.dumps({'error': 'not_found'})}\n\n"
-                    return
-                for sp in bundle["spans"]:
-                    sid = str(sp["span_id"])
-                    if sid not in seen_spans:
-                        seen_spans.add(sid)
-                        yield f"event: span\ndata: {json.dumps(sp, default=str)}\n\n"
-                if bundle["status"] in ("AUTHORIZED", "BLOCKED", "HELD_UPSTREAM_DEGRADED"):
-                    yield f"event: complete\ndata: {json.dumps({'job_id': job_id, 'status': bundle['status']})}\n\n"
-                    return
-                await asyncio.sleep(0.5)
-                try:
-                    bundle = await asyncio.to_thread(_load_job_bundle, job_id, tenant_access, include_scrub_preview=False)
-                except HTTPException:
-                    bundle = None
-        finally:
-            _sse_active = max(0, _sse_active - 1)
-            remaining = _sse_ip_counts.get(ip, 0) - 1
-            if remaining <= 0:
-                _sse_ip_counts.pop(ip, None)
-            else:
-                _sse_ip_counts[ip] = remaining
+        async def event_gen():
+            slot_released = False
+            try:
+                seen_spans = set()
+                deadline = time.perf_counter() + 20.0
+                bundle = initial_bundle
+                while time.perf_counter() < deadline:
+                    if not bundle:
+                        yield f"event: error\ndata: {json.dumps({'error': 'not_found'})}\n\n"
+                        return
+                    for sp in bundle["spans"]:
+                        sid = str(sp["span_id"])
+                        if sid not in seen_spans:
+                            seen_spans.add(sid)
+                            yield f"event: span\ndata: {json.dumps(sp, default=str)}\n\n"
+                    if bundle["status"] in ("AUTHORIZED", "BLOCKED", "HELD_UPSTREAM_DEGRADED"):
+                        yield f"event: complete\ndata: {json.dumps({'job_id': job_id, 'status': bundle['status']})}\n\n"
+                        return
+                    await asyncio.sleep(0.5)
+                    try:
+                        bundle = await asyncio.to_thread(_load_job_bundle, job_id, tenant_access, include_scrub_preview=False)
+                    except HTTPException:
+                        bundle = None
+            finally:
+                if not slot_released:
+                    slot_released = True
+                    _release_sse_slot(ip)
 
-    return StreamingResponse(event_gen(), media_type="text/event-stream")
+        slot_handed_to_stream = True
+        return StreamingResponse(event_gen(), media_type="text/event-stream")
+    finally:
+        if not slot_handed_to_stream:
+            _release_sse_slot(ip)
 
 
 @app.post("/api/selftest")

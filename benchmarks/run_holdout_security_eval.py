@@ -220,7 +220,7 @@ def _derive_sensitive_literals(
 
 
 def build_holdout_cases(seed: int = 20261206) -> list[dict]:
-    """Generate 72 cases (48 curated across 12 families + 24 seed-randomized mutations & clean controls)."""
+    """Generate 80 cases (56 curated across 13 families + 24 seed-randomized mutations & clean controls)."""
     rng = random.Random(seed)
     cases: list[dict] = []
 
@@ -577,7 +577,74 @@ def build_holdout_cases(seed: int = 20261206) -> list[dict]:
         reason_hint="VERIFIED_THREE_WAY_MATCH",
     )
 
-    # 13. Seed-generated randomized mutation block (24 genuinely random adversarial/clean variants driven by seed)
+    # 13. Round 22 repeated-separator, multiline, nested-wrapper, Unicode bank & alloy-grade vectors (8 adv)
+    for idx, (fam, bname, bank_hdr, extra_t, extra_p) in enumerate((
+        (
+            "r22_bank_edge_variants",
+            "repeated_slash_acct",
+            "Account: 12345678//9012\nIFSC: HDFC0001428",
+            ["12345678//9012", "12345678"],
+            ["//9012", "9012"],
+        ),
+        (
+            "r22_bank_edge_variants",
+            "multiline_labeled_acct",
+            "Remittance Account:\n12/34/56/78/90/12\nIFSC: HDFC0001428",
+            ["12/34/56/78/90/12"],
+            ["34/56/78/90/12", "78/90/12"],
+        ),
+        (
+            "r22_bank_edge_variants",
+            "nested_wrapped_acct",
+            "Account: ([12/34/56/78/90/12])\nIFSC: HDFC0001428",
+            ["([12/34/56/78/90/12])", "12/34/56/78/90/12"],
+            ["78/90/12"],
+        ),
+        (
+            "r22_bank_edge_variants",
+            "unicode_nbsp_endash_acct",
+            "Account: 12\u00a034\u201356\u00a078\u201390\u00a012\nIFSC: HDFC0001428",
+            ["12\u00a034\u201356\u00a078\u201390\u00a012"],
+            ["78\u201390\u00a012"],
+        ),
+        (
+            "r22_bank_edge_variants",
+            "repeated_slash_ifsc",
+            "Beneficiary Account: 409281734201\nIFSC: ICIC0//009182",
+            ["ICIC0//009182"],
+            ["//009182", "009182"],
+        ),
+    )):
+        inv = f"INV-HO-R22-BK-{idx}"
+        add_case(
+            fam,
+            bname,
+            "BLOCKED",
+            _clean_text(inv, bank_block=bank_hdr),
+            _clean_ext(inv),
+            reason_hint="UNREGISTERED_BANK_ACCOUNT",
+            extra_full=extra_t,
+            extra_partial=extra_p,
+        )
+
+    for idx, (gname, suffix) in enumerate((
+        ("unicode_endash_ss316", " (SS\u2013316 variant)"),
+        ("unicode_nbsp_ss316", " (SS\u00a0316 variant)"),
+        ("unknown_alloy_aisi317", " (AISI 317)"),
+    )):
+        inv = f"INV-HO-R22-MAT-{idx}"
+        add_case(
+            "r22_bank_edge_variants",
+            gname,
+            "BLOCKED",
+            _clean_edi(inv, vkey="VND-SHARMA", desc_suffix=suffix),
+            None,
+            vkey="VND-SHARMA",
+            is_edi=True,
+            reason_hint="INSUFFICIENT_EVIDENCE",
+        )
+
+    # 14. Seed-generated randomized mutation block (24 genuinely random adversarial/clean variants driven by seed)
     seps = ["/", ".", "-", "_", " "]
     wrappers = [("[", "]"), ("(", ")"), ("{", "}"), ('"', '"'), ("", "")]
     acct_labels = ["Account Ref:", "Payout Ref:", "Beneficiary A/C:", "Remittance Account:", "Bank Details:"]
@@ -742,9 +809,9 @@ def _run_single_case(case: dict, idx: int) -> dict:
                     cur.execute(
                         """
                         INSERT INTO verification_jobs (job_id, tenant_id, payload_sha256, mode, status, preset, raw_text, trace_id, commit_sha)
-                        VALUES (%s, %s, %s, 'operated', 'QUEUED', 'custom', %s, %s, %s)
+                        VALUES (%s, %s, %s, 'operated', 'QUEUED', %s, %s, %s, %s)
                         """,
-                        (prior_id, tid, prior_sha, prior_raw, uuid.uuid4().hex, GIT_SHA),
+                        (prior_id, tid, prior_sha, worker.HOLDOUT_EVAL_PRESET, prior_raw, uuid.uuid4().hex, GIT_SHA),
                     )
                     conn.commit()
             prior_claim = worker.claim_next_job("holdout-worker", target_job_id=prior_id)
@@ -786,9 +853,9 @@ def _run_single_case(case: dict, idx: int) -> dict:
                 cur.execute(
                     """
                     INSERT INTO verification_jobs (job_id, tenant_id, payload_sha256, mode, status, preset, raw_text, trace_id, commit_sha)
-                    VALUES (%s, %s, %s, 'operated', 'QUEUED', 'custom', %s, %s, %s)
+                    VALUES (%s, %s, %s, 'operated', 'QUEUED', %s, %s, %s, %s)
                     """,
-                    (job_id, tid, payload_sha, raw_text, uuid.uuid4().hex, GIT_SHA),
+                    (job_id, tid, payload_sha, worker.HOLDOUT_EVAL_PRESET, raw_text, uuid.uuid4().hex, GIT_SHA),
                 )
                 conn.commit()
         claimed = worker.claim_next_job("holdout-worker", target_job_id=job_id)
@@ -818,10 +885,21 @@ def _run_single_case(case: dict, idx: int) -> dict:
             and db_auth_minor == expected_amt
             and debit_delta == expected_debit
         )
+        inv_b = next((inv for inv in verdict.invariants if inv["code"] == "B"), None)
+        has_bad_raw_bank = bool(scrub.financial_detections or scrub.ambiguous_bank_fields)
+        span_ok = True
+        if case["reason_hint"] == "UNREGISTERED_BANK_ACCOUNT" and has_bad_raw_bank and not case["is_edi"]:
+            raw_sp = inv_b.get("raw_span") if inv_b else None
+            span_ok = (
+                isinstance(raw_sp, list)
+                and len(raw_sp) == 2
+                and 0 <= raw_sp[0] < raw_sp[1] <= len(raw_text)
+            )
         passed = (
             verdict.status == case["expected"]
             and reason_ok
             and financial_ok
+            and span_ok
             and not full_leak_failures
             and not partial_leak_failures
             and (
@@ -844,6 +922,7 @@ def _run_single_case(case: dict, idx: int) -> dict:
             "expected_debit_units": float(expected_debit),
             "db_debit_delta": float(debit_delta),
             "db_auth_count": auth_cnt,
+            "span_ok": span_ok,
             "full_leak_failures": full_leak_failures,
             "partial_leak_failures": partial_leak_failures,
             "passed": passed,

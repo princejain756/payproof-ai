@@ -659,13 +659,13 @@ def test_holdout_security_corpus_shape():
 
     cases_s1 = holdout.build_holdout_cases(seed=20261206)
     cases_s2 = holdout.build_holdout_cases(seed=99999999)
-    assert len(cases_s1) == 72
-    assert sum(1 for c in cases_s1 if not c["is_seeded_mutation"]) == 48
+    assert len(cases_s1) == 80
+    assert sum(1 for c in cases_s1 if not c["is_seeded_mutation"]) == 56
     assert sum(1 for c in cases_s1 if c["is_seeded_mutation"]) == 24
-    assert sum(1 for c in cases_s1 if c["expected"] == "BLOCKED") == 54
+    assert sum(1 for c in cases_s1 if c["expected"] == "BLOCKED") == 62
     assert sum(1 for c in cases_s1 if c["expected"] == "AUTHORIZED") == 18
-    assert len({c["family"] for c in cases_s1}) == 16
-    assert len({c["name"] for c in cases_s1}) == 72
+    assert len({c["family"] for c in cases_s1}) == 17
+    assert len({c["name"] for c in cases_s1}) == 80
     assert all(c["sensitive_literals"] for c in cases_s1 if c["family"] != "malformed_edi_envelope")
     assert all(c["reason_hint"] for c in cases_s1)
     seeded_1 = {c["raw_text"] for c in cases_s1 if c["is_seeded_mutation"]}

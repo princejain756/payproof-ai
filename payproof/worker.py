@@ -29,6 +29,7 @@ LEASE_SECONDS = 60
 HEARTBEAT_SECONDS = 15
 MAX_JOB_ATTEMPTS = 3
 CRASH_PROBE_PRESET = "crash_recovery_test"
+HOLDOUT_EVAL_PRESET = "holdout_security_eval"
 MAX_GLOBAL_LLM_CALLS = int(os.getenv("MAX_GLOBAL_LLM_CALLS", "2500"))
 MAX_DEMO_LLM_CALLS = int(os.getenv("MAX_DEMO_LLM_CALLS", "1750"))
 MAX_TENANT_LLM_CALLS = int(os.getenv("MAX_TENANT_LLM_CALLS", "120"))
@@ -124,8 +125,8 @@ def claim_next_job(worker_id: str, lease_seconds: int = LEASE_SECONDS, target_jo
     """Claim work and retire abandoned last attempts with the same row-lock order."""
     started_ns = time.time_ns()
     started = time.perf_counter()
-    scope = "job_id = %s" if target_job_id else "preset <> %s"
-    scope_value = target_job_id or CRASH_PROBE_PRESET
+    scope = "job_id = %s" if target_job_id else "preset NOT IN (%s, %s)"
+    scope_params: tuple = (target_job_id,) if target_job_id else (CRASH_PROBE_PRESET, HOLDOUT_EVAL_PRESET)
     available = "(status = 'QUEUED' OR (status = 'PROCESSING' AND (lease_until IS NULL OR lease_until < clock_timestamp())))"
     with db_conn() as conn:
         with conn.cursor() as cur:
@@ -135,7 +136,7 @@ def claim_next_job(worker_id: str, lease_seconds: int = LEASE_SECONDS, target_jo
                 WHERE {available} AND {scope} AND attempt_count >= %s
                 ORDER BY created_at FOR UPDATE SKIP LOCKED
                 """,
-                (scope_value, MAX_JOB_ATTEMPTS),
+                (*scope_params, MAX_JOB_ATTEMPTS),
             )
             for expired in cur.fetchall():
                 _persist_worker_failure(
@@ -160,7 +161,7 @@ def claim_next_job(worker_id: str, lease_seconds: int = LEASE_SECONDS, target_jo
                     vj.created_at ASC
                 FOR UPDATE OF vj SKIP LOCKED LIMIT 1
                 """,
-                (scope_value, MAX_JOB_ATTEMPTS),
+                (*scope_params, MAX_JOB_ATTEMPTS),
             )
             row = cur.fetchone()
             if not row:
@@ -513,7 +514,8 @@ async def _process_job(job, trace_id, allow_cache, commit_entitlement):
         preset=job["preset"],
     )
     ext_ms = (time.perf_counter() - t1) * 1000.0
-    record_local_span(
+    await asyncio.to_thread(
+        record_local_span,
         trace_id=trace_id,
         job_id=job_id,
         tenant_id=tenant_id,
@@ -562,7 +564,8 @@ async def _process_job(job, trace_id, allow_cache, commit_entitlement):
             "highlighted_spans": [],
             "reconciliation_columns": {},
         }
-        return verdict_dict, not _persist_worker_result(job_id, fencing_token, verdict_dict, job_update_fields)
+        persisted = await asyncio.to_thread(_persist_worker_result, job_id, fencing_token, verdict_dict, job_update_fields)
+        return verdict_dict, not persisted
 
     verdict = await asyncio.to_thread(
         evaluate_and_commit,
@@ -576,7 +579,9 @@ async def _process_job(job, trace_id, allow_cache, commit_entitlement):
     )
     stale_rejected = verdict.stale_rejected
     if not commit_entitlement:
-        stale_rejected = not _persist_worker_result(job_id, fencing_token, verdict.__dict__, job_update_fields)
+        stale_rejected = not await asyncio.to_thread(
+            _persist_worker_result, job_id, fencing_token, verdict.__dict__, job_update_fields
+        )
     return verdict.__dict__, stale_rejected
 
 
@@ -662,7 +667,7 @@ async def _sandbox_cleanup_loop(interval: float = 60.0) -> None:
 async def run_lease_loop(poll_interval: float = 0.25):
     worker_id = f"{socket.gethostname()}-{os.getpid()}"
     try:
-        record_worker_heartbeat(worker_id)
+        await asyncio.to_thread(record_worker_heartbeat, worker_id)
     except Exception as exc:
         print(f"[payproof-worker] initial heartbeat failed: {type(exc).__name__}")
 
@@ -675,7 +680,7 @@ async def run_lease_loop(poll_interval: float = 0.25):
     try:
         while True:
             try:
-                job = claim_next_job(worker_id=worker_id)
+                job = await asyncio.to_thread(claim_next_job, worker_id=worker_id)
                 if job:
                     await execute_claimed_job(job, defer_otlp=True, otlp_wake=otlp_wake)
                     continue

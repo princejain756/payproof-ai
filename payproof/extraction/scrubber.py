@@ -5,17 +5,25 @@ import re
 from dataclasses import dataclass, field
 
 
+_UNI_HWS = r" \t\u00a0\u1680\u2000-\u200b\u202f\u205f\u3000"
+_UNI_DASH = r"\-\u2010-\u2015\u2212"
 _IFSC_RE = re.compile(r"\b([A-Z]{4}0[A-Z0-9]{6})\b", re.I)
-_IFSC_SEP_RE = re.compile(r"(?<![A-Za-z0-9-])([A-Z](?:[ \t-]?[A-Z]){3}[ \t-]?0(?:[ \t-]?[A-Z0-9]){6})(?![A-Za-z0-9-])", re.I)
+_IFSC_SEP_RE = re.compile(
+    rf"(?<![A-Za-z0-9-])([A-Z](?:[{_UNI_HWS}{_UNI_DASH}]?[A-Z]){{3}}[{_UNI_HWS}{_UNI_DASH}]?0(?:[{_UNI_HWS}{_UNI_DASH}]?[A-Z0-9]){{6}})(?![A-Za-z0-9-])",
+    re.I,
+)
 _IBAN_RE = re.compile(r"\b([A-Z]{2}\d{2}[A-Z0-9]{10,26})\b", re.I)
-_IBAN_SEP_RE = re.compile(r"(?<![A-Za-z0-9-])([A-Z](?:[ \t-]?[A-Z])(?:[ \t-]?\d){2}(?:[ \t-]?[A-Z0-9]){10,30})(?![A-Za-z0-9-])", re.I)
+_IBAN_SEP_RE = re.compile(
+    rf"(?<![A-Za-z0-9-])([A-Z](?:[{_UNI_HWS}{_UNI_DASH}]?[A-Z])(?:[{_UNI_HWS}{_UNI_DASH}]?\d){{2}}(?:[{_UNI_HWS}{_UNI_DASH}]?[A-Z0-9]){{10,30}})(?![A-Za-z0-9-])",
+    re.I,
+)
 _UUID_RE = re.compile(r"\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b", re.I)
 _ACCT_RE = re.compile(r"\b(\d{9,18})\b")
 _ACCT_SEP_RE = re.compile(
-    r"(?<![A-Za-z0-9-])(?<!\d[.,:/])(\d{2,6}(?:[ \t-]\d{2,6}){1,5})(?![A-Za-z0-9-])(?![.,:/]\d)"
+    rf"(?<![A-Za-z0-9-])(?<!\d[.,:/])(\d{{2,6}}(?:[{_UNI_HWS}{_UNI_DASH}]\d{{2,6}}){{1,5}})(?![A-Za-z0-9-])(?![.,:/]\d)"
 )
 _ACCT_BANK_CTX_SEP_RE = re.compile(
-    r"(?<![A-Za-z0-9])(\d{2,6}(?:[ \t\-/._]\d{2,6}){2,6})(?![A-Za-z0-9])"
+    rf"(?<![A-Za-z0-9])(\d{{2,6}}(?:[{_UNI_HWS}{_UNI_DASH}/._]+\d{{2,6}}){{2,6}})(?![A-Za-z0-9])"
 )
 _NON_BANK_ID_PREFIX_RE = re.compile(
     r"(?:invoice|inv|po|purchase\s+order|grn|order|ref(?:erence)?|challan|waybill|"
@@ -71,12 +79,20 @@ _IFSC_SPACE_PROSE_WORDS = frozenset({
     "BAGS", "PACK", "TERM", "DAYS", "YEAR", "FORM", "NOTE", "BILL", "SHIP", "FROM",
     "PAID", "ZERO", "TIME", "RATE", "AREA", "ZONE", "SITE", "PORT", "TYPE", "SIZE",
 })
+_NON_BANK_HEADER_LABEL_CORE = (
+    rf"\b(?:vendor|supplier|buyer|bill[{_UNI_HWS}]+to|ship[{_UNI_HWS}]+to|sold[{_UNI_HWS}]+to|"
+    rf"invoice|inv|purchase[{_UNI_HWS}]+order|p\.?[{_UNI_HWS}]*o\.?|grn|date|due[{_UNI_HWS}]+date|"
+    rf"gstin|pan|subtotal|tax|total|amount|currency|qty|quantity|rate|email|e-mail|phone|mobile|mob|tel|contact|address|note|terms)"
+    rf"(?:[{_UNI_HWS}]+(?:no\.?|number|id|code|ref(?:erence)?|#))?"
+)
 _LABELED_IFSC_FIELD_RE = re.compile(
-    rf"({_IFSC_LABEL_CORE})[ \t]*[:#][ \t]*(?!(?:{_IFSC_LABEL_CORE}|{_ACCT_LABEL_CORE})[ \t]*[:#])([^\n,;]+)",
+    rf"({_IFSC_LABEL_CORE})[{_UNI_HWS}]*[:#](?:[{_UNI_HWS}]*\r?\n[{_UNI_HWS}]*|[{_UNI_HWS}]*)"
+    rf"(?!(?:{_IFSC_LABEL_CORE}|{_ACCT_LABEL_CORE}|{_NON_BANK_HEADER_LABEL_CORE})[{_UNI_HWS}]*[:#])([^\r\n,;]+)",
     re.I,
 )
 _LABELED_ACCT_FIELD_RE = re.compile(
-    rf"({_ACCT_LABEL_CORE})[ \t]*[:#][ \t]*(?!(?:{_IFSC_LABEL_CORE}|{_ACCT_LABEL_CORE})[ \t]*[:#])([^\n,;]+)",
+    rf"({_ACCT_LABEL_CORE})[{_UNI_HWS}]*[:#](?:[{_UNI_HWS}]*\r?\n[{_UNI_HWS}]*|[{_UNI_HWS}]*)"
+    rf"(?!(?:{_IFSC_LABEL_CORE}|{_ACCT_LABEL_CORE}|{_NON_BANK_HEADER_LABEL_CORE})[{_UNI_HWS}]*[:#])([^\r\n,;]+)",
     re.I,
 )
 _BANK_FIELD_PLACEHOLDERS = frozenset({
@@ -110,8 +126,8 @@ _PO_STOP_WORDS = frozenset({
 
 
 def normalize_bank_ref(val: str | None) -> str:
-    """Normalize IFSC, IBAN, or bank account strings by stripping separators and uppercasing."""
-    return re.sub(r"[\s-]+", "", (val or "").strip()).upper()
+    """Normalize IFSC, IBAN, or bank account strings by stripping spaces/Unicode dashes and uppercasing."""
+    return re.sub(rf"[{_UNI_HWS}{_UNI_DASH}]+", "", (val or "").strip()).upper()
 
 
 def extract_po_references(text: str) -> list[str]:
@@ -228,6 +244,16 @@ class TokenMapping:
 
 
 @dataclass
+class FinancialSpan:
+    kind: str
+    raw_value: str
+    canonical: str
+    start: int
+    end: int
+    is_ambiguous: bool = False
+
+
+@dataclass
 class ScrubResult:
     raw_text: str
     tokenized_text: str
@@ -243,6 +269,7 @@ class ScrubResult:
     edi_tokenized: bool = False
     detected_gstins: list[str] = field(default_factory=list)
     ambiguous_bank_fields: list[str] = field(default_factory=list)
+    financial_detections: list[FinancialSpan] = field(default_factory=list)
 
     def resolve_token(self, token_or_val: str | None) -> str | None:
         if not isinstance(token_or_val, str) or not token_or_val:
@@ -527,6 +554,65 @@ def _is_ignored_non_bank_val(val: str) -> bool:
     )
 
 
+_MALFORMED_BANK_CONT_RE = re.compile(
+    rf"^(?:[?#!~\\|]|[{_UNI_DASH}/._*]{{2,}}[A-Za-z0-9X*•#]|[{_UNI_DASH}/._*][X*•#?#!~]|"
+    rf"[A-Za-z]*[?#!~]|[{_UNI_HWS}]+[{_UNI_DASH}/._*]{{2,}}[A-Za-z0-9X*•#])"
+)
+_MALFORMED_BANK_SEG_RE = re.compile(
+    rf"(?:[{_UNI_HWS}]*(?:[?#!~\\|]+|[{_UNI_DASH}/._*]+)[{_UNI_HWS}]*[0-9A-Za-zX*•#?#!~]+|[?#!~]+)+"
+)
+
+
+def _extend_malformed_bank_span(val: str, end_pos: int) -> tuple[str, str]:
+    """Capture a complete malformed bank/IFSC continuation so no tail fragment leaks."""
+    tail = val[end_pos:]
+    m_seg = _MALFORMED_BANK_SEG_RE.match(tail)
+    if m_seg:
+        raw_tok = val[:end_pos + m_seg.end()]
+    else:
+        m_word = re.match(r"[^\s,;]+", tail)
+        raw_tok = val[:end_pos + (m_word.end() if m_word else 0)]
+    canon = re.sub(rf"[{_UNI_HWS}{_UNI_DASH}/._*]+", "", raw_tok).upper()
+    return raw_tok, canon
+
+
+def _find_balanced_close(text: str, open_ch: str, close_ch: str) -> int:
+    """Return index of matching close delimiter for open_ch at index 0, or -1 if unclosed."""
+    if open_ch == close_ch:
+        return text.find(close_ch, 1)
+    depth = 1
+    for i in range(1, len(text)):
+        ch = text[i]
+        if ch == open_ch:
+            depth += 1
+        elif ch == close_ch:
+            depth -= 1
+            if depth == 0:
+                return i
+    return -1
+
+
+def _peel_nested_wrappers(text: str) -> tuple[str, bool]:
+    """Iteratively unwrap nested balanced wrappers and report whether any outer wrapper was unclosed."""
+    cur = text.strip()
+    saw_unclosed = False
+    for _ in range(4):
+        if not cur or cur[0] not in _LABELED_WRAPPER_PAIRS:
+            break
+        open_ch = cur[0]
+        close_ch = _LABELED_WRAPPER_PAIRS[open_ch]
+        close_idx = _find_balanced_close(cur, open_ch, close_ch)
+        if close_idx > 0 and close_idx == len(cur) - 1:
+            cur = cur[1:close_idx].strip()
+            continue
+        if close_idx == -1:
+            saw_unclosed = True
+            cur = cur[1:].strip()
+            continue
+        break
+    return cur, saw_unclosed
+
+
 def _parse_unwrapped_bank_value(val: str, kind: str, label_text: str) -> tuple[str | None, str | None, str | None, bool]:
     if not val:
         return (None, None, None, False)
@@ -536,51 +622,57 @@ def _parse_unwrapped_bank_value(val: str, kind: str, label_text: str) -> tuple[s
         return (None, None, None, False)
     if _is_ignored_non_bank_val(val):
         return (None, None, None, False)
-    placeholder_norm = re.sub(r"[\s\-/.]+", "", val).upper()
+    placeholder_norm = re.sub(rf"[{_UNI_HWS}{_UNI_DASH}/._]+", "", val).upper()
     if not placeholder_norm or placeholder_norm in _BANK_FIELD_PLACEHOLDERS:
         return (None, None, None, False)
     head = val.split(None, 1)[0]
 
     if kind == "IFSC":
         m_ifsc = re.match(
-            r"([A-Za-z0-9]+(?:[ \t\-/._*](?![A-Za-z]{3,}(?:\s|$)|[A-Za-z0-9._%+-]*@)[A-Za-z0-9]+)*)",
+            rf"([A-Za-z0-9]+(?:[{_UNI_HWS}{_UNI_DASH}/._*](?![A-Za-z]{{3,}}(?:\s|$)|[A-Za-z0-9._%+-]*@)[A-Za-z0-9]+)*)",
             val,
         )
         if m_ifsc:
             tail = val[m_ifsc.end():]
-            if re.match(r"^[?#!~]", tail):
-                return ("IFSC", head, head.upper(), True)
+            if _MALFORMED_BANK_CONT_RE.match(tail):
+                full_raw, full_canon = _extend_malformed_bank_span(val, m_ifsc.end())
+                return ("IFSC", full_raw, full_canon, True)
             raw_tok = m_ifsc.group(1)
-            norm = re.sub(r"[\s\-/._*]+", "", raw_tok).upper()
+            norm = re.sub(rf"[{_UNI_HWS}{_UNI_DASH}/._*]+", "", raw_tok).upper()
             if len(norm) >= 4 and any(c.isdigit() for c in norm):
                 return ("IFSC", raw_tok, norm, False)
         if any(c.isdigit() for c in val):
-            return ("IFSC", val, re.sub(r"\s+", "", val).upper(), True)
+            return ("IFSC", val, re.sub(rf"[{_UNI_HWS}]+", "", val).upper(), True)
         return (None, None, None, False)
 
-    if re.match(r"^(?:[X*•#]{2,}[\s\-/._*]?)+[0-9]{2,8}$", head, re.I) or re.match(
+    if re.match(rf"^(?:[X*•#]{{2,}}[{_UNI_HWS}{_UNI_DASH}/._*]?)+[0-9]{{2,8}}$", head, re.I) or re.match(
         r"^[0-9]{2,8}(?:[?#!][0-9A-Za-z]{1,8})+$", head
     ):
         return ("ACCT", head, head.upper(), True)
 
     m_iban = re.match(
-        r"([A-Za-z]{2}\d{2}(?:[ \t\-/._*]?(?![A-Za-z0-9._%+-]*@)[A-Za-z0-9]{1,8})+)",
+        rf"([A-Za-z]{{2}}\d{{2}}(?:[{_UNI_HWS}{_UNI_DASH}/._*]?(?![A-Za-z0-9._%+-]*@)[A-Za-z0-9]{{1,8}})+)",
         val,
     )
-    if m_iban and not re.match(r"^[?#!@~]", val[m_iban.end():]):
-        norm_iban = re.sub(r"[\s\-/._*]+", "", m_iban.group(1)).upper()
+    if m_iban:
+        tail = val[m_iban.end():]
+        if _MALFORMED_BANK_CONT_RE.match(tail) and not tail.startswith("@"):
+            full_raw, full_canon = _extend_malformed_bank_span(val, m_iban.end())
+            return ("IBAN", full_raw, full_canon, True)
+        norm_iban = re.sub(rf"[{_UNI_HWS}{_UNI_DASH}/._*]+", "", m_iban.group(1)).upper()
         if 14 <= len(norm_iban) <= 34 and sum(c.isdigit() for c in norm_iban) >= 6:
             return ("IBAN", m_iban.group(1), norm_iban, False)
 
-    m_num = re.match(r"(\d+(?:[ \t\-/._*]\d+)*)", val)
+    m_num = re.match(rf"(\d+(?:[{_UNI_HWS}{_UNI_DASH}/._*]\d+)*)", val)
     if m_num:
         tail = val[m_num.end():]
-        if re.match(r"^[?#!~]", tail):
-            return ("ACCT", head, head.upper(), True)
+        if _MALFORMED_BANK_CONT_RE.match(tail):
+            full_raw, full_canon = _extend_malformed_bank_span(val, m_num.end())
+            return ("ACCT", full_raw, full_canon, True)
         if re.match(r"^%", tail):
             return (None, None, None, False)
         raw_tok = m_num.group(1)
-        norm = re.sub(r"[\s\-/._*]+", "", raw_tok)
+        norm = re.sub(rf"[{_UNI_HWS}{_UNI_DASH}/._*]+", "", raw_tok)
         if re.match(r"^[A-Za-z0-9._%+-]*@", tail):
             if len(norm) >= 6:
                 return ("ACCT", raw_tok, norm, False)
@@ -598,7 +690,7 @@ def _parse_unwrapped_bank_value(val: str, kind: str, label_text: str) -> tuple[s
         and "@" not in val
         and "%" not in val
     ):
-        norm_clean = re.sub(r"[\s+\-/._]+", "", val).upper()
+        norm_clean = re.sub(rf"[{_UNI_HWS}{_UNI_DASH}+/._*?#!~\\|]+", "", val).upper()
         return (kind, val, norm_clean or re.sub(r"\s+", "", val).upper(), True)
     return (None, None, None, False)
 
@@ -615,13 +707,13 @@ def _extract_labeled_bank_field(raw_field: str, kind: str, label_text: str) -> t
     open_ch = stripped[0]
     if open_ch in _LABELED_WRAPPER_PAIRS:
         close_ch = _LABELED_WRAPPER_PAIRS[open_ch]
-        close_idx = stripped.find(close_ch, 1)
+        close_idx = _find_balanced_close(stripped, open_ch, close_ch)
         if close_idx > 0:
             full_wrapped = stripped[:close_idx + 1]
             if _TRUSTED_SCRUB_TOKEN_RE.fullmatch(full_wrapped):
                 return (None, None, None, False)
-            inner_raw = stripped[1:close_idx].strip()
-            inner_clean = _LABELED_STOP_CLAUSE_RE.split(inner_raw, maxsplit=1)[0].strip()
+            inner_peeled, _ = _peel_nested_wrappers(stripped[1:close_idx])
+            inner_clean = _LABELED_STOP_CLAUSE_RE.split(inner_peeled, maxsplit=1)[0].strip()
             ak, _, norm, is_amb = _parse_unwrapped_bank_value(inner_clean, kind, label_text)
             if ak and norm:
                 return (ak, full_wrapped, norm, is_amb)
@@ -632,9 +724,10 @@ def _extract_labeled_bank_field(raw_field: str, kind: str, label_text: str) -> t
                 and "%" not in inner_clean
                 and not (_INTL_PHONE_ONLY_RE.fullmatch(inner_clean) and kind != "IFSC")
             ):
-                return (kind, full_wrapped, re.sub(r"[\s+\-/._]+", "", inner_clean).upper(), True)
+                return (kind, full_wrapped, re.sub(rf"[{_UNI_HWS}{_UNI_DASH}+/._*?#!~\\|]+", "", inner_clean).upper(), True)
             return (None, None, None, False)
-        unclosed_inner = _LABELED_STOP_CLAUSE_RE.split(stripped[1:].strip(), maxsplit=1)[0].strip()
+        unclosed_peeled, _ = _peel_nested_wrappers(stripped[1:])
+        unclosed_inner = _LABELED_STOP_CLAUSE_RE.split(unclosed_peeled, maxsplit=1)[0].strip()
         ak, raw_tok, norm, is_amb = _parse_unwrapped_bank_value(unclosed_inner, kind, label_text)
         if ak and raw_tok and norm:
             pos = stripped.find(raw_tok, 1)
@@ -649,7 +742,7 @@ def _extract_labeled_bank_field(raw_field: str, kind: str, label_text: str) -> t
         ):
             pos = stripped.find(unclosed_inner, 1)
             raw_span = stripped[:pos + len(unclosed_inner)] if pos >= 1 else f"{open_ch}{unclosed_inner}"
-            return (kind, raw_span, re.sub(r"[\s]+", "", unclosed_inner).upper(), True)
+            return (kind, raw_span, re.sub(rf"[{_UNI_HWS}]+", "", unclosed_inner).upper(), True)
         return (None, None, None, False)
 
     val = _LABELED_STOP_CLAUSE_RE.split(stripped, maxsplit=1)[0].strip()
@@ -662,10 +755,11 @@ _PII_KIND_PRIORITY = {"GSTIN": 0, "IFSC": 1, "IBAN": 2, "ACCT": 3, "EMAIL": 4, "
 def _resolve_pii_detection_and_redaction(
     pii_candidates: list[tuple[int, int, str, str, str, bool]],
     raw_text: str,
-) -> tuple[list[tuple[int, int, str, str, str]], list[str], list[str], list[str]]:
-    """Separate security-sensitive identifier discovery from non-overlapping display-redaction span merging."""
+    ambiguous_raw_set: set[str] | None = None,
+) -> tuple[list[tuple[int, int, str, str, str]], list[str], list[str], list[str], list[FinancialSpan]]:
+    """Separate security-sensitive identifier discovery and offset spans from non-overlapping display redaction."""
     if not pii_candidates:
-        return ([], [], [], [])
+        return ([], [], [], [], [])
 
     enclosing_protected = [c for c in pii_candidates if c[2] in ("IBAN", "GSTIN", "EMAIL")]
     financial_spans = [c for c in pii_candidates if c[2] in ("GSTIN", "IFSC", "IBAN", "ACCT")]
@@ -699,13 +793,26 @@ def _resolve_pii_detection_and_redaction(
     detected_accounts: list[str] = []
     detected_ifscs: list[str] = []
     detected_gstins: list[str] = []
-    for _, _, kind, _, canonical, _ in cleaned:
+    fin_detections: list[FinancialSpan] = []
+    amb_set = ambiguous_raw_set or set()
+    for s, e, kind, raw_lit, canonical, _ in cleaned:
         if kind in ("ACCT", "IBAN") and canonical not in detected_accounts:
             detected_accounts.append(canonical)
         elif kind == "IFSC" and canonical not in detected_ifscs:
             detected_ifscs.append(canonical)
         elif kind == "GSTIN" and canonical.upper() not in detected_gstins:
             detected_gstins.append(canonical.upper())
+        if kind in ("GSTIN", "IFSC", "IBAN", "ACCT"):
+            fin_detections.append(
+                FinancialSpan(
+                    kind=kind,
+                    raw_value=raw_lit,
+                    canonical=canonical,
+                    start=s,
+                    end=e,
+                    is_ambiguous=(raw_lit in amb_set),
+                )
+            )
 
     redaction_spans: list[tuple[int, int, str, str, str]] = []
     for s, e, kind, raw_lit, canonical, _ in cleaned:
@@ -724,7 +831,21 @@ def _resolve_pii_detection_and_redaction(
         else:
             redaction_spans.append((s, e, kind, raw_lit, canonical))
 
-    return (redaction_spans, detected_accounts, detected_ifscs, detected_gstins)
+    return (redaction_spans, detected_accounts, detected_ifscs, detected_gstins, fin_detections)
+
+
+def _previous_nonempty_line(text: str, pos: int) -> str:
+    line_start = text.rfind("\n", 0, pos)
+    if line_start <= 0:
+        return ""
+    cur_end = line_start
+    while cur_end > 0:
+        prev_start = text.rfind("\n", 0, cur_end) + 1
+        candidate = text[prev_start:cur_end].strip()
+        if candidate:
+            return candidate
+        cur_end = prev_start - 1
+    return ""
 
 
 def _collect_pii_and_directive_spans(
@@ -753,7 +874,16 @@ def _collect_pii_and_directive_spans(
             ):
                 continue
             prefix, line_text = _line_bounds_and_prefix(text, s, e)
-            has_bank_ctx = force_bank_context or bool(_BANK_LINE_CONTEXT_RE.search(line_text))
+            prev_line = _previous_nonempty_line(text, s)
+            has_bank_ctx = (
+                force_bank_context
+                or bool(_BANK_LINE_CONTEXT_RE.search(line_text))
+                or bool(
+                    prev_line
+                    and _BANK_LINE_CONTEXT_RE.search(prev_line)
+                    and prev_line.rstrip().endswith((":", "#"))
+                )
+            )
             if kind == "IFSC_SEP":
                 norm = normalize_bank_ref(val)
                 if not _IFSC_RE.fullmatch(norm):
@@ -788,7 +918,7 @@ def _collect_pii_and_directive_spans(
             if kind in ("ACCT_SEP", "ACCT_BANK_CTX_SEP"):
                 if kind == "ACCT_BANK_CTX_SEP" and not has_bank_ctx:
                     continue
-                digits = re.sub(r"[\s\-/._]+", "", val)
+                digits = re.sub(rf"[{_UNI_HWS}{_UNI_DASH}/._]+", "", val)
                 if not digits.isdigit() or not (9 <= len(digits) <= 18):
                     continue
                 if kind == "ACCT_BANK_CTX_SEP" and len(digits) <= 8 and re.match(r"^\d{1,4}[/.-]\d{1,2}[/.-]\d{1,4}$", val):
@@ -837,7 +967,7 @@ def redact_sensitive_text(text: str) -> str:
     if not text:
         return text
     pii_candidates, _, _ = _collect_pii_and_directive_spans(text)
-    redaction_spans, _, _, _ = _resolve_pii_detection_and_redaction(pii_candidates, text)
+    redaction_spans, _, _, _, _ = _resolve_pii_detection_and_redaction(pii_candidates, text)
     out: list[str] = []
     cursor = 0
     for start, end, kind, _, _ in redaction_spans:
@@ -976,8 +1106,8 @@ def scrub_pii(raw_text: str) -> ScrubResult:
         quoted_scalar_spans = set()
         pii_candidates, directive_candidates, ambiguous_bank_fields = _collect_pii_and_directive_spans(raw_text)
 
-    pii_filtered, detected_accounts, detected_ifscs, detected_gstins = _resolve_pii_detection_and_redaction(
-        pii_candidates, raw_text
+    pii_filtered, detected_accounts, detected_ifscs, detected_gstins, financial_detections = (
+        _resolve_pii_detection_and_redaction(pii_candidates, raw_text, set(ambiguous_bank_fields))
     )
 
     # Union overlapping PII and directive display-redaction intervals while keeping identifier discovery intact.
@@ -1059,4 +1189,5 @@ def scrub_pii(raw_text: str) -> ScrubResult:
         edi_tokenized=edi_tokenized,
         detected_gstins=detected_gstins,
         ambiguous_bank_fields=ambiguous_bank_fields,
+        financial_detections=financial_detections,
     )

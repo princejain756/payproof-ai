@@ -400,11 +400,12 @@ def test_r21_get_sandbox_job_bundle_is_stable_single_snapshot():
             FROM pg_proc p
             JOIN pg_namespace n ON n.oid = p.pronamespace
             WHERE n.nspname = 'public'
-              AND p.proname IN ('get_sandbox_job_bundle', 'get_api_health_and_metrics')
+              AND p.proname IN ('get_sandbox_job_bundle', 'get_sandbox_job_status', 'get_api_health_and_metrics')
             """
         ).fetchall()
         prov = {r["proname"]: r["provolatile"] for r in rows}
         assert prov.get("get_sandbox_job_bundle") == "s", prov
+        assert prov.get("get_sandbox_job_status") == "s", prov
         assert prov.get("get_api_health_and_metrics") == "s", prov
 
     tid = f"r21-snap-{uuid.uuid4().hex[:6]}"
@@ -427,6 +428,19 @@ def test_r21_get_sandbox_job_bundle_is_stable_single_snapshot():
     assert bundle is not None
     assert bundle["status"] == "AUTHORIZED"
     assert bundle["authorization"] is not None and bundle["authorization"]["auth_id"] == v.auth_id
+
+    status_row = main_mod._load_job_status(jid, (tid, None))
+    assert status_row is not None
+    assert status_row["status"] == "AUTHORIZED"
+    assert status_row["spans_count"] >= 1
+    assert "raw_text" not in status_row and "verdict" not in status_row
+
+    with psycopg.connect(_api_dsn(), row_factory=dict_row) as api_conn:
+        assert api_conn.execute("SELECT get_sandbox_job_status(%s, %s) AS res", ("wrong-tenant", jid)).fetchone()["res"] == {"access": "forbidden"}
+    with psycopg.connect(_worker_dsn(), row_factory=dict_row) as worker_conn:
+        with pytest.raises(InsufficientPrivilege):
+            worker_conn.execute("SELECT get_sandbox_job_status(%s, %s)", (tid, jid))
+        worker_conn.rollback()
 
     with psycopg.connect(get_dsn()) as conn:
         conn.execute("DELETE FROM sandbox_tenants WHERE tenant_id = %s", (tid,))

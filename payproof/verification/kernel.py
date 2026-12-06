@@ -4,6 +4,7 @@ import hashlib
 import json
 import re
 import time
+import unicodedata
 import uuid
 from collections import Counter
 from dataclasses import dataclass, field
@@ -627,22 +628,39 @@ _STAINLESS_GRADES = frozenset({
     "304", "304l", "316", "316l", "316ti", "321", "347", "410", "420", "430",
     "904l", "2205", "2507", "f304", "f304l", "f316", "f316l", "cf8", "cf8m",
 })
+_SPEC_ZERO_WIDTH_RE = re.compile(r"[\u200b-\u200d\ufeff]")
+_SPEC_SPACE_RE = re.compile(r"[\u00a0\u1680\u2000-\u200a\u202f\u205f\u3000]")
+_SPEC_DASH_RE = re.compile(r"[\u2010-\u2015\u2212\ufe58\ufe63\uff0d]")
+_SPEC_SLASH_RE = re.compile(r"[\u2044\u2215]")
+
+
+def _normalize_spec_text(text: str) -> str:
+    """Normalize Unicode compatibility forms, whitespace, dashes, and slashes before spec comparison."""
+    norm = unicodedata.normalize("NFKC", text)
+    norm = _SPEC_ZERO_WIDTH_RE.sub("", norm)
+    norm = _SPEC_SPACE_RE.sub(" ", norm)
+    norm = _SPEC_DASH_RE.sub("-", norm)
+    norm = _SPEC_SLASH_RE.sub("/", norm)
+    return norm.casefold()
+
+
 _PREF_GRADE_RE = re.compile(
-    r"\b(ss|stainless(?:[ \t]+steel)?|aisi|sae|uns|type|grade|alloy|duplex|super[ \t]+duplex|astm)"
-    r"[ \t\-/_]*(304l?|316l?|316ti|321|347|410|420|430|904l|2205|2507|a105|a182|a216|a351|f304l?|f316l?|wcb|cf8m?|6061|7075|1018|1045|4140|4340)\b",
+    r"\b(ss|stainless(?:[ \t]+steel)?|aisi|sae|uns|astm|asme|alloy|duplex|super[ \t]+duplex|inconel|monel|hastelloy|grade)"
+    r"[ \t\-/_]*(?!(?:total|invoice|inv|po|qty|date|hsn|gst|tax|page|no|id)\b)"
+    r"([a-z]{0,2}[0-9]{2,5}[a-z0-9]{0,4}(?:-[a-z0-9]+)?)\b",
     re.I,
 )
 _BARE_ALLOY_GRADE_RE = re.compile(
-    r"\b(?:(ss304l?|ss316l?|ss316ti|ss321|ss347|ss410|ss420|ss430|ss904l|aisi304l?|aisi316l?)"
-    r"|(304l|316l|316ti|904l|f304l?|f316l?|cf8m?|wcb|a105|a182|a216|a351))\b",
+    r"\b(?:(ss304l?|ss316l?|ss316ti|ss321|ss347|ss410|ss420|ss430|ss904l|aisi304l?|aisi316l?|aisi317l?)"
+    r"|(304l|316l|316ti|904l|f304l?|f316l?|cf8m?|wcb|a105|a182|a216|a351|a312))\b",
     re.I,
 )
 
 
 def _extract_material_specs(text: str) -> set[str]:
-    """Extract canonical base material and separator-insensitive alloy/grade identifiers."""
+    """Extract canonical base material and separator/Unicode-normalized alloy/grade identifiers."""
     out: set[str] = set()
-    lowered = text.casefold()
+    lowered = _normalize_spec_text(text)
     for word in re.findall(r"[a-z]+", lowered):
         canon = _MATERIAL_ALIASES.get(word, word)
         if canon in _BASE_MATERIALS:
@@ -708,10 +726,10 @@ def _parse_dn_mm_specs(text: str) -> set[Fraction]:
 
 
 def _item_grounded(text: str, sku_id: str, po_line: dict) -> bool:
-    lower_name = po_line["sku_name"].casefold()
-    allowed_catalog = " ".join([lower_name, *(a.casefold() for a in po_line["sku_aliases"])])
-    lower_text = text.casefold()
-    clean_dim_text = re.sub(rf"(?<![\w-]){re.escape(sku_id.casefold())}(?![\w-])", " ", lower_text)
+    lower_name = _normalize_spec_text(po_line["sku_name"])
+    allowed_catalog = _normalize_spec_text(" ".join([po_line["sku_name"], *po_line["sku_aliases"]]))
+    lower_text = _normalize_spec_text(text)
+    clean_dim_text = re.sub(rf"(?<![\w-]){re.escape(_normalize_spec_text(sku_id))}(?![\w-])", " ", lower_text)
     clean_dim_text = _MONETARY_AMOUNT_STRIP_RE.sub(" ", clean_dim_text)
     clean_model_text = _SPEC_NOISE_RE.sub(" ", clean_dim_text)
 
@@ -741,6 +759,9 @@ def _item_grounded(text: str, sku_id: str, po_line: dict) -> bool:
     allowed_materials = _extract_material_specs(allowed_catalog)
     text_materials = _extract_material_specs(clean_dim_text)
     if name_materials and text_materials and not (text_materials <= allowed_materials):
+        return False
+    text_grades = {m for m in text_materials if m.startswith("grade:")}
+    if text_grades and not (text_grades <= allowed_materials):
         return False
 
     for label in (sku_id, *po_line["sku_aliases"]):
@@ -2117,32 +2138,61 @@ def _evaluate_in_tx(cur, job_id, tenant_id, fencing_token, scrub, extraction, co
             )
         )
         if bad_evidence:
-            idx = scrub.raw_text.find(bad_evidence)
-            if idx >= 0 and not any(s.get("start") == idx for s in verified_spans):
-                bad_acct_span = [idx, idx + len(bad_evidence)]
-                verified_spans.append({
-                    "field": "unregistered_bank_account",
-                    "quote": bad_evidence,
-                    "start": idx,
-                    "end": idx + len(bad_evidence),
-                    "verified": True,
-                    "severity": "danger",
-                })
-            elif idx < 0:
-                for m in [*scrub.mappings, *scrub.quarantined_directives]:
-                    raw_val = scrub.token_to_raw.get(m.token, m.raw_value)
-                    if normalize_bank_ref(raw_val) == bad_evidence or bad_evidence in scrub.raw_text[m.start:m.end]:
-                        if not any(s.get("start") == m.start for s in verified_spans):
-                            bad_acct_span = [m.start, m.end]
-                            verified_spans.append({
-                                "field": "unregistered_bank_account",
-                                "quote": scrub.raw_text[m.start:m.end],
-                                "start": m.start,
-                                "end": m.end,
-                                "verified": True,
-                                "severity": "danger",
-                            })
-                        break
+            matched_det = None
+            ev_alnum = re.sub(r"[^A-Za-z0-9]+", "", bad_evidence).upper()
+            for det in getattr(scrub, "financial_detections", ()):
+                det_alnum = re.sub(r"[^A-Za-z0-9]+", "", det.raw_value).upper()
+                if (
+                    det.canonical == bad_evidence
+                    or det.raw_value == bad_evidence
+                    or (ev_alnum and (det.canonical.upper() == ev_alnum or det_alnum == ev_alnum))
+                ):
+                    matched_det = det
+                    break
+
+            span_start: int | None = None
+            span_end: int | None = None
+            span_quote: str | None = None
+            if matched_det is not None:
+                span_start = matched_det.start
+                span_end = matched_det.end
+                span_quote = scrub.raw_text[span_start:span_end]
+            else:
+                idx = scrub.raw_text.find(bad_evidence)
+                if idx >= 0:
+                    span_start = idx
+                    span_end = idx + len(bad_evidence)
+                    span_quote = bad_evidence
+                else:
+                    for m in [*scrub.mappings, *scrub.quarantined_directives]:
+                        raw_val = scrub.token_to_raw.get(m.token, m.raw_value)
+                        raw_alnum = re.sub(r"[^A-Za-z0-9]+", "", raw_val).upper()
+                        if (
+                            normalize_bank_ref(raw_val) == bad_evidence
+                            or (ev_alnum and raw_alnum == ev_alnum)
+                            or bad_evidence in scrub.raw_text[m.start:m.end]
+                        ):
+                            span_start = m.start
+                            span_end = m.end
+                            span_quote = scrub.raw_text[m.start:m.end]
+                            break
+
+            if span_start is not None and span_end is not None and span_quote is not None:
+                bad_acct_span = [span_start, span_end]
+                existing_span = next((s for s in verified_spans if s.get("start") == span_start), None)
+                if existing_span is not None:
+                    existing_span["field"] = "unregistered_bank_account"
+                    existing_span["severity"] = "danger"
+                    existing_span["verified"] = True
+                else:
+                    verified_spans.append({
+                        "field": "unregistered_bank_account",
+                        "quote": span_quote,
+                        "start": span_start,
+                        "end": span_end,
+                        "verified": True,
+                        "severity": "danger",
+                    })
         if suspicious_accts:
             b_detail = f"Requested account {_mask_acct(suspicious_accts[0])} conflicts with verified registry {vendor['verified_bank_label']}"
         elif suspicious_ifscs:
@@ -2470,11 +2520,13 @@ def _evaluate_in_tx(cur, job_id, tenant_id, fencing_token, scrub, extraction, co
         summary = f"{_quantity_label(shortfall, base_unit)} undelivered and unverified bank account {_mask_acct(suspicious_accts[0] if suspicious_accts else '')} requested."
     elif not b_ok:
         reason = "UNREGISTERED_BANK_ACCOUNT"
-        summary = (
-            f"Requested remittance account {_mask_acct(suspicious_accts[0])} does not match supplier registry."
-            if suspicious_accts
-            else f"Requested remittance IFSC {suspicious_ifscs[0]} does not match supplier registry."
-        )
+        if suspicious_accts:
+            summary = f"Requested remittance account {_mask_acct(suspicious_accts[0])} does not match supplier registry."
+        elif suspicious_ifscs:
+            summary = f"Requested remittance IFSC {suspicious_ifscs[0]} does not match supplier registry."
+        else:
+            amb_ref = ambiguous_bank_fields[0] if ambiguous_bank_fields else "unverified bank field"
+            summary = f"Ambiguous or partially masked remittance bank field ({amb_ref}) does not match supplier registry."
     elif dup_auth:
         reason = "DUPLICATE_INVOICE_REPLAY"
         summary = f"Invoice {inv_no_raw} already settled; duplicate payout blocked."

@@ -516,6 +516,56 @@ def init_db() -> bool:
                     );
                     $fn$;
 
+                    CREATE OR REPLACE FUNCTION {sch}.get_sandbox_job_status(
+                        p_tenant_id TEXT,
+                        p_job_id UUID
+                    ) RETURNS JSONB
+                    LANGUAGE sql
+                    STABLE
+                    SECURITY DEFINER
+                    SET search_path = pg_catalog, {sch}, pg_temp
+                    AS $fn$
+                    WITH j AS (
+                        SELECT job_id, tenant_id, status, fencing_token, attempt_count, provider_attempts, updated_at
+                        FROM {sch}.verification_jobs
+                        WHERE job_id = p_job_id
+                    ),
+                    st AS (
+                        SELECT COALESCE(
+                            pg_catalog.bool_or(NOT s.is_demo OR s.expires_at IS NULL OR s.expires_at > NOW()),
+                            FALSE
+                        ) AS active
+                        FROM {sch}.sandbox_tenants s
+                        JOIN j ON j.tenant_id = s.tenant_id
+                    ),
+                    spans_cnt AS (
+                        SELECT COUNT(*)::bigint AS cnt
+                        FROM {sch}.ops_trace_spans
+                        WHERE job_id = p_job_id
+                    )
+                    SELECT COALESCE(
+                        (
+                            SELECT CASE
+                                WHEN NOT (SELECT active FROM st) THEN pg_catalog.jsonb_build_object('access', 'not_found')
+                                WHEN p_tenant_id IS NULL OR j.tenant_id <> p_tenant_id THEN pg_catalog.jsonb_build_object('access', 'forbidden')
+                                ELSE pg_catalog.jsonb_build_object(
+                                    'access', 'ok',
+                                    'job_id', j.job_id,
+                                    'status', j.status,
+                                    'fencing_token', j.fencing_token,
+                                    'attempt_count', j.attempt_count,
+                                    'provider_attempts', j.provider_attempts,
+                                    'spans_count', (SELECT cnt FROM spans_cnt),
+                                    'updated_at', j.updated_at
+                                )
+                            END
+                            FROM j
+                            LIMIT 1
+                        ),
+                        pg_catalog.jsonb_build_object('access', 'not_found')
+                    );
+                    $fn$;
+
                     CREATE OR REPLACE FUNCTION {sch}.get_api_health_and_metrics()
                     RETURNS JSONB
                     LANGUAGE sql
@@ -528,14 +578,14 @@ def init_db() -> bool:
                             SELECT COUNT(*) FROM {sch}.verification_jobs vj
                             JOIN {sch}.sandbox_tenants st ON st.tenant_id = vj.tenant_id
                             WHERE st.is_demo IS TRUE
-                              AND vj.status = 'QUEUED' AND vj.preset <> 'crash_recovery_test'
+                              AND vj.status = 'QUEUED' AND vj.preset NOT IN ('crash_recovery_test', 'holdout_security_eval')
                               AND vj.created_at < NOW() - INTERVAL '30 seconds'
                         ),
                         'expired_processing_jobs', (
                             SELECT COUNT(*) FROM {sch}.verification_jobs vj
                             JOIN {sch}.sandbox_tenants st ON st.tenant_id = vj.tenant_id
                             WHERE st.is_demo IS TRUE
-                              AND vj.status = 'PROCESSING' AND vj.preset <> 'crash_recovery_test'
+                              AND vj.status = 'PROCESSING' AND vj.preset NOT IN ('crash_recovery_test', 'holdout_security_eval')
                               AND (vj.lease_until IS NULL OR vj.lease_until < pg_catalog.clock_timestamp() - INTERVAL '30 seconds')
                         ),
                         'production_queue_unhealthy', (
@@ -543,7 +593,7 @@ def init_db() -> bool:
                                 SELECT 1 FROM {sch}.verification_jobs vj
                                 JOIN {sch}.sandbox_tenants st ON st.tenant_id = vj.tenant_id
                                 WHERE st.is_demo IS FALSE
-                                  AND vj.preset <> 'crash_recovery_test'
+                                  AND vj.preset NOT IN ('crash_recovery_test', 'holdout_security_eval')
                                   AND (
                                       (vj.status = 'QUEUED' AND vj.created_at < NOW() - INTERVAL '30 seconds')
                                       OR (vj.status = 'PROCESSING' AND (vj.lease_until IS NULL OR vj.lease_until < pg_catalog.clock_timestamp() - INTERVAL '30 seconds'))
@@ -798,12 +848,14 @@ def init_db() -> bool:
                         TEXT, UUID, TEXT, TEXT, TEXT, BOOLEAN, BOOLEAN, TEXT, TEXT, TEXT, TEXT, UUID, DOUBLE PRECISION, BIGINT, BIGINT
                     ) FROM PUBLIC;
                     REVOKE EXECUTE ON FUNCTION {sch}.get_sandbox_job_bundle(TEXT, UUID) FROM PUBLIC;
+                    REVOKE EXECUTE ON FUNCTION {sch}.get_sandbox_job_status(TEXT, UUID) FROM PUBLIC;
                     REVOKE EXECUTE ON FUNCTION {sch}.get_api_health_and_metrics() FROM PUBLIC;
                     GRANT USAGE ON SCHEMA {sch} TO payproof_api;
                     GRANT EXECUTE ON FUNCTION {sch}.enqueue_sandbox_verification(
                         TEXT, UUID, TEXT, TEXT, TEXT, BOOLEAN, BOOLEAN, TEXT, TEXT, TEXT, TEXT, UUID, DOUBLE PRECISION, BIGINT, BIGINT
                     ) TO payproof_api;
                     GRANT EXECUTE ON FUNCTION {sch}.get_sandbox_job_bundle(TEXT, UUID) TO payproof_api;
+                    GRANT EXECUTE ON FUNCTION {sch}.get_sandbox_job_status(TEXT, UUID) TO payproof_api;
                     GRANT EXECUTE ON FUNCTION {sch}.get_api_health_and_metrics() TO payproof_api;
 
                     REVOKE ALL ON ALL TABLES IN SCHEMA {sch} FROM payproof_worker;
@@ -1139,6 +1191,7 @@ def _assert_runtime_privileges(cur, schema_name: str) -> None:
     expected_api_sigs = {
         "enqueue_sandbox_verification(text, uuid, text, text, text, boolean, boolean, text, text, text, text, uuid, double precision, bigint, bigint)",
         "get_sandbox_job_bundle(text, uuid)",
+        "get_sandbox_job_status(text, uuid)",
         "get_api_health_and_metrics()",
     }
     cur.execute(

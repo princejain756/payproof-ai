@@ -133,6 +133,18 @@ export interface VerificationRunBundle {
 export interface RunReceipt {
   job_id: string;
   receipt_scope: "redacted";
+  receipt_policy?: string;
+  receipt_anonymity?: string;
+}
+
+export interface RunStatusResponse {
+  job_id: string;
+  status: string;
+  fencing_token: number;
+  attempt_count: number;
+  provider_attempts: number;
+  spans_count: number;
+  updated_at: string | null;
 }
 
 export interface SelfTestCheck {
@@ -290,12 +302,14 @@ export async function postRun(params: {
     throw new Error(`Run failed with status ${res.status}`);
   }
   let bundle: VerificationRunBundle = await res.json();
+  let currentStatus = bundle.status;
   const terminal = new Set(["AUTHORIZED", "BLOCKED", "HELD_UPSTREAM_DEGRADED"]);
   const deadline = Date.now() + 90000;
-  while (!terminal.has(bundle.status) && Date.now() < deadline) {
+  while (!terminal.has(currentStatus) && Date.now() < deadline) {
     await new Promise((r) => setTimeout(r, 750));
     try {
-      bundle = await getRunById(bundle.job_id, params.sandboxId);
+      const statusRow = await getRunStatus(bundle.job_id, params.sandboxId);
+      currentStatus = statusRow.status;
     } catch {
       throw new PendingRunError(
         `Outcome unconfirmed while checking job ${bundle.job_id.slice(0, 8)}; retry or refresh this run before resubmitting`,
@@ -304,14 +318,25 @@ export async function postRun(params: {
       );
     }
   }
-  if (!terminal.has(bundle.status)) {
+  if (!terminal.has(currentStatus)) {
     throw new PendingRunError(
       `Verification still processing for job ${bundle.job_id.slice(0, 8)} after 90s; click Refresh or Retry to inspect status`,
       bundle.job_id,
       params.sandboxId
     );
   }
+  if (bundle.status !== currentStatus) {
+    bundle = await getRunById(bundle.job_id, params.sandboxId);
+  }
   return bundle;
+}
+
+export async function getRunStatus(jobId: string, tenantId: string): Promise<RunStatusResponse> {
+  const res = await fetch(`/api/runs/${encodeURIComponent(jobId)}/status`, {
+    headers: { "X-Sandbox-Run-Id": tenantId },
+  });
+  if (!res.ok) throw new Error(`Failed loading status for run ${jobId}`);
+  return res.json();
 }
 
 export async function getRunById(jobId: string, tenantId: string): Promise<VerificationRunBundle> {

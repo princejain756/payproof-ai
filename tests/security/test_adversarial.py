@@ -240,12 +240,13 @@ def test_invoice_defects_fail_closed_without_any_debit(defect, invariant):
 @pytest.mark.asyncio
 async def test_run_receipt_and_events_require_live_matching_tenant(monkeypatch):
     from httpx import ASGITransport, AsyncClient
+    import main as main_mod
     from main import app
 
     monkeypatch.setenv("RUN_SYNC_IN_TEST", "true")
     tenant_id = f"sec-owner-{uuid.uuid4().hex[:8]}"
     headers = {"X-Sandbox-Run-Id": tenant_id}
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+    async with AsyncClient(transport=ASGITransport(app=main_mod.app), base_url="http://test") as client:
         created = await client.post("/api/runs", headers=headers, json={"preset": "structured_fastpath"})
         assert created.status_code == 200
         job_id = created.json()["job_id"]
@@ -335,6 +336,7 @@ def test_ten_digit_bank_account_on_remit_line_never_loses_to_phone_classificatio
 @pytest.mark.asyncio
 async def test_r21_redacted_receipt_strict_allowlist_and_zero_leak(monkeypatch):
     from httpx import ASGITransport, AsyncClient
+    import main as main_mod
     from main import app
 
     monkeypatch.setenv("RUN_SYNC_IN_TEST", "true")
@@ -354,7 +356,7 @@ async def test_r21_redacted_receipt_strict_allowlist_and_zero_leak(monkeypatch):
         return paths
 
     allowed_paths = {
-        "job_id", "status", "receipt_scope", "receipt_policy", "commit_sha", "policy_version",
+        "job_id", "status", "receipt_scope", "receipt_policy", "receipt_anonymity", "commit_sha", "policy_version",
         "trace_id", "fencing_token", "attempt_count", "provider_attempts", "provider_request_id",
         "prompt_tokens", "completion_tokens", "billed_usd", "estimated_tariff_usd",
         "verdict", "verdict.status", "verdict.reason_code", "verdict.authorized_amount_minor",
@@ -369,7 +371,7 @@ async def test_r21_redacted_receipt_strict_allowlist_and_zero_leak(monkeypatch):
         "spans[].status", "spans[].duration_ms", "spans[].otlp_delivery_status", "spans[].created_at",
     }
 
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+    async with AsyncClient(transport=ASGITransport(app=main_mod.app), base_url="http://test") as client:
         for preset_payload in (
             {"preset": "structured_fastpath"},
             {"preset": "custom", "raw_text": "TAX INVOICE #INV-R21-BLK\nFrom: Sharma Industrial Supplies Pvt. Ltd. (GSTIN: 27AABCS1429B1Z5)\nPurchase Order Reference: PO-7782\nAccount Ref: [12/34/56/78/90/12]\nIFSC: ICIC0009182\nGrand Total Due: INR 2,48,508.00\n"},
@@ -382,7 +384,8 @@ async def test_r21_redacted_receipt_strict_allowlist_and_zero_leak(monkeypatch):
             assert r.status_code == 200
             body = r.json()
             assert body["receipt_scope"] == "redacted"
-            assert body["receipt_policy"] == "shareable_redacted_v1"
+            assert body["receipt_policy"] == "shareable_redacted_pseudonymized_v1"
+            assert body["receipt_anonymity"] == "pseudonymized_audit_correlation"
             paths = _collect_key_paths(body)
             assert paths <= allowed_paths, f"Unexpected receipt fields: {paths - allowed_paths}"
 
@@ -403,40 +406,93 @@ async def test_r21_redacted_receipt_strict_allowlist_and_zero_leak(monkeypatch):
             ):
                 assert secret_or_internal not in r.text, f"Leaked {secret_or_internal} in redacted receipt"
 
+        # Untrusted/malformed external provider_request_id containing whitespace or PII must sanitize to None
+        dirty_receipt = main_mod._serialize_redacted_receipt(
+            {
+                "job_id": uuid.uuid4(),
+                "status": "AUTHORIZED",
+                "commit_sha": "test",
+                "policy_version": "test",
+                "trace_id": "bad trace id",
+                "fencing_token": 1,
+                "attempt_count": 1,
+                "provider_attempts": 1,
+                "provider_request_id": "req\n409281734201 @evil",
+                "prompt_tokens": 10,
+                "completion_tokens": 5,
+                "billed_usd": 0.0,
+                "estimated_tariff_usd": 0.0,
+            },
+            None,
+            None,
+            [],
+        )
+        assert dirty_receipt["provider_request_id"] is None
+        assert dirty_receipt["trace_id"] is None
+
 
 @pytest.mark.asyncio
-async def test_r21_async_health_live_responsive_under_db_lock_contention(monkeypatch):
+async def test_r22_async_health_live_responsive_under_real_blocked_io_and_atomic_sse(monkeypatch):
     import asyncio
     import time
     import psycopg
     from httpx import ASGITransport, AsyncClient
-    from main import app
+    import main as main_mod
     from payproof.ledger.db import get_dsn
 
-    tid = f"sec-r21-lock-{uuid.uuid4().hex[:8]}"
+    tid = f"sec-r22-io-{uuid.uuid4().hex[:8]}"
     headers = {"X-Sandbox-Run-Id": tid}
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+    orig_load_status = main_mod._load_job_status
+
+    def slow_blocked_status(job_id: str, tenant_access=None):
+        with psycopg.connect(get_dsn()) as slow_conn:
+            slow_conn.execute("SELECT pg_sleep(0.35)")
+        return orig_load_status(job_id, tenant_access)
+
+    async with AsyncClient(transport=ASGITransport(app=main_mod.app), base_url="http://test") as client:
         created = await client.post("/api/runs", headers=headers, json={"preset": "structured_fastpath"})
         assert created.status_code == 200
         jid = created.json()["job_id"]
 
-        # Hold an exclusive row lock in a separate connection to force blocking inside DB call
-        with psycopg.connect(get_dsn(), autocommit=False) as lock_conn:
-            lock_conn.execute("SET lock_timeout = '5s'")
-            lock_conn.execute("SELECT job_id FROM verification_jobs WHERE job_id = %s FOR UPDATE", (jid,))
+        # 1. Real blocking DB I/O (pg_sleep) in /api/runs/{id}/status must NOT block concurrent /health/live event loop
+        monkeypatch.setattr(main_mod, "_load_job_status", slow_blocked_status)
+        t_live_start = time.perf_counter()
 
-            status_res = await client.get(f"/api/runs/{jid}/status", headers=headers)
-            assert status_res.status_code == 200
-            assert status_res.json()["status"] in ("QUEUED", "PROCESSING", "AUTHORIZED")
-
-            # Verify /health/live stays non-blocked on event loop concurrently
+        async def _probe_live_during_sleep():
+            await asyncio.sleep(0.05)
             t0 = time.perf_counter()
-            r_status, r_live = await asyncio.gather(
-                client.get(f"/api/runs/{jid}/status", headers=headers),
-                client.get("/health/live"),
-            )
-            elapsed_ms = (time.perf_counter() - t0) * 1000.0
-            assert r_status.status_code == 200
-            assert r_live.status_code == 200
-            assert elapsed_ms < 250.0, f"Event loop stalled: {elapsed_ms:.1f}ms"
-            lock_conn.rollback()
+            rl = await client.get("/health/live")
+            return rl.status_code, (time.perf_counter() - t0) * 1000.0
+
+        r_status, (live_code, live_ms) = await asyncio.gather(
+            client.get(f"/api/runs/{jid}/status", headers=headers),
+            _probe_live_during_sleep(),
+        )
+        total_ms = (time.perf_counter() - t_live_start) * 1000.0
+        assert r_status.status_code == 200
+        assert live_code == 200
+        assert total_ms >= 300.0
+        assert live_ms < 80.0, f"/health/live blocked during DB I/O: {live_ms:.1f}ms"
+        monkeypatch.undo()
+
+        # 2. R21-P2-02: Concurrent SSE admission reserves capacity atomically BEFORE awaiting DB I/O
+        orig_load_bundle = main_mod._load_job_bundle
+
+        def slow_bundle(*args, **kwargs):
+            time.sleep(0.25)
+            return orig_load_bundle(*args, **kwargs)
+
+        monkeypatch.setattr(main_mod, "MAX_SSE_PER_IP", 2)
+        monkeypatch.setattr(main_mod, "_load_job_bundle", slow_bundle)
+        main_mod._sse_active = 0
+        main_mod._sse_ip_counts.clear()
+
+        sse_results = await asyncio.gather(
+            *[client.get(f"/api/runs/{jid}/events", headers=headers) for _ in range(5)]
+        )
+        ok_count = sum(1 for res in sse_results if res.status_code == 200)
+        too_many = sum(1 for res in sse_results if res.status_code == 429)
+        assert ok_count == 2, f"Expected strictly 2 concurrent SSE streams admitted, got {ok_count}"
+        assert too_many == 3, f"Expected 3 excess streams rejected with 429, got {too_many}"
+        assert main_mod._sse_active == 0
+        assert main_mod._sse_ip_counts == {}

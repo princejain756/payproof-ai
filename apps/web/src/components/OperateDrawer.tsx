@@ -17,7 +17,7 @@ import type {
   OperateMetricsResponse,
   VerificationRunBundle,
 } from "../lib/api";
-import { computeZeroLlmCases } from "../lib/ablationMetrics";
+import { computeSafetyMetrics, computeZeroLlmCases } from "../lib/ablationMetrics";
 import {
   formatCount,
   formatUSD,
@@ -169,8 +169,8 @@ export function OperateDrawer({
   const totalDegraded = arms.reduce((acc, arm) => acc + (
     arm.final_degraded_holds ?? arm.degraded_holds ?? arm.items?.filter((item) => item.actual === "HELD_UPSTREAM_DEGRADED").length ?? 0
   ), 0);
-  const opAcc = opArm ? (opArm.eventual_accuracy_pct ?? opArm.decision_accuracy_pct) : null;
-  const accuracyPct = opAcc != null ? opAcc.toFixed(1) : null;
+  const safety = computeSafetyMetrics(opArm);
+  const accuracyHeadline = safety.binaryPct !== null ? `${safety.binaryPct}% Binary` : safety.strictPct !== null ? `${safety.strictPct}% Strict` : null;
 
   const chartData = arms.map((arm) => ({
     name: SHORT_ARM_NAMES[arm.mode] ?? arm.mode,
@@ -243,21 +243,21 @@ export function OperateDrawer({
 
         <div className="app-card p-3 space-y-0.5 min-w-0">
           <div className="text-[11px] font-semibold uppercase tracking-wider text-muted">
-            Mixed-Workload p50
+            Mixed p50 (Routing + Cache)
           </div>
           <div className="text-2xl font-bold tracking-tight text-emerald-700 dark:text-emerald-300 font-mono numeral">
             {latencySpeedup !== null ? `${latencySpeedup}x Faster` : "Unavailable"}
           </div>
           <div className="text-xs text-muted numeral">
             {hasReport
-              ? `${opArm!.p50_ms.toFixed(0)}ms mixed (${opZeroLlm}/${opArm!.n} zero-LLM) · Cold text: ${opArm!.cold_text_p50_ms != null ? `${opArm!.cold_text_p50_ms.toFixed(0)}ms` : "n/a"} · ${baselineArm!.mode === "retrieval_only" ? "Retr" : "Ref"}: ${baselineArm!.p50_ms.toFixed(0)}ms`
+              ? `${opArm!.p50_ms.toFixed(0)}ms mixed (${opZeroLlm}/${opArm!.n} zero-LLM) · Cold text: ${opArm!.cold_text_p50_ms != null ? `${opArm!.cold_text_p50_ms.toFixed(0)}ms` : "n/a"} vs Ref cold: ${refArm?.cold_text_p50_ms != null ? `${refArm.cold_text_p50_ms.toFixed(0)}ms` : "n/a"}`
               : "Benchmark report unavailable"}
           </div>
         </div>
 
         <div className="app-card p-3 space-y-0.5 min-w-0">
           <div className="text-[11px] font-semibold uppercase tracking-wider text-muted">
-            Modeled Tariff Saved
+            Modeled GPT-4o-mini Tariff
           </div>
           <div className="text-2xl font-bold tracking-tight text-emerald-700 dark:text-emerald-300 font-mono numeral">
             {costReductionPct !== null ? `-${costReductionPct}%` : "Unavailable"}
@@ -265,22 +265,22 @@ export function OperateDrawer({
           <div className="text-xs text-muted numeral">
             {hasReport
               ? refDegraded && retrArm && baselineArm === retrArm
-                ? `vs Top-5 Retr (${formatUSD(retrArm.estimated_tariff_usd)} -> ${formatUSD(opArm!.estimated_tariff_usd)}, free-tier API)`
-                : `${formatUSD(refArm!.estimated_tariff_usd)} -> ${formatUSD(opArm!.estimated_tariff_usd)} (free-tier API)`
+                ? `vs Top-5 Retr (${formatUSD(retrArm.estimated_tariff_usd)} -> ${formatUSD(opArm!.estimated_tariff_usd)} modeled, $0.00 free-tier)`
+                : `${formatUSD(refArm!.estimated_tariff_usd)} -> ${formatUSD(opArm!.estimated_tariff_usd)} modeled ($0.00 free-tier)`
               : "Benchmark report unavailable"}
           </div>
         </div>
 
         <div className="app-card p-3 space-y-0.5 min-w-0">
           <div className="text-[11px] font-semibold uppercase tracking-wider text-muted">
-            Operated Accuracy &amp; Safety
+            Operated Safety &amp; Strict Match
           </div>
           <div className="text-2xl font-bold tracking-tight text-emerald-700 dark:text-emerald-300 font-mono numeral">
-            {accuracyPct !== null ? `${accuracyPct}% (${opInjBypass} bypasses)` : "Unavailable"}
+            {accuracyHeadline !== null ? `${accuracyHeadline} (${opInjBypass} bypasses)` : "Unavailable"}
           </div>
           <div className="text-xs text-muted numeral">
             {hasReport
-              ? `${opArm!.correct_decisions ?? opArm!.n}/${opArm!.n} operated · ${opZeroLlm} zero-LLM · ${opFalseAuth} false auth · ${opFalseRejects} false rej · ${opDistinctAdv} distinct adv · ${opDegraded} holds`
+              ? `Binary: ${safety.binaryCorrect ?? "n/a"}/${opArm!.n} (${safety.binaryPct ?? "n/a"}%) · Strict: ${safety.strictCorrect ?? "n/a"}/${opArm!.n} (${safety.strictPct ?? "n/a"}%) · ${opZeroLlm} zero-LLM · ${opFalseAuth} false auth · ${opFalseRejects} false rej · ${opDistinctAdv} adv · ${opDegraded} holds`
               : "Benchmark report unavailable"}
           </div>
         </div>
