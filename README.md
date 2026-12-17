@@ -4,7 +4,7 @@
 
 - **Live Firewall:** https://payproof.prince.sh
 - **Walkthrough Video:** https://youtu.be/YzjR4uFNjhg
-- **Infriqa Managed Studio:** `Session 872120d1` (`ext-mx9evr6c` / `PayProof Production`, OTLP `HTTP 201 Created`)
+- **Infriqa Managed Studio & AI Ops:** `Session 872120d1` (`ext-mx9evr6c` / `PayProof Production`) + attested AI Operations agent `payproof-firewall` (`agent-160e681a3a58` bound to `payproof-ai`, `100%` OTel match across `22` tagged spans / `6` traces, OTLP `HTTP 201 Created`)
 - **Verified Code Baseline (`d5100ce`):** [Code CI `47589941167`](https://github.com/princejain756/payproof-ai/actions/runs/47589941167) (`289/289` pytest + isolated non-superuser `payproof_worker` `80/80` holdout Artifact [`15962800289`](https://github.com/princejain756/payproof-ai/actions/runs/47589941167/artifacts/15962800289))
 
 [![PayProof Walkthrough Video](docs/assets/payproof-video-thumbnail.png)](https://youtu.be/YzjR4uFNjhg)
@@ -35,6 +35,12 @@ flowchart LR
 
 ![PayProof Live Firewall Blocking Overbill and Bank Swap](docs/assets/payproof-live-console.png)
 
+### Infriqa AI Operations OTel Attestation (`payproof-firewall`, `100%` Match)
+
+![Infriqa AI Operations Attested OTel Verification for payproof-firewall](docs/assets/infriqa-ai-ops-verified.png)
+
+*Live Infriqa AI Operations console showing `payproof-firewall` (`agent-160e681a3a58`, `mistral` / `ministral-14b-latest`) attested and bound to `payproof-ai` (`TRACES (24H): 6`, `TAGGED SPANS: 22`, `MATCH RATE: 100%` across `/api/runs` and `/api/capabilities` OTLP `HTTP 201` ingestion).*
+
 ## How It Works (5-Second View)
 
 | Stage | Responsibility | Failure Guard |
@@ -42,7 +48,7 @@ flowchart LR
 | 1. PII & Directive Scrubber (`scrubber.py`) | Tokenizes sensitive GSTIN, IFSC, IBAN, and bank-account spans across unstructured invoices and `\uXXXX`-decoded JSON `payproof.edi.invoice.v1` feeds using interval-union sweeping while recording exact raw `FinancialSpan` offsets. | Quarantines prompt-injection footers into `[QUARANTINED_DIRECTIVE_n]` and captures nested wrappers, multiline headers, and repeated-separator malformed accounts without leaking tails into prompts or telemetry. |
 | 2. Router & Retriever (`extractor.py`) | Routes valid structured EDI invoices deterministically (0 LLM tokens), checks a tenant-scoped SHA-256 replay cache, and prunes the `250`-SKU catalog via PostgreSQL `pg_trgm` top-5 matching for cold unstructured bills. | Rejects malformed, duplicate-key, or adjustment-conflicting EDI envelopes pre-inference as `MALFORMED_EDI_ENVELOPE`, enforces durable per-tenant `120/24h` quotas, and holds cleanly on `HELD_UPSTREAM_DEGRADED`. |
 | 3. Single-Tx Settlement Kernel (`kernel.py`, `db.py`) | Evaluates all seven invariants (`A = S ∧ P ∧ R ∧ M ∧ B ∧ U ∧ E`) inside one `FOR UPDATE` row-locked, `clock_timestamp()` lease-fenced PostgreSQL transaction using exact integer minor units (`Decimal`) and `Fraction` quantities. | Separates bootstrap DDL (`payproof`), zero-table API RPCs (`payproof_api`), and non-superuser DML (`payproof_worker`), locking `authorized_amount_minor` at `0` on short shipments, grade mismatches (`SS316`/`AISI 317`/`316L`), or unregistered bank swaps. |
-| 4. Bounded Causal OTLP Writer (`worker.py`) | Writes `FOR UPDATE` + post-lock lease-revalidated local `ops_trace_spans`, preserves root enqueue `parentSpanId`, redacts sensitive spans before export, and drains bounded `24h` retries off the settlement critical path to Infriqa (`/otel-json`). | Preserves exact `http_200`/`201`/`202` delivery telemetry, rejects `partialSuccess.rejectedSpans` silently passing, and proves compatibility across adjacent-commit (`HEAD~1`) rollback in CI. |
+| 4. Bounded Causal OTLP Writer (`worker.py`, `otlp.py`) | Writes `FOR UPDATE` + post-lock lease-revalidated local `ops_trace_spans`, preserves root enqueue `parentSpanId`, attaches Infriqa Phase 2 OTel tags (`application_id`, `agent_id`, `ai.agent.workflow`, `service.name`, `environment`, `attribution_method`, `gateway.route`) and `gen_ai.*` token attributes, redacts sensitive spans before export, and drains bounded `24h` retries to Infriqa (`/otel-json`). | Preserves exact `http_200`/`201`/`202` delivery telemetry, rejects `partialSuccess.rejectedSpans` silently passing, and proves compatibility across adjacent-commit (`HEAD~1`) rollback in CI. |
 
 Full parser grammars, helper specifications, PostgreSQL RPC contracts, and IAM grants are documented in [ARCHITECTURE.md](docs/ARCHITECTURE.md) and [THREAT_MODEL.md](docs/THREAT_MODEL.md).
 

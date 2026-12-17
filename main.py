@@ -29,6 +29,7 @@ from payproof.fixtures_data import (
 )
 from payproof.ledger.db import close_pool, db_conn, has_pg_trgm, init_db
 from payproof.ledger.seed import ensure_catalog_seeded
+from payproof.telemetry.otlp import infriqa_otel_identity, infriqa_otlp_headers
 from payproof.worker import (
     CRASH_PROBE_PRESET,
     HOLDOUT_EVAL_PRESET,
@@ -709,14 +710,17 @@ async def capabilities(request: Request):
         else:
             try:
                 now_ns = time.time_ns()
+                identity = infriqa_otel_identity()
+                res_attrs = [{"key": k, "value": {"stringValue": v}} for k, v in identity.items()]
+                span_attrs = [
+                    *res_attrs,
+                    {"key": "gateway.route", "value": {"stringValue": "/api/capabilities"}},
+                    {"key": "probe", "value": {"stringValue": "capabilities"}},
+                ]
                 probe_payload = {
                     "resourceSpans": [
                         {
-                            "resource": {
-                                "attributes": [
-                                    {"key": "service.name", "value": {"stringValue": "payproof-firewall"}},
-                                ]
-                            },
+                            "resource": {"attributes": res_attrs},
                             "scopeSpans": [
                                 {
                                     "scope": {"name": "payproof.capabilities", "version": "1.0.0"},
@@ -728,9 +732,7 @@ async def capabilities(request: Request):
                                             "kind": 1,
                                             "startTimeUnixNano": str(now_ns),
                                             "endTimeUnixNano": str(time.time_ns()),
-                                            "attributes": [
-                                                {"key": "probe", "value": {"stringValue": "capabilities"}},
-                                            ],
+                                            "attributes": span_attrs,
                                             "status": {"code": 1},
                                         }
                                     ],
@@ -739,8 +741,13 @@ async def capabilities(request: Request):
                         }
                     ]
                 }
+                headers = infriqa_otlp_headers()
                 async with httpx.AsyncClient(timeout=3.0) as client:
-                    r = await client.post(otlp_url, json=probe_payload)
+                    r = (
+                        await client.post(otlp_url, json=probe_payload, headers=headers)
+                        if headers
+                        else await client.post(otlp_url, json=probe_payload)
+                    )
                     otlp_status = f"http_{r.status_code}"
             except Exception as exc:
                 otlp_status = f"err:{type(exc).__name__}"

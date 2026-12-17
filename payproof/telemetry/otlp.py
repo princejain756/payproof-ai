@@ -20,6 +20,64 @@ _SENSITIVE_KEY_RE = re.compile(
 )
 
 
+def infriqa_otel_identity() -> dict[str, str]:
+    """Return attested Infriqa application and agent telemetry identity from environment."""
+    identity = {
+        "application_id": os.getenv("INFRIQA_APPLICATION_ID", "payproof-ai").strip() or "payproof-ai",
+        "service.name": os.getenv("INFRIQA_SERVICE_NAME", "payproof-firewall").strip() or "payproof-firewall",
+        "ai.agent.workflow": (
+            os.getenv("INFRIQA_WORKFLOW_NAME", "payproof-three-way-firewall").strip()
+            or "payproof-three-way-firewall"
+        ),
+        "deployment.environment": os.getenv("INFRIQA_ENVIRONMENT", "prod").strip() or "prod",
+        "environment": os.getenv("INFRIQA_ENVIRONMENT", "prod").strip() or "prod",
+        "attribution_method": "tagged",
+    }
+    agent_id = os.getenv("INFRIQA_AGENT_ID", "").strip()
+    if agent_id:
+        identity["agent_id"] = agent_id
+    return identity
+
+
+def infriqa_otlp_headers() -> dict[str, str]:
+    """Return optional Bearer auth headers when INFRIQA_OTLP_API_KEY is configured."""
+    token = os.getenv("INFRIQA_OTLP_API_KEY", "").strip()
+    return {"Authorization": f"Bearer {token}"} if token else {}
+
+
+def _to_otlp_attrs(mapping: dict[str, object]) -> list[dict]:
+    attrs = []
+    for k, v in mapping.items():
+        if isinstance(v, bool):
+            attrs.append({"key": str(k), "value": {"boolValue": v}})
+        elif isinstance(v, int):
+            attrs.append({"key": str(k), "value": {"intValue": str(v)}})
+        else:
+            attrs.append({"key": str(k), "value": {"stringValue": str(v)}})
+    return attrs
+
+
+def _genai_span_attrs(raw_attrs: dict) -> dict[str, object]:
+    """Add GenAI semantic convention attributes on inference spans for Infriqa token/cost attribution."""
+    out: dict[str, object] = {}
+    base_url = os.getenv("OPENAI_BASE_URL", "").lower()
+    if "prompt_tokens" in raw_attrs or "completion_tokens" in raw_attrs or "models_tried" in raw_attrs:
+        out["gen_ai.system"] = "mistral" if "mistral" in base_url else "openai"
+        models = raw_attrs.get("models_tried")
+        model_name = (
+            str(models[0])
+            if isinstance(models, list) and models and str(models[0]).strip()
+            else os.getenv("OPENAI_MODEL", "ministral-14b-latest").strip()
+        )
+        if model_name:
+            out["gen_ai.request.model"] = model_name
+        if raw_attrs.get("prompt_tokens") is not None:
+            out["gen_ai.usage.input_tokens"] = int(raw_attrs["prompt_tokens"])
+        if raw_attrs.get("completion_tokens") is not None:
+            out["gen_ai.usage.output_tokens"] = int(raw_attrs["completion_tokens"])
+    return out
+
+
 def sanitize_value(val, *, key_name: str | None = None):
     if key_name and _SENSITIVE_KEY_RE.search(key_name):
         return "[REDACTED]"
@@ -176,9 +234,23 @@ async def export_otlp_trace(
         except Exception as exc:
             logger.warning("OTLP parent span lookup failed for job %s: %s", job_id, exc)
 
+    identity = infriqa_otel_identity()
     otlp_spans = []
     for sp in spans:
         span_hex = str(sp["span_id"]).replace("-", "")[:16].ljust(16, "0")
+        raw_attrs = sp.get("attributes") or {}
+        sanitized_attrs = {
+            str(k): sanitize_value(v, key_name=str(k))
+            for k, v in raw_attrs.items()
+        }
+        merged_attrs: dict[str, object] = {
+            **identity,
+            "gateway.route": "/api/runs",
+            **_genai_span_attrs(raw_attrs),
+        }
+        for k, v in sanitized_attrs.items():
+            merged_attrs[k] = v if isinstance(v, (int, bool)) and k in ("prompt_tokens", "completion_tokens") else str(v)
+
         span_obj = {
             "traceId": trace_id.replace("-", "")[:32].ljust(32, "0"),
             "spanId": span_hex,
@@ -186,10 +258,7 @@ async def export_otlp_trace(
             "kind": 1,
             "startTimeUnixNano": str(sp["start_time_ns"]),
             "endTimeUnixNano": str(sp["end_time_ns"]),
-            "attributes": [
-                {"key": str(k), "value": {"stringValue": str(sanitize_value(v, key_name=str(k)))}}
-                for k, v in (sp.get("attributes") or {}).items()
-            ],
+            "attributes": _to_otlp_attrs(merged_attrs),
             "status": {"code": 1 if sp["status"] in ("ok", "passed") else 2},
         }
         if root_span_id and span_hex != root_span_id:
@@ -200,10 +269,7 @@ async def export_otlp_trace(
         "resourceSpans": [
             {
                 "resource": {
-                    "attributes": [
-                        {"key": "service.name", "value": {"stringValue": "payproof-firewall"}},
-                        {"key": "payproof.job_id", "value": {"stringValue": job_id}},
-                    ]
+                    "attributes": _to_otlp_attrs({**identity, "payproof.job_id": job_id})
                 },
                 "scopeSpans": [
                     {
@@ -215,10 +281,11 @@ async def export_otlp_trace(
         ]
     }
     raw_status = "err_Unknown"
+    headers = infriqa_otlp_headers()
     async with httpx.AsyncClient(timeout=timeout_s) as client:
         for attempt in range(max_attempts):
             try:
-                r = await client.post(endpoint, json=payload)
+                r = await client.post(endpoint, json=payload, headers=headers) if headers else await client.post(endpoint, json=payload)
                 raw_status = f"http_{r.status_code}"
                 if r.status_code in (200, 201, 202):
                     try:
