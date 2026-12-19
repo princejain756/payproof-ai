@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { CheckCircle2, ChevronDown, ChevronUp, ShieldAlert, XCircle } from "lucide-react";
 import type { InvariantItem, KernelVerdict } from "../lib/api";
+import { getReconciliationReplayLabels } from "../lib/decisionSummary";
 import { formatMoneyFromMinor } from "../lib/displayLabels";
 import {
   splitVerifiedBank,
@@ -59,11 +60,15 @@ export function ReconciliationTape({
 
   const failedNonU = invariants.filter((i) => !i.passed && i.code !== "U");
   const passedCount = invariants.filter((i) => i.passed).length;
+  const deliveredTotalMinor = grn?.delivered_value_minor;
+  const billedQuantity = inv?.billed_qty_raw ?? inv?.billed_display;
+  const shortfall = grn?.shortfall_cases ?? 0;
+  const replayLabels = getReconciliationReplayLabels(verdict, shortfall);
   const withheldItems = invariants.filter(
-    (i) => !i.passed && i.code === "U" && failedNonU.length > 0
+    (i) => !i.passed && i.code === "U" && failedNonU.length > 0 && !replayLabels.isDuplicateReplay
   );
   const failedItems = invariants.filter(
-    (i) => !i.passed && !(i.code === "U" && failedNonU.length > 0)
+    (i) => !i.passed && !(i.code === "U" && failedNonU.length > 0 && !replayLabels.isDuplicateReplay)
   );
 
   const activeInvariant =
@@ -71,10 +76,6 @@ export function ReconciliationTape({
     failedNonU[0] ??
     invariants[0] ??
     null;
-
-  const deliveredTotalMinor = grn?.delivered_value_minor;
-  const billedQuantity = inv?.billed_qty_raw ?? inv?.billed_display;
-  const shortfall = grn?.shortfall_cases ?? 0;
   const poTaxRate = po?.tax_bps != null ? po.tax_bps / 100 : 18;
   const orderedTotalMinor =
     po?.ordered_qty != null
@@ -124,9 +125,7 @@ export function ReconciliationTape({
           ? isExactQty
             ? "Exact"
             : "Within GRN"
-          : shortfall > 0
-            ? `${shortfall} short`
-            : "Variance",
+          : replayLabels.quantityLabel,
       mobileAction: "Open receipt",
       priority: 1,
       target: { docTab: "grn", focus: "qty", quote: billedQuantity ?? null },
@@ -176,9 +175,7 @@ export function ReconciliationTape({
           ? "Pending"
           : (qtyEval ? qtyOk : true) && (mathEval ? mathOk : true)
             ? "Exact"
-            : verdict?.overbilled_amount_minor
-              ? `${formatMoney(verdict.overbilled_amount_minor)} excess`
-              : "Mismatch",
+            : replayLabels.amountLabel,
       mobileAction: "Open invoice",
       priority: 3,
       target: { docTab: "invoice", focus: "amount", quote: null },

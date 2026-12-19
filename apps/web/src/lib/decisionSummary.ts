@@ -115,3 +115,40 @@ export function canInspectSelfTestRun(tenantId: string | null | undefined): bool
   const id = (tenantId ?? "").trim();
   return id.length > 0 && !id.startsWith("diag-");
 }
+
+export interface ReconciliationReplayLabels {
+  isDuplicateReplay: boolean;
+  quantityLabel: string;
+  amountLabel: string;
+}
+
+export function getReconciliationReplayLabels(
+  verdict: Pick<
+    KernelVerdict,
+    "reason_code" | "overbilled_amount_minor" | "currency" | "invariants"
+  > | null | undefined,
+  shortfall: number
+): ReconciliationReplayLabels {
+  const currency = verdict?.currency ?? "INR";
+  const reason = (verdict?.reason_code ?? "").trim().toUpperCase();
+  const invU = (verdict?.invariants ?? []).find((item) => item.code === "U");
+  const isDuplicateReplay =
+    reason === "DUPLICATE_INVOICE_REPLAY" ||
+    Boolean(invU && !invU.passed && /duplicate|replay|already/i.test(invU.detail ?? ""));
+
+  if (isDuplicateReplay && shortfall <= 0) {
+    return {
+      isDuplicateReplay: true,
+      quantityLabel: "Already settled",
+      amountLabel: "Duplicate blocked",
+    };
+  }
+
+  return {
+    isDuplicateReplay,
+    quantityLabel: shortfall > 0 ? `${shortfall} short` : "Variance",
+    amountLabel: verdict?.overbilled_amount_minor
+      ? `${formatMinor(verdict.overbilled_amount_minor, currency)} excess`
+      : "Mismatch",
+  };
+}

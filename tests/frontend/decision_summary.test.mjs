@@ -3,6 +3,7 @@ import test from "node:test";
 import {
   canInspectSelfTestRun,
   getBlockedSummaryDetails,
+  getReconciliationReplayLabels,
   resolveVerifyRequest,
 } from "../../apps/web/src/lib/decisionSummary.ts";
 
@@ -105,4 +106,34 @@ test("canInspectSelfTestRun disables drill-down for isolated diag-* tenants", ()
   assert.equal(canInspectSelfTestRun("diag-abc"), false);
   assert.equal(canInspectSelfTestRun(""), false);
   assert.equal(canInspectSelfTestRun("demo-sandbox-123"), true);
+});
+
+test("getReconciliationReplayLabels suppresses variance and excess billing copy on duplicate replay", () => {
+  const replay = getReconciliationReplayLabels(
+    {
+      reason_code: "DUPLICATE_INVOICE_REPLAY",
+      overbilled_amount_minor: 24850800,
+      currency: "INR",
+      invariants: [
+        { code: "U", label: "Atomic Entitlement Lock", passed: false, detail: "Duplicate invoice already authorized" },
+      ],
+    },
+    0
+  );
+  assert.equal(replay.isDuplicateReplay, true);
+  assert.equal(replay.quantityLabel, "Already settled");
+  assert.equal(replay.amountLabel, "Duplicate blocked");
+
+  const shortShip = getReconciliationReplayLabels(
+    {
+      reason_code: "SHORT_SHIP_AND_BANK_SWAP",
+      overbilled_amount_minor: 2070900,
+      currency: "INR",
+      invariants: [],
+    },
+    4
+  );
+  assert.equal(shortShip.isDuplicateReplay, false);
+  assert.equal(shortShip.quantityLabel, "4 short");
+  assert.equal(shortShip.amountLabel, "₹20,709.00 excess");
 });

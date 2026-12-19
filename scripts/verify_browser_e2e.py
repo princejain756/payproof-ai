@@ -201,11 +201,12 @@ def run_checks(base_url: str, executable_path: str | None = None) -> None:
             page.get_by_role("button", name="More cases").click()
             page.get_by_role("button", name="Duplicate invoice replay").click()
             replay_body = _wait_for_text(page, "Duplicate settlement prevented", timeout_s=45.0)
-            for token in ("₹0.00", "Already authorized"):
+            for token in ("₹0.00", "Already authorized", "Already settled", "Duplicate blocked"):
                 if token.lower() not in replay_body.lower():
                     raise AssertionError(f"Duplicate replay missing {token!r}")
-            if "missing cases" in replay_body.lower():
-                raise AssertionError("Duplicate replay incorrectly showed 'missing cases'")
+            for forbidden in ("missing cases", "2,48,508.00 excess", "Variance"):
+                if forbidden.lower() in replay_body.lower():
+                    raise AssertionError(f"Duplicate replay incorrectly showed {forbidden!r}")
             print("PASS live_duplicate_replay", flush=True)
 
             # 4. Operations tab
