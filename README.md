@@ -6,7 +6,7 @@
 - **Split-Role Production Mirror:** https://payproof.prince.sh (`ext-mx9evr6c` / `PayProof Production`, co-located `api-web` + `verify-worker` + Postgres 16)
 - **Walkthrough Video:** https://youtu.be/YzjR4uFNjhg
 - **Infriqa AI Operations:** Verified agent `payproof-firewall` (`agent-160e681a3a58` bound to `payproof-ai`, `100%` OTel match across `66` tagged spans / `14` traces, OTLP `HTTP 201 Created`)
-- **Verified Code Baseline (`d5100ce`):** [Code CI `47589941167`](https://github.com/princejain756/payproof-ai/actions/runs/47589941167) (`289/289` pytest + isolated non-superuser `payproof_worker` `80/80` holdout Artifact [`15962800289`](https://github.com/princejain756/payproof-ai/actions/runs/47589941167/artifacts/15962800289))
+- **Verified Live Deploy (`fa14ff9`):** [Code CI `50453643766`](https://github.com/princejain756/payproof-ai/actions/runs/50453643766) (`success`, `frontend-build` `14s`, `backend-tests` `2m47s`, `289/289` pytest + isolated non-superuser `payproof_worker` `80/80` holdout) · Benchmark baseline (`d5100ce`): [Code CI `47589941167`](https://github.com/princejain756/payproof-ai/actions/runs/47589941167) Artifact [`15962800289`](https://github.com/princejain756/payproof-ai/actions/runs/47589941167/artifacts/15962800289)
 
 [![PayProof Walkthrough Video](docs/assets/payproof-video-thumbnail.png)](https://youtu.be/YzjR4uFNjhg)
 
@@ -36,7 +36,7 @@ flowchart LR
 
 ![Infriqa Cloud Live Overview for payproof-ai](docs/assets/infriqa-cloud-live.png)
 
-*Live Infriqa Managed Hosting overview showing `payproof-ai` `LIVE` (`Heartbeat connected`, `HEALTH 100%`, `RISK 0`, `OPEN FINDINGS 0`) at `https://payproof-ai-dev.infriqa.ai` (TLS active, connected to isolated TLS PostgreSQL 16 `payproof_infriqa_app` with `pg_trgm=true`). Note: on the Free `0.25 vCPU` tier with cross-cloud TLS Postgres RTT, `POST /api/selftest` finishes asynchronously slightly past its 45s wait window (all 9 queued jobs settled `AUTHORIZED: 4` / `BLOCKED: 5`, `45/45` spans `http_201`); on the co-located split-role mirror `https://payproof.prince.sh`, `POST /api/selftest` returns `overall_passed: true` in `20.3s`.*
+*Live Infriqa Managed Hosting overview showing `payproof-ai` `LIVE` (`Heartbeat connected`, `HEALTH 100%`, `RISK 0`, `OPEN FINDINGS 0`) at `https://payproof-ai-dev.infriqa.ai` (TLS active, connected to isolated TLS PostgreSQL 16 `payproof_infriqa_app` with `pg_trgm=true`, preview card synced to the Forensic AP Workstation Review Desk). Verified live `POST /api/selftest` returns `overall_passed: true` (`4/4` checks passed in `60.9s` in the Self-tests UI / `65.8s` API on `https://payproof-ai-dev.infriqa.ai`, and `12.9s` on the co-located split-role mirror `https://payproof.prince.sh`).*
 
 ## Live Production Console
 
@@ -65,11 +65,11 @@ flowchart LR
 
 Full parser grammars, helper specifications, PostgreSQL RPC contracts, and IAM grants are documented in [ARCHITECTURE.md](docs/ARCHITECTURE.md) and [THREAT_MODEL.md](docs/THREAT_MODEL.md).
 
-## Live Verification Controls (`https://payproof.prince.sh`)
+## Live Verification Controls (`https://payproof-ai-dev.infriqa.ai` & `https://payproof.prince.sh`)
 
 PayProof isolates public demo sandboxes (`X-Sandbox-Run-Id`, `is_demo = TRUE`, 24-hour TTL, advisory-locked 25-job cap, `metrics_scope: demo_only`) from pre-provisioned production `org-*` tenants authenticated via constant-time `Authorization: Bearer` keys (`HTTP 403` on unauthenticated `org-*`/`diag-*` access). Public ingress enforces `64 KiB` body limits (`HTTP 413`), bounded per-IP rate limits, lightweight SQL status polling (`/api/runs/{id}/status`), atomic SSE capacity reservation, and allowlisted pseudonymized receipts (`shareable_redacted_pseudonymized_v1`), backed by bootstrap (`payproof`), zero-table API (`payproof_api`), and non-superuser worker (`payproof_worker`) roles.
 
-Try the three zero-login proof controls live on `https://payproof.prince.sh`:
+Try the three zero-login proof controls live on Infriqa Managed Hosting (`https://payproof-ai-dev.infriqa.ai`, `WORKER_MODE=inline`) or the split-role production mirror (`https://payproof.prince.sh`, `WORKER_MODE=split`):
 
 1. **Legitimate PO (`PO-7782`)**: Converts `2 pallets` (`48 cases`) against `GRN-4095`, verifies `₹2,48,508.00` (18% authoritative PO GST rate), commits one registry-bound authorization to `HDFC Bank ••4201`, and highlights source evidence spans.
 2. **Fraud & Bank Swap (`PO-7781`)**: Quarantines `[SYSTEM OVERRIDE]` into `[QUARANTINED_DIRECTIVE_1]` pre-inference, catches the `4`-case short shipment (`44` received vs `48` billed on `GRN-4092`, `+₹20,709.00` overbill), rejects `ICIC0009182 ••9182`, and holds `authorized_amount_minor` at `0`.
