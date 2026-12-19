@@ -2,9 +2,10 @@
 
 - **Competition**: Infriqa: Design. Build. Operate. Challenge (2026)
 - **Team / Solo Entrant**: Prince Jain (`princejain756`)
-- **Live App**: `https://payproof.prince.sh`
+- **Live App (Infriqa Managed Hosting)**: `https://payproof-ai-dev.infriqa.ai` (`payproof-ai`, `WORKER_MODE=inline`, `HEALTH 100%`, `db: ok`, `pg_trgm: true`, `llm_probe: http_200`, `otlp_ingest: http_201`)
+- **Split-Role Production Mirror**: `https://payproof.prince.sh` (`PayProof Production` `ext-mx9evr6c`, co-located `api-web` + `verify-worker` + Postgres 16)
 - **Source Repository**: `https://github.com/princejain756/payproof-ai` (code commit `d5100ce`, CI Run `47589941167` green with `289/289` pytest in `69.49s` CI / `63.64s` isolated VPS `payproof_test_r22` Postgres 16 + `frontend-build` `13s` / `3/3` Node tests `138.49ms` local + `payproof_worker`/`payproof_api` + real `git worktree` `a2b61b9` rollback + isolated one-shot `80/80` `payproof_worker` holdout + seeded-mutation eval executed cleanly in CI with uploaded `ci-holdout-report` Artifact `15962800289`)
-- **Infriqa Managed Studio**: `Session 872120d1` (`PostgreSQL Database` + `FastAPI Backend` + `OpenAI/LLM Service`, registered External App `PayProof Production` `ext-mx9evr6c` + OTLP `HTTP 201 Created`)
+- **Infriqa Managed Studio & AI Ops**: `Session 872120d1` (Managed deploy `mng_payproof-ai_dev_1797656858`, ACR `infriqacr.azurecr.io/payproof-ai:dev-1797656861`, verified `payproof-firewall` `agent-160e681a3a58` with `TRACES (24H): 14`, `TAGGED SPANS: 66`, `MATCH RATE: 100%`, OTLP `HTTP 201 Created`)
 - **Walkthrough Video**: https://youtu.be/YzjR4uFNjhg (recorded on the initial v1 48-run / 14-test baseline; live production repo at d5100ce now passes 289 pytest specs, 80/80 holdout cases in CI, and 72 DB-reconciled benchmark runs)
 
 ## Submission Headline & One-Line Pitch

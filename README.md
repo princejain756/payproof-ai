@@ -2,9 +2,10 @@
 
 **AI interprets unstructured vendor invoices. Deterministic verification invariants inside a single lease-fenced PostgreSQL transaction control every payment authorization in integer minor units against registered reference data.**
 
-- **Live Firewall:** https://payproof.prince.sh
+- **Infriqa Managed Live App:** https://payproof-ai-dev.infriqa.ai (`payproof-ai`, `Session 872120d1`, `WORKER_MODE=inline`, ACR `infriqacr.azurecr.io/payproof-ai:dev-1797656861`, TLS Postgres 16 `pg_trgm=true`, `HEALTH 100%`)
+- **Split-Role Production Mirror:** https://payproof.prince.sh (`ext-mx9evr6c` / `PayProof Production`, co-located `api-web` + `verify-worker` + Postgres 16)
 - **Walkthrough Video:** https://youtu.be/YzjR4uFNjhg
-- **Infriqa Managed Studio & AI Ops:** `Session 872120d1` (`ext-mx9evr6c` / `PayProof Production`) + attested AI Operations agent `payproof-firewall` (`agent-160e681a3a58` bound to `payproof-ai`, `100%` OTel match across `22` tagged spans / `6` traces, OTLP `HTTP 201 Created`)
+- **Infriqa AI Operations:** Verified agent `payproof-firewall` (`agent-160e681a3a58` bound to `payproof-ai`, `100%` OTel match across `66` tagged spans / `14` traces, OTLP `HTTP 201 Created`)
 - **Verified Code Baseline (`d5100ce`):** [Code CI `47589941167`](https://github.com/princejain756/payproof-ai/actions/runs/47589941167) (`289/289` pytest + isolated non-superuser `payproof_worker` `80/80` holdout Artifact [`15962800289`](https://github.com/princejain756/payproof-ai/actions/runs/47589941167/artifacts/15962800289))
 
 [![PayProof Walkthrough Video](docs/assets/payproof-video-thumbnail.png)](https://youtu.be/YzjR4uFNjhg)
@@ -31,6 +32,12 @@ flowchart LR
 
 ![Infriqa Managed Studio Proposal Canvas (External Multi-Container App ext-mx9evr6c)](docs/assets/infriqa-studio-canvas.png)
 
+### Infriqa Managed Hosting Live (`https://payproof-ai-dev.infriqa.ai`)
+
+![Infriqa Cloud Live Overview for payproof-ai](docs/assets/infriqa-cloud-live.png)
+
+*Live Infriqa Managed Hosting overview showing `payproof-ai` `LIVE` (`Heartbeat connected`, `HEALTH 100%`, `RISK 0`, `OPEN FINDINGS 0`) at `https://payproof-ai-dev.infriqa.ai` (TLS active, connected to isolated TLS PostgreSQL 16 `payproof_infriqa_app` with `pg_trgm=true`). Note: on the Free `0.25 vCPU` tier with cross-cloud TLS Postgres RTT, `POST /api/selftest` finishes asynchronously slightly past its 45s wait window (all 9 queued jobs settled `AUTHORIZED: 4` / `BLOCKED: 5`, `45/45` spans `http_201`); on the co-located split-role mirror `https://payproof.prince.sh`, `POST /api/selftest` returns `overall_passed: true` in `20.3s`.*
+
 ## Live Production Console
 
 ![PayProof Live Firewall Blocking Overbill and Bank Swap](docs/assets/payproof-live-console.png)
@@ -39,7 +46,7 @@ flowchart LR
 
 ![Infriqa AI Operations Attested OTel Verification for payproof-firewall](docs/assets/infriqa-ai-ops-verified.png)
 
-*Live Infriqa AI Operations console showing `payproof-firewall` (`agent-160e681a3a58`, `mistral` / `ministral-14b-latest`) attested and bound to `payproof-ai` (`TRACES (24H): 6`, `TAGGED SPANS: 22`, `MATCH RATE: 100%` across `/api/runs` and `/api/capabilities` OTLP `HTTP 201` ingestion).*
+*Live Infriqa AI Operations console showing `payproof-firewall` (`agent-160e681a3a58`, `mistral` / `ministral-14b-latest`) verified and bound to `payproof-ai` (`TRACES (24H): 14`, `TAGGED SPANS: 66`, `MATCH RATE: 100%` across `/api/runs` and `/api/capabilities` OTLP `HTTP 201` ingestion).*
 
 ## How It Works (5-Second View)
 
