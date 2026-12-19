@@ -40,7 +40,13 @@ flowchart LR
 
 ## Live Production Console
 
-![PayProof Live Firewall Blocking Overbill and Bank Swap](docs/assets/payproof-live-console.png)
+![PayProof Review Desk Blocking Short Shipment with Reconstructed GRN-4092 Slip](docs/assets/payproof-live-console.png)
+
+*Default Review Desk view showing the compact ruled decision bar (`₹2,48,508.00` on hold, `₹0.00` authorized), interactive `48 ordered / 44 received / 48 billed` comparison tiles, and the reconstructed `GRN-4092` goods receipt slip with `R. Deshmukh`'s dock count entry.*
+
+![PayProof Tax Invoice View Showing Bank Account Comparison and Masked Quarantined Instruction](docs/assets/payproof-invoice-bank-swap.png)
+
+*Invoice tab comparing the registered beneficiary (`HDFC Bank ••4201`) side-by-side against the invoice request (`••9182`, `ICIC0009182`) with the embedded prompt-injection instruction masked and quarantined before reaching the LLM.*
 
 ### Infriqa AI Operations OTel Attestation (`payproof-firewall`, `100%` Match)
 

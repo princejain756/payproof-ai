@@ -87,8 +87,8 @@ export function SourceEvidenceInspector({
   return (
     <section
       id="evidence-inspector"
-      className="app-card p-4 space-y-3 min-w-0"
-      aria-label="Live Forensic Evidence Inspector"
+      className="space-y-3 min-w-0"
+      aria-label="Raw Source Evidence Inspector"
     >
       {/* Top Toolbar */}
       <div className="flex flex-wrap items-center justify-between gap-2 pb-2.5 border-b border-line">
@@ -274,8 +274,8 @@ export function SourceEvidenceInspector({
             <div className="rounded-md border border-line bg-surface px-3 py-2 text-[11px] font-sans text-muted">
               <strong className="text-ink">{run.pii_tokens_masked} sensitive fields masked</strong>{" "}
               {run.parsed_format === "unstructured_text"
-                ? "before leaving the boundary to Groq. Deterministic account verification executes locally against Postgres."
-                : "locally (0 tokens sent to an external LLM on this route). Deterministic verification executes against Postgres."}
+                ? "before leaving the boundary to the configured LLM. Deterministic account verification executes locally against PostgreSQL."
+                : "locally (0 tokens sent to an external LLM on this route). Deterministic verification executes against PostgreSQL."}
             </div>
             <div>{run.tokenized_text}</div>
           </div>

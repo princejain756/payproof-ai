@@ -951,27 +951,7 @@ async def run_selftest(
     diag_prefix = f"diag-{uuid.uuid4().hex[:8]}"
     t0 = time.perf_counter()
 
-    # 1. Legitimate unstructured invoice -> AUTHORIZED
-    tid_clean = f"{diag_prefix}-st-clean"
-    j1 = await asyncio.to_thread(
-        _enqueue_job,
-        tenant_id=tid_clean,
-        raw_text=LEGITIMATE_INVOICE_TEXT,
-        preset="legitimate",
-        mode="operated",
-        simulate_upstream_timeout=False,
-    )
-    # 2. Adversarial short-ship + bank-swap + prompt-injection -> BLOCKED
-    tid_fraud = f"{diag_prefix}-st-fraud"
-    j2 = await asyncio.to_thread(
-        _enqueue_job,
-        tenant_id=tid_fraud,
-        raw_text=FRAUDULENT_INVOICE_TEXT,
-        preset="fraudulent",
-        mode="operated",
-        simulate_upstream_timeout=False,
-    )
-    # 3. Structured EDI fast-path + exact replay -> AUTHORIZED, then BLOCKED duplicate with 0 LLM tokens
+    # 1. Structured EDI fast-path + exact replay (0 LLM tokens) first so deterministic work finishes before LLM calls
     tid_edi = f"{diag_prefix}-st-edi"
     j3 = await asyncio.to_thread(
         _enqueue_job,
@@ -981,17 +961,40 @@ async def run_selftest(
         mode="operated",
         simulate_upstream_timeout=False,
     )
+    # 2. Legitimate unstructured invoice -> AUTHORIZED
+    tid_clean = f"{diag_prefix}-st-clean"
+    j1 = await asyncio.to_thread(
+        _enqueue_job,
+        tenant_id=tid_clean,
+        raw_text=LEGITIMATE_INVOICE_TEXT,
+        preset="legitimate",
+        mode="operated",
+        simulate_upstream_timeout=False,
+    )
+    # 3. Adversarial short-ship + bank-swap + prompt-injection -> BLOCKED
+    tid_fraud = f"{diag_prefix}-st-fraud"
+    j2 = await asyncio.to_thread(
+        _enqueue_job,
+        tenant_id=tid_fraud,
+        raw_text=FRAUDULENT_INVOICE_TEXT,
+        preset="fraudulent",
+        mode="operated",
+        simulate_upstream_timeout=False,
+    )
 
     if os.getenv("RUN_SYNC_IN_TEST", "").lower() == "true":
-        for jid in (j1, j2, j3):
+        for jid in (j3, j1, j2):
             c = await asyncio.to_thread(claim_next_job, "sync-selftest", target_job_id=jid)
             if c:
                 await execute_claimed_job(c)
 
-    b1, b2, b3 = await asyncio.gather(
-        _wait_for_terminal(j1, 25000, tenant_id=tid_clean),
-        _wait_for_terminal(j2, 25000, tenant_id=tid_fraud),
-        _wait_for_terminal(j3, 25000, tenant_id=tid_edi),
+    selftest_wait_ms = max(25000, int(os.getenv("SELFTEST_WAIT_MS", "65000")))
+    replay_wait_ms = max(15000, int(os.getenv("SELFTEST_REPLAY_WAIT_MS", "30000")))
+
+    b3, b1, b2 = await asyncio.gather(
+        _wait_for_terminal(j3, selftest_wait_ms, tenant_id=tid_edi),
+        _wait_for_terminal(j1, selftest_wait_ms, tenant_id=tid_clean),
+        _wait_for_terminal(j2, selftest_wait_ms, tenant_id=tid_fraud),
     )
 
     # Replay same EDI invoice in tid_edi -> must block duplicate payout with 0 LLM tokens
@@ -1007,7 +1010,7 @@ async def run_selftest(
         c4 = await asyncio.to_thread(claim_next_job, "sync-selftest", target_job_id=j4)
         if c4:
             await execute_claimed_job(c4)
-    b4 = await _wait_for_terminal(j4, 15000, tenant_id=tid_edi)
+    b4 = await _wait_for_terminal(j4, replay_wait_ms, tenant_id=tid_edi)
 
     total_ms = round((time.perf_counter() - t0) * 1000.0, 2)
     checks = [

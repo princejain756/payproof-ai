@@ -98,10 +98,10 @@ export function formatReasonCode(code: string | null | undefined): string {
 }
 
 export const PARSED_FORMAT_LABELS: Readonly<Record<string, string>> = {
-  fixture_preview: "Bundled Demo Extraction (0 LLM Tokens)",
-  unstructured_text: "Unstructured Invoice (LLM)",
-  structured_edi_json: "Structured EDI (0 LLM Tokens)",
-  replay_cache: "Replay Cache (0 LLM Tokens)",
+  fixture_preview: "Sample Preview (0 Tokens)",
+  unstructured_text: "Live LLM Extraction",
+  structured_edi_json: "Structured EDI (0 Tokens)",
+  replay_cache: "Replay Cache (0 Tokens)",
 };
 
 export const STAGE_LABELS: Readonly<Record<string, string>> = {
