@@ -102,6 +102,10 @@ jobs:
           jq -e '.passed_cases == .total_cases and .total_cases == 80 and .false_accepts == 0 and .false_rejects == 0 and .reason_mismatches == 0 and .full_redaction_leaks == 0 and .partial_redaction_leaks == 0 and .redaction_leaks == 0 and .db_provenance.current_user == "payproof_worker" and .db_provenance.is_superuser == false' \
             "$RUNNER_TEMP/holdout-out/ci_holdout.json"
 
+          pip install --quiet playwright
+          python -m playwright install --with-deps chromium
+          python scripts/verify_browser_e2e.py --base-url http://127.0.0.1:8086
+
           PREV_SHA=$(git rev-parse HEAD~1)
           git worktree add --detach "$PREV_DIR" "$PREV_SHA"
           cp .env "$PREV_DIR/.env"

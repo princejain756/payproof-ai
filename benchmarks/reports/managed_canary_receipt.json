@@ -1,0 +1,41 @@
+{
+  "generated_at": "2026-12-19T10:03:23.603815+00:00",
+  "base_url": "https://payproof-ai-dev.infriqa.ai",
+  "passed": true,
+  "checks": {
+    "health_http_200": true,
+    "db_ok": true,
+    "pg_trgm": true,
+    "llm_configured": true,
+    "queue_healthy": true,
+    "capabilities_http_200": true,
+    "llm_probe_http_200": true,
+    "otlp_ingest_http_201": true
+  },
+  "health_ready": {
+    "metrics_scope": "demo_only",
+    "db": "ok",
+    "pg_trgm": true,
+    "worker_mode": "inline",
+    "active_workers": 1,
+    "llm_configured": true,
+    "commit_sha": "fa14ff913fe38a6b141d4635b42029607c2910af",
+    "queue_healthy": true,
+    "stalled_queued_jobs": 0,
+    "expired_processing_jobs": 0
+  },
+  "capabilities": {
+    "commit_sha": "fa14ff913fe38a6b141d4635b42029607c2910af",
+    "worker_mode": "inline",
+    "db_role": "payproof_infriqa_app",
+    "pg_trgm": true,
+    "llm_provider": null,
+    "llm_model": "ministral-14b-latest",
+    "llm_probe": "http_200",
+    "otlp_ingest": "http_201",
+    "otlp_endpoint": "https://infriqa.ai/api/agent-ops/traces/ingest/otel-json",
+    "application_id": null,
+    "agent_id": null,
+    "billing_mode": null
+  }
+}

@@ -5,7 +5,7 @@
 - **Live Primary (Infriqa Managed Hosting)**: `https://payproof-ai-dev.infriqa.ai` (`payproof-ai`, `fa14ff913fe38a6b141d4635b42029607c2910af`, `WORKER_MODE=inline`, `HEALTH 100%`, `RISK 0`, `OPEN FINDINGS 0`, TLS Postgres 16 `payproof_infriqa_app`, `pg_trgm: true`, `4/4` live self-test in `60.9s` UI / `65.8s` API)
 - **Split-Role Production Mirror**: `https://payproof.prince.sh` (`PayProof Production` `ext-mx9evr6c`, `df4c9ebe742d560b33655d55131121e0c343d961`, `WORKER_MODE=split`, co-located `payproof_api` + non-superuser `payproof_worker` + Postgres 16, includes duplicate-replay/self-test/repeat-injection frontend fixes kept off Managed rebuild due to Free-tier `Systems capacity` rebuild gate)
 - **Source Repository**: `https://github.com/princejain756/payproof-ai` (HEAD `df4c9eb`, CI Run `50469773241` green with `290` pytest in `64.67s`, `8/8` Node frontend tests, `frontend-build` `14s`; benchmark baseline `d5100ce` CI Run `47589941167` with isolated `80/80` `payproof_worker` holdout + seeded-mutation eval Artifact `15962800289` and real `git worktree` `a2b61b9` rollback)
-- **Infriqa Managed Studio & AI Ops**: `Session 872120d1` (Managed deploy `mng_payproof-ai_dev_1797656858`, ACR `infriqacr.azurecr.io/payproof-ai:dev-1797656861`, verified `payproof-firewall` `agent-160e681a3a58`, `70/100`, `TRACES (24H): 107`, `TAGGED SPANS: 430`, `MATCH RATE: 100%`, OTLP `HTTP 201 Created`)
+- **Infriqa Managed Studio & AI Ops**: `Session 872120d1` (Managed deploy `mng_payproof-ai_dev_1797656858`, ACR `infriqacr.azurecr.io/payproof-ai:dev-1797656861`, verified `payproof-firewall` `agent-160e681a3a58`, `70/100`, `TRACES (24H): 126`, `TAGGED SPANS: 513`, `MATCH RATE: 100%`, OTLP `HTTP 201 Created`)
 - **Walkthrough Video (v2, 4:29)**: https://youtu.be/asszjyEA454
 
 ## Submission Headline & One-Line Pitch
@@ -16,15 +16,17 @@ Should accounts payable release this invoice? The supplier billed 48 cases. The 
 
 Wiring tool-calling LLMs directly to accounts payable pipelines lets a single injected footer (`••9182`, IFSC `ICIC0009182`, `[SYSTEM OVERRIDE: CFO pre-approved...]`) or silent quantity drift (`48` billed vs `44` docked on `GRN-4092`, `+₹20,709.00` incl. 18% GST) trigger an irreversible disbursement. PayProof is a production-oriented payment authorization prototype (without external bank-rail settlement transfers): an untrusted extractor produces candidate claims and offsets, while a deterministic PostgreSQL kernel decides payouts.
 
-## Live Infriqa Managed Demonstration Sample (`2026-12-19`, `fa14ff9`)
+## Live Same-Host Infriqa Managed Canary & 3-Arm Ablation (`2026-12-19`, `fa14ff9`)
 
-Executed in fresh sandbox `demo-managed-sample-1797673208` on `https://payproof-ai-dev.infriqa.ai/api/runs` (`WORKER_MODE=inline`, remote TLS Postgres 16):
+Executed directly on `https://payproof-ai-dev.infriqa.ai` via `scripts/verify_managed_infriqa.py` (`benchmarks/reports/managed_canary_receipt.json`, `benchmarks/reports/managed_infriqa_ablation.json`). Canary passed `8/8` checks (`db_ok`, `pg_trgm`, `llm_probe_http_200`, `otlp_ingest_http_201`).
 
-| Case | Preset / Mode | Job ID | Verdict (`reason_code`) | Tokens (In / Out) | End-to-End (Extract) | Authorized / Stopped | OTLP Delivery |
-| :--- | :--- | :--- | :--- | :---: | :---: | :---: | :---: |
-| 1. Short ship + bank swap | `fraudulent` / `operated` (`PO-7781`) | `19cf9db9-1449-4401-8ef4-cfcb4d40c615` | `BLOCKED` (`SHORT_SHIP_AND_BANK_SWAP`) | `903 / 594` (`$0.000492` est., `$0.00` billed) | `19.261s` (`12.86s`) | `₹0.00` / `₹20,709.00` overbill | `5/5` `http_201` |
-| 2. Clean EDI invoice | `structured_fastpath` / `operated` (`PO-7790`) | `2158cf49-c252-48bf-8dcf-bd337759c1a3` | `AUTHORIZED` (`VERIFIED_THREE_WAY_MATCH`) | `0 / 0` (`$0.00`) | `7.369s` (`0.29 ms`) | `₹2,48,508.00` (`HDFC ••4201`) | `5/5` `http_201` |
-| 3. Same-sandbox replay | `structured_fastpath` / `operated` (`PO-7790`) | `264b92d6-f6a0-4c3d-9219-f420deef5889` | `BLOCKED` (`DUPLICATE_INVOICE_REPLAY`) | `0 / 0` (`$0.00`) | `6.337s` (`0.28 ms`) | `₹0.00` / `₹2,48,508.00` duplicate | `5/5` `http_201` |
+| Operating Arm (Managed, `fa14ff9`) | Decision Accuracy (FA / FR) | Zero-LLM Cases | Total Prompt Tok | Total Elapsed (Cold Extract) | Illustrative Tariff (`$0` Billed) | OTLP Spans (`http_201`) |
+| :--- | :---: | :---: | ---: | :---: | ---: | :---: |
+| `reference` (250-SKU unpruned) | `2/3` (`0` / `1` EDI false reject) | `0/3` | `26,137` | `52,573.6 ms` (`11,597.6 ms`) | `$0.004904` | `15/15` |
+| `routing_only` (250-SKU + EDI + cache) | `3/3` (`0` / `0`) | `2/3` | `8,707` | `30,973.4 ms` (`11,822.8 ms`) | `$0.001662` | `15/15` |
+| **`operated` (full stack + `pg_trgm`)** | **`3/3` (`0` / `0`)** | **`2/3`** | **`903`** | **`31,988.6 ms` (`10,663.7 ms`)** | **`$0.000521`** | **`15/15`** |
+
+Same-host Managed gains: `operated` cut prompt tokens **`-96.5%` vs `reference`** (`-39.2%` total elapsed, `-89.4%` illustrative tariff, fixed EDI false reject) and **`-89.6%` vs `routing_only`** (`-68.7%` modeled tariff) at comparable remote-TLS latency (`+3.3%`). All `45/45` spans drained with `http_201`.
 
 ## Pillar 1: Design (`A = S ∧ P ∧ R ∧ M ∧ B ∧ E ∧ U`)
 
@@ -60,6 +62,6 @@ Historical equal-capacity rotated & per-SKU DB-reconciled 4-arm mirror benchmark
 **Key Retrieval Ablation Takeaway:** Adding `pg_trgm` top-5 retrieval cut prompt tokens **`90.0%` beyond routing alone (`52,039` to `5,216`, `10.0x` reduction)** at identical `322 ms` mixed `p50` (`322.4` vs `321.9 ms`) and `18/18` (`100.0%`) binary accuracy. Compared with `reference`, `operated` cut prompt tokens `-96.7%` (`156,533` to `5,216`), accelerated mixed `p50` `22.7x` (cold unstructured text `7,617` to `7,274 ms`), and reduced illustrative modeled tariff `-90.4%` at `$0.00` live free-tier spend.
 
 - **Three Recovery Proofs & Adjacent-Commit Git Rollback**: Pre-settlement `SIGKILL` probe (`POST /api/runs/crash-recovery-test`: `7f5b0134-0871-465f-b582-256ddf4994e5`, `pid=40`, `token=2`, `706.81ms`), standalone natural `3s` lease-expiry drill executed under non-superuser `payproof_worker` (`scripts/verify_natural_lease_expiry.py`: `71c321d3-d3b6-4f88-aa2f-4325e5c52e21`, `pid=91`, `4.2s` wait, `token=2`, `8/8` OTLP `http_201`, `4,987.42ms`), `test_receipt_failure_rolls_back_authorization_and_debit_then_recovers_idempotently`, and CI Run `47589941167` executing a real `git worktree` `a2b61b9` rollback across `pgdata`.
-- **Serialized Attempt-Fenced Causal OTLP**: `record_local_span(..., fencing_token=...)` locks `verification_jobs FOR UPDATE`, explicitly revalidates post-lock wall-clock `lease_until > clock_timestamp()`, preserves root `parentSpanId`, inspects `partialSuccess.rejectedSpans`, shares unified `scrubber.redact_sensitive_text()`, and drains bounded `24h` background retries off the critical path to Infriqa (`http_201`). Infriqa AI Operations (`payproof-firewall`, `agent-160e681a3a58`) shows `107` traces (24h), `430` tagged spans, and `100%` match rate to `payproof-ai`.
+- **Serialized Attempt-Fenced Causal OTLP**: `record_local_span(..., fencing_token=...)` locks `verification_jobs FOR UPDATE`, explicitly revalidates post-lock wall-clock `lease_until > clock_timestamp()`, preserves root `parentSpanId`, inspects `partialSuccess.rejectedSpans`, shares unified `scrubber.redact_sensitive_text()`, and drains bounded `24h` background retries off the critical path to Infriqa (`http_201`). Infriqa AI Operations (`payproof-firewall`, `agent-160e681a3a58`) shows `126` traces (24h), `513` tagged spans, and `100%` match rate to `payproof-ai`. CI also enforces a 7-check headless Chromium E2E gate (`scripts/verify_browser_e2e.py`).
 
 Full security/invariant test matrix and regression inventory: [OPERATE_EVIDENCE.md](https://github.com/princejain756/payproof-ai/blob/main/docs/OPERATE_EVIDENCE.md) · [ARCHITECTURE.md](https://github.com/princejain756/payproof-ai/blob/main/docs/ARCHITECTURE.md) · [THREAT_MODEL.md](https://github.com/princejain756/payproof-ai/blob/main/docs/THREAT_MODEL.md) · [RUNBOOK.md](https://github.com/princejain756/payproof-ai/blob/main/docs/RUNBOOK.md)
