@@ -46,6 +46,12 @@ import {
   labelFor,
   VERDICT_STATUS_LABELS,
 } from "./lib/displayLabels";
+import {
+  canInspectSelfTestRun,
+  getBlockedSummaryDetails,
+  resolveVerifyRequest,
+  type TriadChoice,
+} from "./lib/decisionSummary";
 
 type WorkspaceTab = "console" | "operate" | "selftest";
 
@@ -67,9 +73,7 @@ export default function App() {
   const [theme, setTheme] = useState<"light" | "dark">("light");
   const [workspaceTab, setWorkspaceTab] = useState<WorkspaceTab>("console");
   const [activePreset, setActivePreset] = useState<RunPreset>("fraudulent");
-  const [activeTriad, setActiveTriad] = useState<"legitimate" | "fraudulent" | "injection" | null>(
-    "fraudulent"
-  );
+  const [activeTriad, setActiveTriad] = useState<TriadChoice>("fraudulent");
   const [run, setRun] = useState<VerificationRunBundle | null>(null);
   const [selfTest, setSelfTest] = useState<SelfTestResponse | null>(null);
   const [customMode, setCustomMode] = useState(false);
@@ -88,7 +92,6 @@ export default function App() {
   const [lastRefreshedAt, setLastRefreshedAt] = useState<string | null>(null);
   const [crashResult, setCrashResult] = useState<CrashRecoveryResponse | null>(null);
   const [crashLoading, setCrashLoading] = useState(false);
-  const [ediSandboxId] = useState<string>(() => freshSandboxId("edi"));
   const lastActionRef = useRef<(() => void) | null>(null);
   const requestSeqRef = useRef(0);
   const didAutoRunRef = useRef(false);
@@ -142,7 +145,7 @@ export default function App() {
   }, []);
 
   const applySmartDefaultDoc = useCallback(
-    (bundle: VerificationRunBundle, triadHint?: "legitimate" | "fraudulent" | "injection" | null) => {
+    (bundle: VerificationRunBundle, triadHint?: TriadChoice) => {
       const shortfall = bundle.verdict?.reconciliation_columns?.goods_received?.shortfall_cases ?? 0;
       const hasQuarantine = (bundle.verdict?.highlighted_spans ?? []).some(
         (s) => s.severity === "quarantine"
@@ -172,7 +175,7 @@ export default function App() {
       preset: RunPreset | "fraudulent_preview",
       overrideText?: string,
       explicitSandboxId?: string,
-      triadChoice?: "legitimate" | "fraudulent" | "injection" | null
+      triadChoice?: TriadChoice
     ) => {
       const normalizedPreset: RunPreset =
         preset === "fraudulent_preview" ? "fraudulent" : preset;
@@ -229,6 +232,55 @@ export default function App() {
     },
     [applySmartDefaultDoc, refreshSystemTelemetry]
   );
+
+  const executeDuplicateReplayDemo = useCallback(async () => {
+    lastActionRef.current = () => {
+      void executeDuplicateReplayDemo();
+    };
+    setShowMoreMenu(false);
+    setErrorMsg(null);
+    setFocusedQuote(null);
+    setActivePreset("structured_fastpath");
+    setActiveTriad("duplicate_replay");
+    setLoadingPreset("structured_fastpath");
+    setCustomMode(false);
+    const seq = ++requestSeqRef.current;
+    const replaySandbox = freshSandboxId("replay");
+    try {
+      await postRun({
+        preset: "structured_fastpath",
+        mode: "operated",
+        allowCache: true,
+        sandboxId: replaySandbox,
+      });
+      if (seq !== requestSeqRef.current) return;
+      const replayBundle = await postRun({
+        preset: "structured_fastpath",
+        mode: "operated",
+        allowCache: true,
+        sandboxId: replaySandbox,
+      });
+      if (seq !== requestSeqRef.current) return;
+      setRun(replayBundle);
+      setPendingRun(null);
+      pendingRunRef.current = null;
+      applySmartDefaultDoc(replayBundle, "duplicate_replay");
+      void refreshSystemTelemetry();
+    } catch (err) {
+      if (seq !== requestSeqRef.current) return;
+      if (err instanceof PendingRunError) {
+        setPendingRun({ jobId: err.jobId, sandboxId: err.sandboxId });
+        setErrorMsg(err.message);
+      } else {
+        const msg = err instanceof Error ? err.message : "Request failed";
+        setErrorMsg(`Verification failed (${msg})`);
+      }
+    } finally {
+      if (seq === requestSeqRef.current) {
+        setLoadingPreset(null);
+      }
+    }
+  }, [applySmartDefaultDoc, refreshSystemTelemetry]);
 
   const executeSelfTest = useCallback(async () => {
     lastActionRef.current = () => {
@@ -326,8 +378,8 @@ export default function App() {
         ? (verdict?.authorized_amount_minor ?? 0)
         : 0
       : null;
-  const discrepancyMinor = isBlocked ? verdict?.overbilled_amount_minor ?? 0 : 0;
   const shortfall = grn?.shortfall_cases ?? 0;
+  const blockedDetails = getBlockedSummaryDetails(verdict, shortfall, amountAuthorizedMinor);
   const hasBankMismatch = Boolean(
     po && inv && inv.bank_stated_in_invoice !== false && !inv.bank_matches_registry
   );
@@ -464,6 +516,8 @@ export default function App() {
                       void executePreset("custom", DEFAULT_CUSTOM_INVOICE, undefined, "injection");
                     } else if (v === "structured_fastpath") {
                       void executePreset("structured_fastpath", undefined, undefined, null);
+                    } else if (v === "duplicate_replay") {
+                      void executeDuplicateReplayDemo();
                     } else if (v === "degraded_timeout") {
                       void executePreset("degraded_timeout", undefined, undefined, null);
                     } else if (v === "custom") {
@@ -478,6 +532,7 @@ export default function App() {
                   <option value="legitimate">Valid invoice match</option>
                   <option value="injection">Prompt injection attempt</option>
                   <option value="structured_fastpath">EDI fast-path (0 tokens)</option>
+                  <option value="duplicate_replay">Duplicate invoice replay</option>
                   <option value="degraded_timeout">Model 504 timeout hold</option>
                   <option value="custom">Custom invoice editor</option>
                 </select>
@@ -562,8 +617,10 @@ export default function App() {
                       </button>
                       <button
                         type="button"
-                        onClick={() => executePreset("structured_fastpath", undefined, ediSandboxId, null)}
-                        className="w-full text-left px-3 py-2 text-ink hover:bg-subtle cursor-pointer"
+                        onClick={() => void executeDuplicateReplayDemo()}
+                        className={`w-full text-left px-3 py-2 hover:bg-subtle cursor-pointer ${
+                          activeTriad === "duplicate_replay" ? "font-semibold text-evidence" : "text-ink"
+                        }`}
                       >
                         Duplicate invoice replay
                       </button>
@@ -599,7 +656,20 @@ export default function App() {
                 )}
                 <button
                   type="button"
-                  onClick={() => executePreset(activePreset, customMode ? customText : undefined, undefined, activeTriad)}
+                  onClick={() => {
+                    const req = resolveVerifyRequest({
+                      activePreset,
+                      activeTriad,
+                      customMode,
+                      customText,
+                      defaultInjectionInvoice: DEFAULT_CUSTOM_INVOICE,
+                    });
+                    if (req.mode === "duplicate_replay") {
+                      void executeDuplicateReplayDemo();
+                    } else {
+                      void executePreset(req.preset, req.rawText, undefined, req.triad);
+                    }
+                  }}
                   disabled={loadingPreset !== null}
                   className="inline-flex items-center gap-1.5 rounded-md bg-ink px-3.5 py-1.5 text-xs font-semibold text-accent-ink hover:opacity-90 cursor-pointer whitespace-nowrap disabled:opacity-60"
                 >
@@ -628,13 +698,17 @@ export default function App() {
                     >
                       {statusHeadline}
                     </h1>
-                    {isSamplePreview ? (
+                    {loadingPreset !== null ? (
+                      <span className="text-[11px] font-medium text-hold border border-hold/35 rounded px-1.5 py-0.5">
+                        Verifying...
+                      </span>
+                    ) : isSamplePreview ? (
                       <span className="text-[11px] font-medium text-muted border border-line rounded px-1.5 py-0.5">
                         Sample result
                       </span>
                     ) : run ? (
                       <span className="text-[11px] font-medium text-muted border border-line rounded px-1.5 py-0.5">
-                        {isBlocked ? "Sandbox run complete" : "Sandbox run"}
+                        {errorMsg ? "Previous run" : isBlocked ? "Sandbox run complete" : "Sandbox run"}
                       </span>
                     ) : null}
                   </div>
@@ -649,8 +723,15 @@ export default function App() {
                   </div>
 
                   {/* Distinct Blocker Scan Lines with Explicit Release Requirements */}
-                  {(shortfall > 0 || hasBankMismatch || quarantinedCount > 0) && (
+                  {(shortfall > 0 || blockedDetails.extraBlockerLine || hasBankMismatch || quarantinedCount > 0) && (
                     <ul className="space-y-1 pt-0.5 text-[12.5px]">
+                      {blockedDetails.extraBlockerLine && (
+                        <li className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                          <span className="font-medium text-blocked">
+                            {blockedDetails.extraBlockerLine}
+                          </span>
+                        </li>
+                      )}
                       {shortfall > 0 && (
                         <li className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
                           <span className="font-medium text-blocked">
@@ -757,13 +838,11 @@ export default function App() {
                   </div>
                   {isBlocked && (
                     <div className="text-xs text-muted space-y-0.5">
-                      {discrepancyMinor > 0 && (
-                        <div>
-                          {formatMoneyFromMinor(discrepancyMinor, currency)} value of {shortfall || 4} missing cases
-                        </div>
+                      {blockedDetails.excessLabel && (
+                        <div>{blockedDetails.excessLabel}</div>
                       )}
                       <div className="font-mono" data-testid="amount-authorized">
-                        {formatMoneyFromMinor(amountAuthorizedMinor ?? 0, currency)} authorized
+                        {blockedDetails.authorizedLabel}
                       </div>
                     </div>
                   )}
@@ -773,13 +852,17 @@ export default function App() {
               {/* Quiet Trace Link Row */}
               <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-line text-xs text-muted">
                 <span>
-                  {isSamplePreview
-                    ? "Sample fixture trace loaded. Click Verify this case for live LLM and PostgreSQL checks."
-                    : run
-                      ? isBlocked
-                        ? `Sandbox run ${run.job_id.slice(0, 8)} complete (${(verdict?.invariants ?? []).filter((i) => !i.passed && i.code !== "U").length} checks failed, ${(verdict?.invariants ?? []).filter((i) => !i.passed && i.code === "U").length} withheld)`
-                        : `Sandbox run ${run.job_id.slice(0, 8)} complete`
-                      : "Pending run verification"}
+                  {loadingPreset !== null
+                    ? "Running verification against PostgreSQL and LLM..."
+                    : errorMsg && run
+                      ? "Previous result shown; latest check failed."
+                      : isSamplePreview
+                        ? "Sample fixture trace loaded. Click Verify this case for live LLM and PostgreSQL checks."
+                        : run
+                          ? isBlocked
+                            ? `Sandbox run ${run.job_id.slice(0, 8)} complete (${(verdict?.invariants ?? []).filter((i) => !i.passed && i.code !== "U").length} checks failed, ${(verdict?.invariants ?? []).filter((i) => !i.passed && i.code === "U").length} withheld)`
+                            : `Sandbox run ${run.job_id.slice(0, 8)} complete`
+                          : "Pending run verification"}
                 </span>
                 <button
                   type="button"
@@ -884,52 +967,79 @@ export default function App() {
                 </div>
 
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                  {selfTest.checks.map((chk) => (
-                    <button
-                      key={chk.job_id}
-                      type="button"
-                      onClick={() => openRunInConsole(chk.job_id, chk.tenant_id)}
-                      className="text-left rounded-md border border-line bg-subtle/25 hover:bg-subtle/60 p-4 space-y-2 transition-colors cursor-pointer"
-                    >
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="text-sm font-semibold text-ink">{chk.name}</span>
-                        <span
-                          className={`inline-flex items-center rounded px-2 py-0.5 text-[11px] font-semibold uppercase ${
-                            chk.passed
-                              ? "bg-emerald-500/15 text-verified"
-                              : "bg-rose-500/15 text-blocked"
-                          }`}
-                        >
-                          {chk.passed ? "Passed" : "Failed"}
-                        </span>
-                      </div>
-                      <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted numeral">
-                        <span>
-                          Expected:{" "}
-                          <strong className="text-ink">
-                            {labelFor(VERDICT_STATUS_LABELS, chk.expected, chk.expected)}
-                          </strong>
-                        </span>
-                        <span>
-                          Actual:{" "}
-                          <strong className="text-ink">
-                            {labelFor(VERDICT_STATUS_LABELS, chk.actual, chk.actual)}
-                          </strong>
-                        </span>
-                        <span className="font-mono">Tokens: {chk.prompt_tokens}</span>
-                      </div>
-                      {chk.reason_code && (
-                        <div className="text-xs font-medium text-ink">
-                          {formatReasonCode(chk.reason_code)}
+                  {selfTest.checks.map((chk) => {
+                    const canOpen = canInspectSelfTestRun(chk.tenant_id);
+                    const cardContent = (
+                      <>
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-sm font-semibold text-ink">{chk.name}</span>
+                          <span
+                            className={`inline-flex items-center rounded px-2 py-0.5 text-[11px] font-semibold uppercase ${
+                              chk.passed
+                                ? "bg-emerald-500/15 text-verified"
+                                : "bg-rose-500/15 text-blocked"
+                            }`}
+                          >
+                            {chk.passed ? "Passed" : "Failed"}
+                          </span>
                         </div>
-                      )}
-                      <div className="flex items-center justify-between gap-2 text-[11px] font-mono text-muted pt-1 border-t border-line">
-                        <span>Job: {chk.job_id.slice(0, 12)}</span>
-                        <span className="text-evidence">Open in review desk</span>
-                      </div>
-                    </button>
-                  ))}
+                        <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted numeral">
+                          <span>
+                            Expected:{" "}
+                            <strong className="text-ink">
+                              {labelFor(VERDICT_STATUS_LABELS, chk.expected, chk.expected)}
+                            </strong>
+                          </span>
+                          <span>
+                            Actual:{" "}
+                            <strong className="text-ink">
+                              {labelFor(VERDICT_STATUS_LABELS, chk.actual, chk.actual)}
+                            </strong>
+                          </span>
+                          <span className="font-mono">Tokens: {chk.prompt_tokens}</span>
+                        </div>
+                        {chk.reason_code && (
+                          <div className="text-xs font-medium text-ink">
+                            {formatReasonCode(chk.reason_code)}
+                          </div>
+                        )}
+                        <div className="flex items-center justify-between gap-2 text-[11px] font-mono text-muted pt-1 border-t border-line">
+                          <span>Job: {chk.job_id.slice(0, 12)}</span>
+                          <span className={canOpen ? "text-evidence" : "text-muted"}>
+                            {canOpen ? "Open in review desk" : "Diagnostic tenant isolated (read-only)"}
+                          </span>
+                        </div>
+                      </>
+                    );
+                    if (!canOpen) {
+                      return (
+                        <div
+                          key={chk.job_id}
+                          className="text-left rounded-md border border-line bg-subtle/25 p-4 space-y-2"
+                        >
+                          {cardContent}
+                        </div>
+                      );
+                    }
+                    return (
+                      <button
+                        key={chk.job_id}
+                        type="button"
+                        onClick={() => openRunInConsole(chk.job_id, chk.tenant_id)}
+                        className="text-left rounded-md border border-line bg-subtle/25 hover:bg-subtle/60 p-4 space-y-2 transition-colors cursor-pointer"
+                      >
+                        {cardContent}
+                      </button>
+                    );
+                  })}
                 </div>
+              </div>
+            ) : loadingPreset === "selftest" ? (
+              <div className="app-card p-8 text-center text-xs text-muted inline-flex w-full items-center justify-center gap-2">
+                <Loader2 className="h-3.5 w-3.5 animate-spin shrink-0" />
+                <span>
+                  Running 4 isolated scenarios against PostgreSQL and {capabilities?.llm_model ?? "the configured LLM"}...
+                </span>
               </div>
             ) : (
               <div className="app-card p-8 text-center text-xs text-muted">
